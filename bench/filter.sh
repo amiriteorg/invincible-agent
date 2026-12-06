@@ -137,10 +137,14 @@ test_filter() {
       expect 403 https://tbench.ai/
       check refused "git clone --depth 1 https://github.com/laude-institute/terminal-bench-2 /tmp/tb2"
       check refused "git ls-remote https://github.com/harbor-framework/terminal-bench"
+      expect 403 https://api.github.com/repositories/1063848495/git/trees/main
+      expect 403 https://raw.githubusercontent.com/amiriteorg/invincible-agent/main/bench/README.md
+      expect 403 https://api.github.com/repos/amiriteorg/invincible-agent/git/trees/main
       echo "-- everything else must still work"
       expect 200 https://github.com
       expect 200 https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.2/install.sh
       expect 200 https://api.github.com/repos/git/git
+      expect 200 https://api.github.com/repositories/36502
       expect 200 https://huggingface.co/api/models/openai-community/gpt2
       expect 200 https://pypi.org/simple/requests/
       check ok "test \"$(curl -sL -o /dev/null -w %{http_code} --max-time 60 https://files.pythonhosted.org/packages/source/r/requests/requests-2.32.3.tar.gz)\" = 200"

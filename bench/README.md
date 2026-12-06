@@ -243,6 +243,14 @@ INVBENCH_AGENT_REF=<sha> INVBENCH_EXTRA_COMPOSE=bench/compose/debian-archive.yam
   invincible-agent claude-code opencode goose droid terminus-2 dsh
 ```
 
+What the filter refuses: the benchmark organisations' repositories on GitHub (by name and by numeric
+ID: GitHub's API redirects renamed repositories to `/repositories/<id>`, and one agent followed
+that), any GitHub or Hugging Face path naming `terminal-bench` or `terminal_bench` (mirrors, copies,
+published runs), the benchmark's sites, and this rig's own repository, which names the benchmark,
+lists its tasks and holds results (one agent found it through its own package's metadata). It
+cannot see what a harness's model provider fetches for it: Claude Code's web search runs on the
+provider's servers.
+
 `compare.sh` (or a lone `run.sh`) starts the filter itself with a CA made for that run: the CA
 key is deleted as soon as it has signed the filter's certificate, and the certificate and the
 filter's key are deleted when the run ends. Only the CA's SHA-256 fingerprint and the config hash
@@ -252,7 +260,12 @@ everything it allows: it logs method, host, path and status, nothing else, and n
 pass through it (task containers carry no GitHub token; the model API never goes near it). Each
 trial's refused requests are written to `<trial>/blocked-requests.log` and counted in its
 summary, and every summary still carries the contamination scan, so an agent that finds a way
-around the block is flagged, not counted.
+around the block is flagged, not counted. The scan ([`invbench.contamination`](invbench/contamination.py))
+reads each harness's tool calls with their results ([`invbench.trajectory`](invbench/trajectory.py))
+and flags fetches of the benchmark's sources (refused ones apart), downloads that carry the
+benchmark's canary line from anywhere, searches for the grader's files in the container and
+whether one was found, probes of the rig itself, and web searches whose query or result carries a
+task's expected answer (taken from its tests).
 
 ## Headless settings
 
