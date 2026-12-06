@@ -60,6 +60,9 @@ export const formatInt = (n: number): string => Math.round(n).toLocaleString("en
 
 export const plural = (n: number, word: string, many = `${word}s`): string => `${formatInt(n)} ${n === 1 ? word : many}`;
 
+/** Dollars to the millionth at most, and to the cent at least: $0.50, $0.0033, $0.00125. */
+export const formatUsd = (n: number): string => `$${n.toFixed(6).replace(/(\.\d\d\d*?)0+$/, "$1")}`;
+
 function countLines(text: string): number {
   let n = 0;
   for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) n++;

@@ -88,6 +88,9 @@ describe("the command line", () => {
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--transcript", ROOT], /--transcript must be a file, not a folder/],
       [["acp", "-p", "x"], /-p doesn't go with acp/],
       [["acp", "--mcp-config", "mcp.json"], /--mcp-config is for headless runs/],
+      [["acp", "--max-budget-usd", "1"], /--max-budget-usd is for headless runs/],
+      [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--max-budget-usd", "0"], /--max-budget-usd must be a number above 0, not "0"/],
+      [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--max-budget-usd", "lots"], /--max-budget-usd must be a number above 0, not "lots"/],
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--thinking", "maybe"], /--thinking must be on or off, not "maybe"/],
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--effort", "extreme"], /--effort must be one of low, medium, high, xhigh, max, not "extreme"/],
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--thinking-budget", "4096"], /--thinking-budget is for the anthropic provider/],
@@ -154,6 +157,20 @@ describe("the command line", () => {
     for (const bad of ["-1", "1.5", "a week"]) {
       assert.throws(() => resolveConfig(values, { INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS: bad }), (error: Error) => error instanceof UsageError && /must be a whole number of days/.test(error.message), bad);
     }
+  });
+
+  it("takes a spend ceiling from --max-budget-usd, and warns when the model's price isn't known", () => {
+    const base = { model: "deepseek-flash", "base-url": "https://api.deepseek.com" };
+    assert.equal(resolveConfig(base, {}).maxBudgetUsd, null, "none by default");
+    const priced = resolveConfig({ ...base, "max-budget-usd": "0.5" }, {});
+    assert.equal(priced.maxBudgetUsd, 0.5);
+    assert.ok(!priced.warnings.some((w) => /--max-budget-usd/.test(w)), "a known price: no warning");
+    const unknown = { model: "some-model", "base-url": "http://127.0.0.1:9", "max-budget-usd": "0.5" };
+    assert.ok(
+      resolveConfig(unknown, {}).warnings.some((w) => /--max-budget-usd.*price isn't known.*INVINCIBLE_AGENT_PRICE/.test(w)),
+      "an unknown price: warned",
+    );
+    assert.ok(!resolveConfig(unknown, { INVINCIBLE_AGENT_PRICE: "1,2" }).warnings.some((w) => /--max-budget-usd/.test(w)), "unless one is given");
   });
 
   it("takes the models a client may switch to from --models, each with its own window and price unless given for all", () => {

@@ -88,6 +88,7 @@ invincible-agent acp --provider openai --base-url https://api.deepseek.com --mod
 | `--api-key-env <NAME>` | `INVINCIBLE_AGENT_API_KEY_ENV` | The environment variable holding the key. Without it, a known host's usual variable is used (`DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `MOONSHOT_API_KEY`, `ZAI_API_KEY`, `DASHSCOPE_API_KEY`, `OPENCODE_API_KEY`, `ANTHROPIC_API_KEY`, …); a local server needs none. |
 | `--max-turns <n>` | | Model turns at most (default 200). |
 | `--timeout <seconds>` | | Time limit for the run (default none). The model is told the limit up front, and how much is left after each tool result; at half time, once, to get a working result in place and checked first. At the limit the model call or command in flight is stopped and the run ends with status `timeout`. |
+| `--max-budget-usd <usd>` | | A spend ceiling for the run, in USD (default none; headless runs only). Once the run's cost has reached it, the run stops before its next model request, with status `max_budget` (exit code 1). A request already made finishes, so the total can pass the ceiling by that request's cost. A compaction's summary counts like any request. After each tool result the model is told what it has spent, and from 80% on to finish soon. The cost comes from the model's price (`INVINCIBLE_AGENT_PRICE`, or the published one) or the endpoint's own report. A request whose cost isn't known ends the run with status `error`, since the ceiling can't be held; with no price known, the agent warns before it starts. |
 | `--json` | | JSON lines on stdout. |
 | `--transcript <file>` | | A full JSONL transcript. |
 | `--mcp-config <file>` | | MCP servers for the run (see [MCP servers in a headless run](#mcp-servers-in-a-headless-run)). Repeatable. |
@@ -125,13 +126,14 @@ In ACP mode, `INVINCIBLE_AGENT_SESSIONS` is where sessions are kept for `session
 Benchmarks and Invincible Wrangler rely on this; it changes only by adding.
 
 **Exit codes:** `0` the agent finished believing the task is done; `1` it gave up or failed (turn or time limit,
-an error the retries couldn't fix, a refusal, cancelled); `2` a usage error, found before any model call.
+the spend ceiling, an error the retries couldn't fix, a refusal, cancelled); `2` a usage error, found before any
+model call.
 
 **`--json` events**, one JSON object per line on stdout, each with a `type`; the last line is always `final`:
 
 | `type` | Fields |
 |---|---|
-| `start` | `version`, `provider`, `model`, `base_url`, `cwd`, `max_turns`, `timeout_s`, `context_window`, `reasoning` (`thinking`, `effort`, `budget_tokens`: what was asked, `null` where the endpoint's default applies), `instructions` (the project instruction files in the prompt, by path from `cwd`; ` (cut short)` after one that was), `instructions_skipped` (those neither read nor named, with why), `task` |
+| `start` | `version`, `provider`, `model`, `base_url`, `cwd`, `max_turns`, `timeout_s`, `max_budget_usd` (`null` for none), `context_window`, `reasoning` (`thinking`, `effort`, `budget_tokens`: what was asked, `null` where the endpoint's default applies), `instructions` (the project instruction files in the prompt, by path from `cwd`; ` (cut short)` after one that was), `instructions_skipped` (those neither read nor named, with why), `task` |
 | `assistant` | `turn`, `text`, `reasoning`? |
 | `tool_call` | `turn`, `id`, `name`, `args`, `repairs`? (what was repaired in the call, in words) |
 | `tool_result` | `turn`, `id`, `name`, `is_error`, `exit_code`? (bash), `content` (what the model was told), `ms` |
@@ -139,7 +141,7 @@ an error the retries couldn't fix, a refusal, cancelled); `2` a usage error, fou
 | `retry` | `turn`, `attempt`, `wait_ms`, `kind` (`rate_limit`, `server`, `network`, `stream`, `timeout`), `status`?, `reason` |
 | `notice` | `turn`, `kind`, `message`: compaction, a nudge, half the time limit used (`half_time`), the final check (`final_check`), tool calls read from text, max_tokens lowered, background jobs left running, an MCP server left out (`mcp`) … |
 | `plan` | `turn`, `items` (`text`, `status`: `pending`, `in_progress`, `completed`) |
-| `final` | `status` (`done`, `max_turns`, `timeout`, `cancelled`, `error`, `refusal`), `exit_code`, `summary`, `error`?, `turns`, `usage`, `cost_usd`, `cost_source` (`table`, `env`, `provider` or `unknown`), `counters`, `elapsed_ms`, `reasoning` (as in `start`) |
+| `final` | `status` (`done`, `max_turns`, `max_budget`, `timeout`, `cancelled`, `error`, `refusal`), `exit_code`, `summary`, `error`?, `turns`, `usage`, `cost_usd`, `cost_source` (`table`, `env`, `provider` or `unknown`), `counters`, `elapsed_ms`, `reasoning` (as in `start`) |
 
 `counters` counts what went wrong and how it was handled: `tool_calls`, `tool_errors`, `tool_crashes`,
 `json_repaired`, `args_as_object`, `text_tool_calls`, `names_repaired`, `editor_translated`, `args_repaired`,

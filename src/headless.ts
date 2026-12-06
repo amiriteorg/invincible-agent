@@ -1,8 +1,8 @@
 /**
  * `invincible-agent -p "<task>"`: one run to completion. Exit code 0 when the model finished believing the task is
- * done, 1 when it gave up or failed (turn or time limit, an error, cancelled). Background jobs it started are left
- * running (a server the task asked for must outlive the agent); they are listed before the final event. The MCP
- * servers --mcp-config names start before the run, within its time limit, and stop after it.
+ * done, 1 when it gave up or failed (turn or time limit, spend ceiling, an error, cancelled). Background jobs it
+ * started are left running (a server the task asked for must outlive the agent); they are listed before the final
+ * event. The MCP servers --mcp-config names start before the run, within its time limit, and stop after it.
  */
 import type { AgentConfig } from "./config.ts";
 import type { McpConnection, McpServerSpec } from "./mcp/client.ts";
@@ -117,6 +117,7 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     cwd: config.cwd,
     max_turns: config.maxTurns,
     timeout_s: config.timeoutS,
+    max_budget_usd: config.maxBudgetUsd,
     context_window: config.contextWindow,
     reasoning: reasoningRecord(config.reasoning),
     instructions: instructions.files.map((f) => (f.truncated ? `${f.path} (cut short)` : f.path)),
@@ -127,7 +128,12 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
 
   let result: RunResult;
   try {
-    result = await session.run(task, { signal: controller.signal, startedAt, ...(config.timeoutS ? { timeoutMs: config.timeoutS * 1000 } : {}) });
+    result = await session.run(task, {
+      signal: controller.signal,
+      startedAt,
+      ...(config.timeoutS ? { timeoutMs: config.timeoutS * 1000 } : {}),
+      ...(config.maxBudgetUsd !== null ? { maxBudgetUsd: config.maxBudgetUsd } : {}),
+    });
   } catch (error) {
     result = {
       status: "error",

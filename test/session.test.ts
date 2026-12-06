@@ -485,4 +485,49 @@ describe("a session", () => {
     await assert.rejects(s.compact(signal), /only between runs/);
     await running;
   });
+
+  it("stops at the spend ceiling before the next model request, a compaction's summary counted; a cost it can't know stops it too", async () => {
+    // $1 per million tokens in and $2 out: each request (1000 in, 50 out) costs $0.0011.
+    const usage = { inputTokens: 1000, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 50, reasoningTokens: 0 };
+    const price = { input: 1, output: 2 };
+    const loop = (r: ModelRequest): Partial<ModelResponse> => ({ toolCalls: [{ id: `call${r.messages.length}`, name: "bash", arguments: { command: "true" } }], usage });
+    const looping = stub(loop);
+    const result = await session(looping, 128_000, { price, priceSource: "env" }).run("loop", { maxBudgetUsd: 0.00125 });
+    assert.equal(result.status, "max_budget");
+    assert.equal(looping.requests.length, 2, "$0.0022 after the second request: no third");
+    assert.ok(result.costUsd !== null && Math.abs(result.costUsd - 0.0022) < 1e-12, `cost ${result.costUsd}`);
+    assert.equal(result.error, "The spend ceiling ($0.00125) was reached: the run cost $0.0022.");
+    assert.match(
+      String(looping.requests[1]!.messages.at(-1)!.content),
+      /\[turn 1 of 20, \$0\.0011 of \$0\.00125 spent: little budget is left; make sure the work is verified and finish with your summary soon\]$/,
+      "most of it spent: the model is told to finish",
+    );
+
+    // The task alone outgrows the window, so the first turn starts with a summary, whose cost reaches the ceiling.
+    const compacting = stub((r) => (r.tools.length === 0 ? { text: "SUMMARY", usage } : { text: "done", usage }));
+    const stopped = await session(compacting, 12_000, { price, priceSource: "env" }).run(`a long task ${"x".repeat(40_000)}`, { maxBudgetUsd: 0.001 });
+    assert.equal(stopped.status, "max_budget");
+    assert.deepEqual(
+      compacting.requests.map((r) => (r.tools.length ? "turn" : "summary")),
+      ["summary"],
+      "the turn's own request isn't made",
+    );
+    assert.equal(stopped.turns, 0);
+
+    // A reply cut off by a full window, which reaches the ceiling: no summary is asked for to make room.
+    const overflowing = stub(() => ({ text: "", finishReason: "context_overflow", usage }));
+    const cut = await session(overflowing, 128_000, { price, priceSource: "env" }).run("go", { maxBudgetUsd: 0.001 });
+    assert.equal(cut.status, "max_budget");
+    assert.equal(overflowing.requests.length, 1, "no request at all past the ceiling");
+
+    const unpriced = stub(loop);
+    const blind = await session(unpriced).run("loop", { maxBudgetUsd: 1 });
+    assert.equal(blind.status, "error");
+    assert.match(blind.error ?? "", /^A model request's cost isn't known, so the spend ceiling \(\$1\.00\) can't be held/);
+    assert.equal(unpriced.requests.length, 1);
+
+    const free = stub((r) => (r.messages.length > 1 ? { text: "done", usage } : loop(r)));
+    await session(free, 128_000, { price, priceSource: "env" }).run("loop");
+    assert.match(String(free.requests[1]!.messages.at(-1)!.content), /\[turn 1 of 20\]$/, "no ceiling: the note as it was");
+  });
 });

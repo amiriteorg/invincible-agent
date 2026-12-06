@@ -308,6 +308,28 @@ describe("headless runs", () => {
     }
   });
 
+  it("stops at the spend ceiling with exit code 1, before the next model request, and shows the model what it has spent", async () => {
+    const work = join(dir.path, "budget");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    // $1 per million tokens in and $2 out: each request (1000 in, 50 out) costs $0.0011.
+    const model = await startFakeModel("openai", Array.from({ length: 5 }, () => ({ toolCalls: [{ name: "bash", arguments: { command: "true" } }] })));
+    try {
+      const run = await runCli(["-p", "Loop.", "--cwd", work, "--json", "--max-budget-usd", "0.003", ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_PRICE: "1,2" }) });
+      assert.equal(run.code, 1, run.stderr);
+      assert.equal(ofType(run.events, "start")[0]!.max_budget_usd, 0.003, "the start event gives the ceiling");
+      const end = final(run.events);
+      assert.equal(end.status, "max_budget");
+      assert.equal(end.exit_code, 1);
+      assert.equal(model.requests.length, 3, "$0.0033 after the third request: no fourth");
+      assert.match(String(end.error), /The spend ceiling \(\$0\.003\) was reached: the run cost \$0\.0033\./);
+      assert.ok(Math.abs(Number(end.cost_usd) - 0.0033) < 1e-12, `cost_usd ${end.cost_usd}`);
+      assert.match(lastToolResult(model.requests[1]!), /\[turn 1 of 200, \$0\.0011 of \$0\.003 spent\]$/);
+      assert.match(lastToolResult(model.requests[2]!), /\[turn 2 of 200, \$0\.0022 of \$0\.003 spent\]$/);
+    } finally {
+      await model.close();
+    }
+  });
+
   it("lowers max_tokens when the endpoint refuses it", async () => {
     const work = join(dir.path, "maxtokens");
     await import("node:fs").then((fs) => fs.mkdirSync(work));
