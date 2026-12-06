@@ -1,0 +1,281 @@
+# Benchmark rig
+
+This folder runs coding-agent harnesses head to head on the same tasks with the same model, so
+"Invincible-agent beats X" is a measurement, not a claim. It runs
+[Terminal-Bench 2.0](https://github.com/laude-institute/terminal-bench-2) through
+[Harbor](https://github.com/harbor-framework/harbor), Terminal-Bench's run framework, on the
+server Ultra. Every run records the harness and its version, the model, the date, the pass rate,
+tokens and cost, and wall time.
+
+## Reproduce
+
+On a Linux host with Docker and [uv](https://docs.astral.sh/uv/), as root:
+
+```sh
+git clone https://github.com/amiriteorg/invincible-agent.git /srv/invincible-bench/rig
+cd /srv/invincible-bench/rig
+git checkout <rig commit from the result you are reproducing>
+bench/setup-ultra.sh --prefetch-images       # idempotent; seconds once done. The 89 task images
+                                             # are 48 GB (~115 GB on disk); pulls are throttled
+                                             # to spare Docker Hub's quota, ~3 hours in all.
+
+# One line, the API key, mode 600. run.sh reads it into the run's environment and nowhere else.
+install -d -m 700 /root/invincible-bench/keys
+( umask 077; cat > /root/invincible-bench/keys/deepseek )   # paste the key, then Ctrl-D
+
+bench/run.sh oracle none --tasks 5                          # rig check: no model, should pass 5/5
+bench/run.sh claude-code deepseek/deepseek-flash --tasks 5  # one harness, 5 tasks
+bench/run.sh claude-code deepseek/deepseek-flash            # one harness, all 89 tasks
+
+# Head to head: same model and tasks, side by side, at most 4 tasks at once in total.
+bench/compare.sh deepseek/deepseek-flash --tasks 5 terminus-2 claude-code opencode goose droid dsh
+
+cat /srv/invincible-bench/results/index.md                  # every run so far
+```
+
+`bench/run.sh <harness> <model> [--tasks N]`. `--tasks N` takes the first N tasks of
+[`datasets/terminal-bench-2.0.order`](datasets/terminal-bench-2.0.order), a fixed shuffle, so every
+harness gets the same N tasks. Other options: `--task NAME` (repeatable), `--concurrency 1..4`,
+`--job-name`, `--agent-ref REF` or `--agent-package FILE` (which Invincible-agent build to run),
+`--dry-run` (show the resolved model routing, start nothing), `--no-wait`, and
+`-- <extra harbor run args>`. `bench/run.sh --help` has the details. `python -m invbench.estimate`
+projects a full run's time and cost from smoke results.
+
+## Harnesses
+
+| `run.sh` name | What runs | Adapter | Pinned version | How it reaches the model |
+|---|---|---|---|---|
+| `oracle` | Each task's reference solution; checks the rig, not an agent | Harbor built-in | Harbor 0.28.0 | no model |
+| `nop` | Does nothing; a floor | Harbor built-in | Harbor 0.28.0 | no model |
+| `terminus-2` | Terminus 2, Terminal-Bench's reference agent | Harbor built-in | Harbor 0.28.0 | LiteLLM, `deepseek/<model>` |
+| `claude-code` | Claude Code, `claude --print` | Harbor built-in | 2.1.337 | Anthropic messages, `https://api.deepseek.com/anthropic` |
+| `opencode` | OpenCode 2 (`@opencode/cli`) | Harbor's `opencode-v2`, via [`invbench/agents/opencode.py`](invbench/agents/opencode.py) | 2.4.5 | OpenCode's native DeepSeek provider |
+| `goose` | Goose (Block, now AAIF) | Harbor built-in | v1.61.1 | OpenAI chat completions, `https://api.deepseek.com` |
+| `droid` | Factory Droid, `droid exec` | [`invbench/agents/droid.py`](invbench/agents/droid.py) | 1.28.0 | BYOK custom model, Anthropic messages, `https://api.deepseek.com/anthropic` |
+| `dsh` | DeepSeek Harness, DeepSeek's own harness | [`invbench/agents/dsh.py`](invbench/agents/dsh.py) | SDK 0.2.2rc2 | its `deepseek-official` provider |
+| `invincible-agent` | Invincible-agent, `-p` headless mode | [`invbench/agents/invincible.py`](invbench/agents/invincible.py) | a git ref of this repo | OpenAI chat completions |
+
+Versions live in [`versions.env`](versions.env); each run also records the version it saw.
+
+**DeepSeek's harness.** DeepSeek's own harness is
+[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`, MIT, developer preview
+since August 2026; `@deepseek-ai/dsh` on npm, `deepseek-harness-sdk` on PyPI). Its
+`BENCHMARK.md` says to benchmark it through the Python SDK with the minimal profile, so the adapter
+does exactly that: `sdk-minimal` (a persistent bash tool and image reading, automatic compaction),
+one fresh session per task. One change from stock: the `session-log-deepseek` plugin is disabled,
+because it uploads the session log to DeepSeek inside model requests, and benchmark tasks must not
+be sent off as training data. It only runs DeepSeek models.
+
+**Droid** runs on your key with no Factory account (verified: `droid exec` 1.28.0 needs no
+`FACTORY_API_KEY` for a custom model). The model is a custom model in `~/.factory/settings.json`
+whose `apiKey` is `${INVBENCH_MODEL_API_KEY}`, an environment reference, so the key is never
+written to a file. It goes through DeepSeek's Anthropic endpoint: over chat completions, Droid
+does not send DeepSeek's `reasoning_content` back, and DeepSeek rejects the second turn
+(`400 The reasoning_content in the thinking mode must be passed back to the API`). Telemetry,
+cloud session sync and auto-update are off. Droid quietly falls back to another model when a
+custom model id is wrong, so the adapter fails the trial if Droid reports any other model. The
+360 MB binary is downloaded once to the host, checked against its published SHA-256, and copied
+into each task container.
+
+**OpenCode** is Harbor's `opencode-v2` adapter unchanged except for one sum: OpenCode reports
+reasoning tokens apart from output tokens, Harbor 0.28.0 drops them, and DeepSeek bills them as
+output. On one `fix-git` run that left 2,244 of 4,016 output tokens uncounted.
+
+**Goose** is pinned to v1.61.1: the v1.62.0 release (4 Dec 2026) ships only `goose-acp` binaries,
+without the CLI or its install script.
+
+## Same model, every harness
+
+Every harness gets the same model id (`deepseek-flash` in the first runs) through Harbor's
+`-m deepseek/<model>`. Harbor reads the key from `DEEPSEEK_API_KEY`, which `run.sh` fills from the
+key file, and hands it to each harness the way that harness expects it. `bench/run.sh <harness>
+deepseek/deepseek-flash --dry-run` prints the resolved endpoint, protocol and key source.
+
+- Claude Code also gets every tier alias (`ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU,FABLE}_MODEL`,
+  `CLAUDE_CODE_SUBAGENT_MODEL`) set to the same model, so its "small fast" calls do not go to
+  another model. DeepSeek's Anthropic endpoint maps unknown `claude-*` names to `deepseek-flash`
+  (and `claude-opus*` to `deepseek-v4-pro`), which this setting avoids relying on.
+- Each harness otherwise runs with its own defaults: its own prompts, tools, reasoning settings
+  and context management. That is what is being compared.
+- DeepSeek's thinking mode is on by default (effort `high`); harnesses that set an effort send it.
+
+## What a run records
+
+Under `/srv/invincible-bench` (`BENCH_ROOT`):
+
+- `jobs/<job>/`: Harbor's full output: per-task logs, agent transcripts, verifier output,
+  `result.json`, plus `invbench-run.json` (what `run.sh` ran) and `ci-gate.jsonl`.
+- `results/<job>.json`: the summary, schema `invincible-bench/run-summary@1`: harness and version,
+  model, dataset and its git commit, rig commit, Harbor version, date, pass rate (errored trials
+  count as failures), mean reward, input/cached/output tokens, cost, wall time, time the CI gate
+  held trials, and one row per task.
+- `results/<job>.md` and `results/index.md`: the same as Markdown tables, one row per run.
+
+**Cost** is computed by the rig from each trial's token counts and the list prices in
+[`prices.json`](prices.json), by the UTC time each trial's agent ran (DeepSeek's peak prices are
+double its off-peak ones). Harnesses price unknown models wrongly, so their own figure is kept only
+as a cross-check. **Tokens** are what each adapter reports to Harbor; input includes cached input.
+
+## First results (6 Dec 2026)
+
+All in [`results/`](results/index.md), produced on Ultra by this rig (Harbor 0.28.0), from the
+working tree committed here; each record's `rig_commit` shows Ultra's checkout base plus `+dirty`.
+
+- **Oracle**, `run.sh oracle none --tasks 5`: 5/5, 6 min 51 s. The rig, Harbor and the task images
+  work end to end.
+- **Smoke comparison**, `compare.sh deepseek/deepseek-flash --tasks 5` (a Sunday, so off-peak
+  prices), the first five tasks of the fixed order. Invincible-agent (0.1.0, `efcc90a`, built from
+  `main`) ran the same tasks the same way an hour later, once its CLI had landed:
+
+| Task | terminus-2 | claude-code | opencode | goose | droid | dsh | invincible-agent |
+|---|---|---|---|---|---|---|---|
+| crack-7z-hash | pass | pass | pass | pass | pass | pass | pass |
+| fix-git | pass | pass | pass | pass | pass | pass | pass |
+| pytorch-model-cli | fail | fail | fail | fail | fail | fail | fail |
+| pytorch-model-recovery | pass | pass | pass | pass | pass | pass | pass |
+| torch-pipeline-parallelism | pass | pass | pass | pass | pass | fail | pass |
+| **Passed** | **4/5** | **4/5** | **4/5** | **4/5** | **4/5** | **3/5** | **4/5** |
+| Input tokens (cached) | 0.54M (0.47M) | 2.04M (1.94M) | 2.45M (2.41M) | 1.03M (0.98M) | 3.61M (3.53M) | 1.94M (1.85M) | 1.40M (1.35M) |
+| Output tokens | 242k | 68k | 76k | 49k | 99k | 142k | 64k |
+| Cost | $0.16 | $0.06 | $0.06 | $0.04 | $0.08 | $0.10 | $0.05 |
+| Wall time, one task at a time | 26 min | 15 min | 20 min | 14 min | 22 min | 28 min | 16 min |
+
+Five tasks separate nothing; they show every harness reaching the same model and finishing
+tasks, and what each spends. Droid's first run (`smoke-20261206__droid…`, 2/5) hit an adapter bug, since
+fixed: an instruction starting with `-` was parsed as a Droid option. The rerun
+(`smoke-20261206b__droid…`) is the one in the table.
+
+## Estimate: one full Terminal-Bench 2.0 run
+
+`python -m invbench.estimate results/<smoke>.json...` projects the smoke runs onto all 89 tasks (one
+sample, 4 at once, `deepseek-flash`). It scales each harness by the share of its task timeouts it
+used (the smoke tasks are 15-minute ones; the full set has 30- to 200-minute ones). The ceiling is
+every task running to its timeout, at the same token rate.
+
+| Harness | Wall time | Cost off-peak | Cost at peak | Ceiling: wall, cost at peak |
+|---|---|---|---|---|
+| terminus-2 | 3.3 h | $5.22 | $10.45 | 10.6 h, $35.65 |
+| claude-code | 1.7 h | $2.06 | $4.11 | 10.8 h, $35.51 |
+| opencode | 2.3 h | $1.95 | $3.91 | 10.9 h, $23.24 |
+| goose | 1.6 h | $1.28 | $2.56 | 10.6 h, $20.55 |
+| dsh | 3.5 h | $3.42 | $6.85 | 10.7 h, $22.64 |
+| droid | 2.5 h | $2.72 | $5.43 | 10.9 h, $28.58 |
+| invincible-agent | 1.9 h | $1.64 | $3.29 | 10.6 h, $21.61 |
+
+All seven one after another: about 17 hours and $18 (off-peak) to $37 (peak), within a ceiling
+of about 75 hours and $188. Expect more than the projection, not less: the smoke tasks were ones most
+harnesses solved quickly, and the full set's hard tasks keep agents busy longer. For scale,
+tbench.ai lists $0.2k for Claude Code + DeepSeek V4.1 Flash at max effort on Terminal-Bench 4.1
+(66 tasks, 5 attempts each with its `-k 5`), roughly $0.45-0.75 a trial; the ceiling here is
+$0.23-0.40 a trial at default effort. `deepseek-v4-pro` lists at 3.3-7.3 times flash's prices,
+so roughly 4 times the cost.
+
+## Host rules (Ultra)
+
+The rig shares Ultra with a production server and CI runners, so it:
+
+- runs at most 4 tasks at once (`--concurrency`, capped in `run.sh`), each container limited to
+  the CPUs and memory its task declares (Harbor applies them as hard limits);
+- runs Harbor at `nice 19` and `ionice -c 3` (idle);
+- starts nothing while a CI job runs: `run.sh` waits before it starts, and the
+  [`invbench.ci_gate`](invbench/ci_gate.py) Harbor plugin holds each new task while
+  `pgrep -x Runner.Worker` finds a GitHub Actions job or a `FORGEJO-ACTIONS-TASK-*` container
+  runs. Tasks already running carry on; holds are logged and reported;
+- labels every task container `cc.invincible-bench.rig` and `cc.invincible-bench.job=<job>`
+  (`docker ps --filter label=cc.invincible-bench.rig`) and uses Docker's default runtime (runc);
+- keeps everything under `/srv/invincible-bench` (root, 700); Harbor runs with
+  `HOME=/srv/invincible-bench/home` and `HARBOR_TELEMETRY=off`.
+
+**Cleaning up.** Harbor removes each task container when its trial ends. The images the rig
+pulled are listed in `/srv/invincible-bench/state/images.txt`; remove them with
+`sort -u /srv/invincible-bench/state/images.txt | xargs -r docker rmi`. Everything else is
+`/srv/invincible-bench`.
+
+## Invincible-agent CLI contract
+
+The adapter is written against this contract, which the agent implements (`main`, since PR #1):
+
+```sh
+invincible-agent -p "<task>" --model <id> --provider openai|anthropic \
+  --base-url <url> --api-key-env <ENV_NAME> --json
+```
+
+- exits 0 when it believes it is done (1: gave up or failed; 2: usage error);
+- installed from the repository with npm, Node >= 22 (`engines`: >= 22.18).
+
+How the rig runs it:
+
+- `run.sh invincible-agent <model> --agent-ref <ref>` (default `main`) checks the ref
+  out once, runs `npm ci` and `npm pack` in a `node:22-bookworm` container (`prepare` builds
+  `dist/`), and the adapter `npm install -g`s that tarball on Node 22 in each task container.
+  `--agent-package <tgz>` runs a tarball built elsewhere. The run records the git commit.
+- The task goes in on stdin, `-p -`, which the CLI supports. Passed as `-p "<task>"` it can fail:
+  the CLI parses arguments with Node's strict `util.parseArgs`, which rejects a value starting
+  with `-` ("Option '-p' argument is ambiguous"), and Terminal-Bench's `pytorch-model-recovery`
+  instruction begins "- You are given". (Droid's positional prompt tripped on the same task.)
+- `--allow-outside`: headless runs otherwise keep the file tools inside the working directory,
+  and every other harness here runs with full permissions in the throwaway task container; many
+  tasks write outside `/app`. The adapter kwarg `allow_outside=false` turns it off.
+- The key is in `INVBENCH_MODEL_API_KEY`, named by `--api-key-env`; the CLI hides it from the
+  agent's shell.
+- `--json` output is kept as `agent/invincible-agent.jsonl`. Tokens and cost come from the `final`
+  line (`usage`: `input_tokens` uncached, `cache_read_tokens`, `cache_write_tokens`,
+  `output_tokens` including reasoning; `cost_usd`), or, for a run cut off before it, from the
+  per-call `usage` lines summed.
+
+First run, `fix-git`, `deepseek-flash`, agent 0.1.0 at `efcc90a`: passed in 9 turns, 54,797 input
+tokens (47,744 cached), 1,881 output, $0.0023; its own cost figure equals the rig's.
+
+## SWE-bench Verified (planned; built second)
+
+- **Runner:** this rig, unchanged. Harbor ships SWE-bench Verified as `swebench-verified@1.0`
+  (500 tasks from `laude-institute/harbor-datasets` at a pinned commit, on the official prebuilt
+  SWE-bench images; Harbor's notes record parity with the original harness). Every adapter here
+  is a Harbor agent, so it runs there as is.
+- **Slice:** a fixed 100-task sample, stratified by repository so it keeps the full set's mix
+  (django 46%, sympy 15%, sphinx 9%, matplotlib 7%, scikit-learn 6%, the rest under 5% each),
+  drawn with a fixed seed and committed as an order file like
+  `datasets/terminal-bench-2.0.order`. 100 tasks give a 95% interval of about ±10 points on a
+  pass rate near 50%: enough to rank harnesses that differ clearly, not to settle close ones. The
+  final claim should use all 500.
+- **Work left:** a `--dataset` switch in `run.sh`, the order file, the registry entry pinned
+  next to Terminal-Bench's, and an image prefetch: SWE-bench images run 1-3 GB each (about
+  150-250 GB for the slice; Ultra has about 1 TB free), and Docker Hub allows 100 anonymous pulls
+  an hour, so authenticated pulls help.
+
+## Terminal-Bench 4.1
+
+tbench.ai's current benchmark is Terminal-Bench 4.1 (66 tasks, `harbor run -d
+terminal-bench/terminal-bench@4.1.0 -e modal`); its leaderboard is where public numbers are
+quoted (for scale: DeepSeek V4.1 Flash with Claude Code, max effort, 38.5% on 6 Dec 2026). Some of
+its tasks need GPUs, so tbench.ai runs it on Modal or Daytona. Ultra has no NVIDIA GPU, so this
+rig runs Terminal-Bench 2.0 (89 tasks, CPU only, pinned to commit `69671fb`). Running 4.1 needs a
+GPU sandbox account (Harbor supports Modal and Daytona with `-e`); the adapters carry over.
+
+## Known limits
+
+- Token counts come from each harness's own usage records, read by its adapter. On the
+  `fix-git` checks they matched the raw logs for Claude Code, OpenCode, DeepSeek Harness and
+  Droid, and for Goose and Terminus 2 the harness's own cost figure equals the rig's computed one.
+  A metering proxy between the containers and the API would make them uniform and exact; it is
+  the next step if counts are disputed.
+- Cost is the list price applied to those counts by time of day; Chinese public holidays
+  (off-peak at DeepSeek) are priced as peak. It is not the bill.
+- A trial held by the CI gate counts its wait in the job's wall time; the summary reports how
+  long the gate was closed so it can be subtracted. Agent time is never affected.
+- One sample per task (`-k 1`) by default. Pass rates on 89 tasks carry about ±10 points of
+  95% interval; add samples (`-- -k 3`) before calling a close result.
+
+## Adding a provider
+
+`run.sh` knows one provider so far, DeepSeek. To add Kimi, Qwen or GLM, add a case to the provider
+block in `run.sh` (key file, the variable Harbor reads it from, the OpenAI-compatible and
+Anthropic-compatible base URLs from that provider's docs), its prices to `prices.json`, and check
+the routing with `--dry-run`. `dsh` stays DeepSeek-only.
+
+## Tests
+
+```sh
+python3 -m unittest discover -s bench/tests                             # anywhere
+PYTHONPATH=bench /srv/invincible-bench/tools/venv/bin/python -m unittest discover -s bench/tests   # with Harbor
+```

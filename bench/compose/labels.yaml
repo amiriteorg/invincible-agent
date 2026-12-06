@@ -1,0 +1,8 @@
+# Compose overlay that bench/run.sh adds to every task container (harbor --extra-docker-compose).
+# The labels mark containers the rig created, so they can be told apart from everything else
+# on the host:  docker ps --filter label=cc.invincible-bench.rig
+services:
+  main:
+    labels:
+      cc.invincible-bench.rig: "amiriteorg/invincible-agent bench"
+      cc.invincible-bench.job: "${INVBENCH_JOB:-unset}"

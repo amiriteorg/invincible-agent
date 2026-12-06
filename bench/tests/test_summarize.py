@@ -1,0 +1,136 @@
+"""Tests for invbench.summarize: pass rate, tokens, pricing, CI-gate time, Markdown and index."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from invbench import summarize  # noqa: E402
+
+PRICES = Path(__file__).resolve().parents[1] / "prices.json"
+
+
+def _trial(name: str, reward: float | None, exc: str | None, tokens: tuple | None, agent_start: str):
+    n_in, n_cache, n_out = tokens or (None, None, None)
+    return {
+        "task_name": name,
+        "trial_name": f"{name}__abc",
+        "agent_info": {"name": "claude-code", "version": "2.1.337"},
+        "agent_result": {
+            "n_input_tokens": n_in,
+            "n_cache_tokens": n_cache,
+            "n_output_tokens": n_out,
+            "cost_usd": 1.5 if tokens else None,
+        },
+        "verifier_result": None if reward is None else {"rewards": {"reward": reward}},
+        "exception_info": None if exc is None else {"exception_type": exc},
+        "started_at": "2026-12-05T23:00:00Z",
+        "finished_at": "2026-12-05T23:10:00Z",
+        "agent_execution": {"started_at": agent_start, "finished_at": agent_start.replace(":00:00", ":04:00")},
+    }
+
+
+class SummarizeTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.job = Path(self.tmp.name) / "jobs" / "job-1"
+        self.job.mkdir(parents=True)
+        (self.job / "result.json").write_text(
+            json.dumps({"id": "j1", "started_at": "2026-12-07T08:00:00", "finished_at": "2026-12-07T09:30:00"})
+        )
+        (self.job / "invbench-run.json").write_text(
+            json.dumps({"harness": "claude-code", "model": "deepseek/deepseek-flash", "dataset": "terminal-bench@2.0"})
+        )
+        trials = [
+            # Monday 2026-12-07 08:00 UTC is peak; 1M uncached input + 1M cached + 1M output.
+            _trial("a", 1.0, None, (2_000_000, 1_000_000, 1_000_000), "2026-12-07T08:00:00Z"),
+            # Sunday 2026-12-06 is off-peak.
+            _trial("b", 0.0, None, (1_000_000, 0, 0), "2026-12-06T08:00:00Z"),
+            _trial("c", None, "AgentTimeoutError", None, "2026-12-07T08:00:00Z"),
+        ]
+        for t in trials:
+            d = self.job / t["trial_name"]
+            d.mkdir()
+            (d / "result.json").write_text(json.dumps(t))
+        gate = [
+            {"at": "2026-12-07T08:10:00+00:00", "event": "hold", "trial": "x"},
+            {"at": "2026-12-07T08:12:00+00:00", "event": "hold", "trial": "y"},
+            {"at": "2026-12-07T08:15:00+00:00", "event": "release", "trial": "x"},
+            {"at": "2026-12-07T08:20:00+00:00", "event": "release", "trial": "y"},
+        ]
+        (self.job / "ci-gate.jsonl").write_text("\n".join(json.dumps(g) for g in gate) + "\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_summary(self):
+        s = summarize.summarize(self.job, summarize.PriceBook.load(PRICES))
+        self.assertEqual(s["tasks"], {"n": 3, "passed": 1, "failed": 2, "errored": 1, "pass_rate": 0.3333, "mean_reward": 0.3333})
+        self.assertEqual(s["tokens"]["input_total"], 3_000_000)
+        self.assertEqual(s["tokens"]["input_cached"], 1_000_000)
+        self.assertEqual(s["tokens"]["output"], 1_000_000)
+        self.assertEqual(s["tokens"]["trials_reporting"], 2)
+        # a: peak 1M*0.30 + 1M*0.006 + 1M*1.20 = 1.506 ; b: off-peak 1M*0.15 = 0.15
+        self.assertAlmostEqual(s["cost_usd"]["computed"], 1.656, places=6)
+        self.assertEqual(s["cost_usd"]["harness_reported"], 3.0)
+        tiers = {t["task"]: t["price_tier"] for t in s["trials"]}
+        self.assertEqual(tiers, {"a": "peak", "b": "off_peak", "c": None})
+        self.assertEqual(s["time"]["wall_sec"], 5400.0)
+        self.assertEqual(s["time"]["ci_gate_closed_sec"], 600.0)  # 08:10-08:20, overlapping holds
+        self.assertEqual(s["time"]["ci_gate_holds"], 2)
+        self.assertEqual(s["harness_version"], "2.1.337")
+        self.assertEqual(s["errors"], {"AgentTimeoutError": 1})
+
+    def test_outputs(self):
+        out = Path(self.tmp.name) / "results"
+        self.assertEqual(summarize.main([str(self.job), "--out-dir", str(out), "--prices", str(PRICES)]), 0)
+        md = (out / "job-1.md").read_text()
+        self.assertIn("| 1/3 (33.3%) |", md)
+        self.assertIn("AgentTimeoutError", md)
+        index = (out / "index.md").read_text()
+        self.assertIn("[claude-code](job-1.md)", index)
+        self.assertEqual(json.loads((out / "job-1.json").read_text())["schema"], summarize.SCHEMA)
+
+    def test_table_sorts_by_pass_rate(self):
+        out = Path(self.tmp.name) / "results"
+        summarize.main([str(self.job), "--out-dir", str(out), "--prices", str(PRICES)])
+        other = json.loads((out / "job-1.json").read_text())
+        other["harness"], other["tasks"]["pass_rate"], other["tasks"]["passed"] = "better", 0.9, 3
+        (out / "job-2.json").write_text(json.dumps(other))
+        import contextlib, io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(summarize.main(["--table", str(out / "job-1.json"), str(out / "job-2.json")]), 0)
+        rows = [line for line in buf.getvalue().splitlines() if line.startswith("| 2026")]
+        self.assertEqual([r.split("|")[2].strip() for r in rows], ["better", "claude-code"])
+
+    def test_unknown_model_is_not_priced(self):
+        meta = json.loads((self.job / "invbench-run.json").read_text())
+        meta["model"] = "someone/unknown-model"
+        (self.job / "invbench-run.json").write_text(json.dumps(meta))
+        s = summarize.summarize(self.job, summarize.PriceBook.load(PRICES))
+        self.assertIsNone(s["cost_usd"]["computed"])
+        self.assertEqual(s["cost_usd"]["trials_priced"], 0)
+
+
+class PriceTierTest(unittest.TestCase):
+    def test_schedule(self):
+        book = summarize.PriceBook.load(PRICES)
+        entry = book.lookup("deepseek-flash")
+        self.assertIsNotNone(entry)
+        ts = summarize.parse_ts
+        self.assertEqual(book.tier(entry, ts("2026-12-07T01:30:00Z")), "peak")  # Mon 01-04
+        self.assertEqual(book.tier(entry, ts("2026-12-07T04:00:00Z")), "off_peak")
+        self.assertEqual(book.tier(entry, ts("2026-12-07T09:59:00Z")), "peak")  # Mon 06-10
+        self.assertEqual(book.tier(entry, ts("2026-12-05T02:00:00Z")), "off_peak")  # Saturday
+        self.assertEqual(book.tier(entry, None), "peak")  # unknown time: never underestimate
+        self.assertIs(book.lookup("deepseek/deepseek-v4-flash"), entry)  # legacy alias
+
+
+if __name__ == "__main__":
+    unittest.main()

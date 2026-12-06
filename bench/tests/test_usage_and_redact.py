@@ -1,0 +1,117 @@
+"""Tests for token-usage parsing (invbench.usage) and key scrubbing (invbench.redact)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+BENCH = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BENCH))
+
+from invbench.redact import scrub  # noqa: E402
+from invbench.usage import (  # noqa: E402
+    Usage,
+    find_usage_blocks,
+    iter_json_lines,
+    usage_from_dict,
+    usage_from_events,
+)
+
+
+class UsageTest(unittest.TestCase):
+    def test_anthropic_style_adds_cache_to_input(self):
+        u = usage_from_dict(
+            {"input_tokens": 100, "cache_read_input_tokens": 900, "cache_creation_input_tokens": 50, "output_tokens": 7}
+        )
+        self.assertEqual((u.input, u.cache_read, u.output), (1050, 900, 7))
+
+    def test_openai_style_input_already_includes_cache(self):
+        u = usage_from_dict({"prompt_tokens": 1000, "completion_tokens": 20, "prompt_tokens_details": {"cached_tokens": 600}})
+        self.assertEqual((u.input, u.cache_read, u.output), (1000, 600, 20))
+
+    def test_deepseek_cache_hit_field(self):
+        u = usage_from_dict({"prompt_tokens": 1000, "completion_tokens": 20, "prompt_cache_hit_tokens": 640})
+        self.assertEqual(u.cache_read, 640)
+
+    def test_camel_case_dsh_style(self):
+        u = usage_from_dict({"inputTokens": 654, "outputTokens": 310, "cacheReadTokens": 768, "cacheWriteTokens": 0, "totalTokens": 1732})
+        self.assertEqual((u.input, u.cache_read, u.output), (1422, 768, 310))
+
+    def test_not_usage(self):
+        self.assertIsNone(usage_from_dict({"foo": 1}))
+        self.assertIsNone(usage_from_dict("x"))
+
+    def test_find_and_sum(self):
+        events = [{"type": "message", "data": {"usage": {"input_tokens": 1, "output_tokens": 2}}},
+                  {"type": "x", "items": [{"usage": {"prompt_tokens": 10, "completion_tokens": 3}}]}]
+        total = Usage()
+        for e in events:
+            for block in find_usage_blocks(e):
+                total.add(usage_from_dict(block))
+        self.assertEqual((total.input, total.output, total.seen), (11, 5, True))
+
+    def test_iter_json_lines_skips_noise(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "out.jsonl"
+            p.write_text('progress...\n{"a": 1}\n{broken\n[1, 2]\n{"b": 2}\n')
+            self.assertEqual(list(iter_json_lines(p)), [{"a": 1}, {"b": 2}])
+            self.assertEqual(list(iter_json_lines(Path(tmp) / "missing")), [])
+
+
+class InvincibleUsageTest(unittest.TestCase):
+    CALL = {"type": "usage", "turn": 1, "input_tokens": 100, "cache_read_tokens": 900,
+            "cache_write_tokens": 0, "output_tokens": 50, "reasoning_tokens": 20, "cost_usd": 0.001}
+
+    def test_final_line_wins(self):
+        final = {"type": "final", "status": "done", "exit_code": 0, "cost_usd": 0.5,
+                 "usage": {"input_tokens": 200, "cache_read_tokens": 1800, "cache_write_tokens": 0,
+                           "output_tokens": 100, "reasoning_tokens": 40}}
+        total, cost = usage_from_events([self.CALL, self.CALL, final])
+        self.assertEqual((total.input, total.cache_read, total.output, cost), (2000, 1800, 100, 0.5))
+
+    def test_cut_off_run_sums_calls(self):
+        total, cost = usage_from_events([{"type": "start"}, self.CALL, self.CALL])
+        self.assertEqual((total.input, total.cache_read, total.output), (2000, 1800, 100))
+        self.assertAlmostEqual(cost, 0.002)
+
+    def test_unknown_call_cost(self):
+        call = dict(self.CALL, cost_usd=None)
+        total, cost = usage_from_events([self.CALL, call])
+        self.assertEqual(total.output, 100)
+        self.assertIsNone(cost)
+
+
+class RedactTest(unittest.TestCase):
+    SECRET = "sk-test-0123456789abcdef"
+
+    def test_scrub_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "sub").mkdir()
+            (root / "a.txt").write_text(f"key={self.SECRET}\n")
+            (root / "sub" / "b.bin").write_bytes(b"\x00" + self.SECRET.encode() + b"\x01")
+            (root / "clean.txt").write_text("nothing here")
+            changed = scrub([root], self.SECRET.encode(), b"[REDACTED]")
+            self.assertEqual(sorted(p.name for p in changed), ["a.txt", "b.bin"])
+            self.assertEqual((root / "a.txt").read_text(), "key=[REDACTED]\n")
+            self.assertNotIn(self.SECRET.encode(), (root / "sub" / "b.bin").read_bytes())
+
+    def test_cli_never_prints_the_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "log.txt").write_text(f"Authorization: Bearer {self.SECRET}")
+            env = {**os.environ, "TEST_KEY": self.SECRET}
+            done = subprocess.run(
+                [sys.executable, "-I", str(BENCH / "invbench" / "redact.py"), "TEST_KEY", tmp],
+                env=env, capture_output=True, text=True, check=True,
+            )
+            self.assertNotIn(self.SECRET, done.stdout + done.stderr)
+            self.assertIn("1 file(s)", done.stderr)
+            self.assertIn("[REDACTED:TEST_KEY]", (Path(tmp) / "log.txt").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

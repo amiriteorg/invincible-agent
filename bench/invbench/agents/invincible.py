@@ -1,0 +1,142 @@
+"""Harbor adapter for Invincible-agent, written against its headless CLI contract.
+
+The contract (kept in bench/README.md, "Invincible-agent CLI contract"):
+
+    invincible-agent -p "<task>" --model <id> --provider openai|anthropic \
+        --base-url <url> --api-key-env <ENV_NAME> --json
+
+exits 0 when the agent believes the task is done; installed from the repository with npm on
+Node >= 22. ``bench/run.sh invincible-agent ...`` builds an npm tarball of the requested git ref
+once (``npm pack`` in a node:22 container) and passes it here as ``package``; each task container
+gets Node 22 (nvm) and ``npm install -g`` of that tarball.
+
+Two choices beyond the bare contract, both supported by the CLI:
+- the task goes in on stdin (``-p -``): the CLI parses arguments with Node's strict
+  ``util.parseArgs``, which rejects a ``-p`` value that starts with ``-``, and Terminal-Bench's
+  pytorch-model-recovery instruction does;
+- ``--allow-outside``: headless runs otherwise keep the file tools inside the working directory,
+  while every other harness here runs with full permissions in the throwaway task container, and
+  many tasks write outside ``/app``.
+
+``--json`` output goes to ``/logs/agent/invincible-agent.jsonl``. Token usage comes from the
+``final`` line (cumulative), or, when the run was cut off before it, from the per-call ``usage``
+lines summed.
+"""
+
+from __future__ import annotations
+
+import shlex
+from pathlib import Path
+from typing import Any, override
+
+from harbor.agents.capabilities import AgentCapabilities
+from harbor.agents.installed.base import BaseInstalledAgent, with_prompt_template
+from harbor.agents.installed.node_install import nvm_node_install_snippet
+from harbor.environments.base import BaseEnvironment
+from harbor.models.agent.context import AgentContext
+from harbor.models.model_api_format import ModelApiFormat
+
+from invbench.agents._common import (
+    INSTRUCTION_PATH,
+    KEY_ENV,
+    iter_json_lines,
+    model_connection_spec,
+    resolve_endpoint,
+    upload_text,
+)
+from invbench.usage import usage_from_events
+
+NODE_MAJOR = 22
+OUTPUT = "invincible-agent.jsonl"
+REMOTE_PACKAGE = "/installed-agent/invincible-agent.tgz"
+
+
+class InvincibleAgent(BaseInstalledAgent):
+    """Invincible-agent's ``-p`` headless mode."""
+
+    capabilities = AgentCapabilities(base_url=True)
+    MODEL_CONNECTION = model_connection_spec(anthropic=True)
+
+    def __init__(
+        self,
+        *args: Any,
+        package: str | None = None,
+        source_commit: str | None = None,
+        allow_outside: bool | str = True,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._package = Path(package) if package else None
+        self._source_commit = source_commit
+        self._allow_outside = str(allow_outside).lower() not in ("false", "0", "no")
+
+    @staticmethod
+    @override
+    def name() -> str:
+        return "invincible-agent"
+
+    @override
+    def get_version_command(self) -> str | None:
+        return ". ~/.nvm/nvm.sh >/dev/null 2>&1; invincible-agent --version"
+
+    @override
+    def parse_version(self, stdout: str) -> str:
+        version = stdout.strip().splitlines()[-1] if stdout.strip() else "unknown"
+        if self._source_commit:
+            version = f"{version} (git {self._source_commit[:12]})"
+        return version
+
+    @override
+    async def install(self, environment: BaseEnvironment) -> None:
+        if self._package is None or not self._package.is_file():
+            raise RuntimeError(
+                "invincible-agent needs --ak package=<npm tarball>; bench/run.sh builds it "
+                "from --agent-ref"
+            )
+        await self.ensure_system_dependencies(environment, ("curl", "ca_certificates", "git"))
+        await environment.upload_file(self._package, REMOTE_PACKAGE)
+        await self.exec_as_root(environment, command=f"chmod a+r {REMOTE_PACKAGE}")
+        await self.exec_as_agent(
+            environment,
+            command=(
+                "set -euo pipefail; "
+                f"{nvm_node_install_snippet(NODE_MAJOR)} && "
+                f"npm install -g --no-audit --no-fund {REMOTE_PACKAGE} && "
+                "invincible-agent --version"
+            ),
+        )
+
+    @override
+    @with_prompt_template
+    async def run(
+        self, instruction: str, environment: BaseEnvironment, context: AgentContext
+    ) -> None:
+        endpoint = resolve_endpoint(self.model_connection, self.model_name)
+        provider = (
+            "anthropic" if endpoint.api_format == ModelApiFormat.ANTHROPIC_MESSAGES else "openai"
+        )
+        await upload_text(environment, instruction, INSTRUCTION_PATH, mode="0644")
+        logs = self.environment_logs_dir.as_posix()
+        outside = "--allow-outside " if self._allow_outside else ""
+        await self.exec_as_agent(
+            environment,
+            command=(
+                ". ~/.nvm/nvm.sh >/dev/null 2>&1; "
+                f"invincible-agent -p - --model {shlex.quote(endpoint.model_id)} "
+                f"--provider {provider} --base-url {shlex.quote(endpoint.base_url)} "
+                f"--api-key-env {KEY_ENV} {outside}--json "
+                f"< {INSTRUCTION_PATH} > {logs}/{OUTPUT} 2> {logs}/invincible-agent.stderr.txt; "
+                f"status=$?; rm -f {INSTRUCTION_PATH}; exit $status"
+            ),
+            env={KEY_ENV: endpoint.api_key},
+        )
+
+    @override
+    def populate_context_post_run(self, context: AgentContext) -> None:
+        total, cost = usage_from_events(list(iter_json_lines(self.logs_dir / OUTPUT)))
+        if total.seen:
+            context.n_input_tokens = total.input
+            context.n_cache_tokens = total.cache_read
+            context.n_output_tokens = total.output
+        if cost is not None:
+            context.cost_usd = cost

@@ -1,0 +1,3 @@
+# Harbor and its dependencies for the rig host, resolved into requirements.lock
+# (bench/setup-ultra.sh --relock). Harbor is pinned; bump it on purpose.
+harbor==0.28.0
