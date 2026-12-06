@@ -286,7 +286,11 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
         total("n_cache_tokens"),
         total("n_output_tokens"),
     )
-    harness_version = ", ".join(v for v, _ in versions.most_common()) or meta.get("harness_version")
+    # A trial whose setup failed records no version ("unknown"); ignore it beside real ones.
+    known = [v for v, _ in versions.most_common() if v.lower() not in ("unknown", "none")]
+    harness_version = ", ".join(known or [v for v, _ in versions.most_common()]) or meta.get(
+        "harness_version"
+    )
     return {
         "schema": SCHEMA,
         "job_name": job_dir.name,

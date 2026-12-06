@@ -111,6 +111,14 @@ class SummarizeTest(unittest.TestCase):
         rows = [line for line in buf.getvalue().splitlines() if line.startswith("| 2026")]
         self.assertEqual([r.split("|")[2].strip() for r in rows], ["better", "claude-code"])
 
+    def test_unknown_version_ignored_beside_real_one(self):
+        d = self.job / "c__abc"
+        res = json.loads((d / "result.json").read_text())
+        res["agent_info"]["version"] = "unknown"
+        (d / "result.json").write_text(json.dumps(res))
+        s = summarize.summarize(self.job, summarize.PriceBook.load(PRICES))
+        self.assertEqual(s["harness_version"], "2.1.337")
+
     def test_unknown_model_is_not_priced(self):
         meta = json.loads((self.job / "invbench-run.json").read_text())
         meta["model"] = "someone/unknown-model"
