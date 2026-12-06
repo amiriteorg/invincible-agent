@@ -258,6 +258,8 @@ export class PtySession {
     match?: (view: { screen: string; output: string }) => boolean;
     since?: number;
     signal?: AbortSignal;
+    /** Don't settle on a blank screen: wait for the program to show something (a slow start: ssh, a VM, imports). */
+    untilVisible?: boolean;
   }): Promise<WaitOutcome> {
     const start = Date.now();
     const seqAtStart = this.outputSeq;
@@ -271,7 +273,9 @@ export class PtySession {
       if (!options.match) {
         const quietFor = now - Math.max(this.lastOutputAt, start);
         const sawOutput = this.outputSeq > seqAtStart;
-        if (sawOutput ? quietFor >= options.settleMs : now - start >= Math.max(options.settleMs * 2, 1000)) return "settled";
+        if (options.untilVisible && !this.screen.text()) {
+          // nothing on the screen yet: keep waiting (up to maxMs)
+        } else if (sawOutput ? quietFor >= options.settleMs : now - start >= Math.max(options.settleMs * 2, 1000)) return "settled";
       }
       await new Promise((r) => setTimeout(r, 40));
     }

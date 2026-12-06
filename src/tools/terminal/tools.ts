@@ -119,7 +119,7 @@ export const terminalStartTool: Tool = {
       return fail(`The terminal could not start: ${(error as Error).message}`);
     }
     const started = Date.now();
-    const kind = await session.waitFor({ maxMs: 5000, settleMs: SETTLE_MS, signal: ctx.signal });
+    const kind = await session.waitFor({ maxMs: 5000, settleMs: SETTLE_MS, untilVisible: true, signal: ctx.signal });
     ctx.state.lastRunSeq = ctx.state.seq;
     ctx.state.editedSinceRun.clear();
     return ok(renderTerminal(session, { kind, waitedMs: Date.now() - started }));

@@ -154,6 +154,14 @@ describe("terminal tools", { skip: noPty }, () => {
     }
   });
 
+  it("waits for a program that is slow to show anything, rather than return a blank screen", async () => {
+    const started = Date.now();
+    const { id, result } = await start({ command: "sleep 1.5; echo ready-after-a-while; sleep 30" });
+    assert.match(result.content, /^ready-after-a-while$/m, "the first output, not a blank screen");
+    assert.ok(Date.now() - started < 4500, "and no longer than it takes to settle after it");
+    await call("terminal_close", { id });
+  });
+
   it("reports how a program exited, and takes no input after", async () => {
     const { id, result } = await start({ command: "echo bye; exit 3" });
     assert.match(result.content, /exited with code 3/);

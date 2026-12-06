@@ -221,6 +221,30 @@ describe("headless runs", () => {
     }
   });
 
+  it("reports the results of parallel calls in the order of the calls, whatever order they finish in", async () => {
+    const work = join(dir.path, "order");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    writeFileSync(join(work, "fast.txt"), "fast\n");
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "bash", arguments: { command: "sleep 2.5; echo slow-done", run_in_background: true } }] },
+      // Both read-only, so they run together: the first finishes last.
+      { toolCalls: [{ name: "bash_output", arguments: { id: "bg1", wait_seconds: 5 } }, { name: "read", arguments: { path: "fast.txt" } }] },
+      { text: "done" },
+    ]);
+    try {
+      const run = await runCli(["-p", "Go.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
+      const results = ofType(run.events, "tool_result").slice(1);
+      assert.deepEqual(
+        results.map((r) => r.name),
+        ["bash_output", "read"],
+      );
+      assert.match(String(results[0]!.content), /slow-done/);
+    } finally {
+      await model.close();
+    }
+  });
+
   it("retries 429 and 5xx with capped waits, then succeeds", async () => {
     const work = join(dir.path, "retry");
     await import("node:fs").then((fs) => fs.mkdirSync(work));
