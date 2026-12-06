@@ -24,6 +24,16 @@ describe("the command line", () => {
     assert.equal(JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version, VERSION);
   });
 
+  it("declares the Node it needs: 22.18, the first 22 that runs .ts without a flag", () => {
+    // npm start, npm test and `node src/cli.ts` run the TypeScript sources directly. Node 22.17 refuses them
+    // (ERR_UNKNOWN_FILE_EXTENSION); 22.18 strips the types by default.
+    const engines = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).engines.node as string;
+    const floor = /^>=\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(engines.trim());
+    assert.ok(floor, `engines.node is a plain floor, not "${engines}"`);
+    const [major, minor] = [Number(floor[1]), Number(floor[2] ?? 0)];
+    assert.ok(major > 22 || (major === 22 && minor >= 18), `engines.node "${engines}" is below 22.18`);
+  });
+
   it("writes the transcript for its owner only (0600), even over an existing file", () => {
     const dir = mkdtempSync(join(tmpdir(), "ia-test-"));
     try {

@@ -28,7 +28,9 @@ over the Agent Client Protocol, like any other agent.
 
 ## Install
 
-It needs Node.js 22 or later, and git. From GitHub:
+It needs Node.js 22.18 or later, and git. (22.18 is the first Node 22 that runs the TypeScript sources without a flag,
+which `npm start` and `npm test` do; the built `dist/` also runs on earlier 22.x releases, checked on 22.17.1.) From
+GitHub:
 
 ```sh
 npm install -g github:amiriteorg/invincible-agent
@@ -175,7 +177,7 @@ npm install
 npm test            # node:test, no network: a local fake model streams scripted replies
 npm run typecheck   # tsc --noEmit, strict
 npm run build       # dist/, the published bin
-node src/cli.ts -p "…" …   # run from source (Node strips the types; 22.18 or later)
+node src/cli.ts -p "…" …   # run from source (Node 22.18 or later strips the types)
 ```
 
 ## Status
