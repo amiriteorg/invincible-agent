@@ -156,7 +156,8 @@ variables the client gives it. A server that can't start (or uses SSE) is left o
 first prompt. A stdio server runs in a process group of its own, and stopping it (or its exiting) stops what it
 started too. One message from a server (a stdio line, an HTTP reply, one event of a stream) may take at most 32 MB:
 one that runs past that fails the server's connection. An HTTP server's redirect isn't followed, as it would take
-the request's headers along.
+the request's headers along. Error messages show a server's URL without its query, fragment or credentials, where a
+token can sit. A request that times out or is cancelled stops reading the stream its reply would have come on.
 
 ## How it keeps going
 

@@ -15,6 +15,7 @@
  * past it fails the connection; and an HTTP redirect isn't followed, as it would take the request's headers along.
  */
 import { spawn, type ChildProcess } from "node:child_process";
+import { setMaxListeners } from "node:events";
 import { guardedKill } from "../util/kill.ts";
 import { NAME, VERSION } from "../version.ts";
 
@@ -60,6 +61,41 @@ class Lines {
 /** Whether fetch failed because the server redirected (with `redirect: "error"`). */
 const redirected = (error: unknown): boolean => /redirect/i.test(String((error as { cause?: { message?: unknown } })?.cause?.message ?? ""));
 
+/**
+ * A server's URL as messages show it, and a scrub for other text that may repeat it (an error from fetch, a server's
+ * reply). Both leave out the parts a token can sit in: credentials, query and fragment. Messages reach the model and
+ * the transcript.
+ */
+function urlInMessages(url: string): { shown: string; scrub(text: string): string } {
+  const cut = url.search(/[?#]/);
+  const base = cut === -1 ? url : url.slice(0, cut);
+  const rest = cut === -1 ? "" : url.slice(cut + 1);
+  const credentials = /^[a-z][\w+.-]*:\/\/([^/]*)@/i.exec(base)?.[1] ?? "";
+  const shown = credentials ? base.replace(`${credentials}@`, "") : base;
+  let href = url;
+  try {
+    href = new URL(url).href;
+  } catch {
+    // not a URL fetch takes: shown as given, less those parts
+  }
+  const parts = [rest, credentials, credentials.slice(credentials.indexOf(":") + 1)];
+  for (const pair of rest.split(/[&#]/)) {
+    const value = pair.slice(pair.indexOf("=") + 1);
+    parts.push(value);
+    try {
+      parts.push(decodeURIComponent(value.replace(/\+/g, " ")));
+    } catch {
+      // not percent-encoded properly: the value as written is enough
+    }
+  }
+  // A short value (a page number, a language) is no secret, and taking it out would garble the message.
+  const secrets = [...new Set(parts)].filter((part) => part.length >= 6).sort((a, b) => b.length - a.length);
+  return {
+    shown,
+    scrub: (text) => secrets.reduce((t, secret) => t.split(secret).join("…"), text.split(url).join(shown).split(href).join(shown)),
+  };
+}
+
 export interface McpTool {
   name: string;
   title?: string;
@@ -96,9 +132,12 @@ export class McpError extends Error {
 
 type Message = { jsonrpc: "2.0"; id?: number | string | null; method?: string; params?: unknown; result?: unknown; error?: { code: number; message: string; data?: unknown } };
 
-/** Sends one message; replies (and the server's own messages) come back through `receive`. */
+/**
+ * Sends one message; replies (and the server's own messages) come back through `receive`. `abandoned` aborts when its
+ * request is given up on (timed out or cancelled): a reply still streaming in stops being read.
+ */
 interface Transport {
-  send(message: Message): Promise<void>;
+  send(message: Message, abandoned?: AbortSignal): Promise<void>;
   close(): Promise<void>;
   /** Why the transport ended, once it has. */
   readonly closedReason: string | null;
@@ -192,6 +231,7 @@ export class McpConnection {
 
   private request(method: string, params: unknown, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<unknown> {
     const id = this.nextId++;
+    const abandon = new AbortController();
     return new Promise<unknown>((resolve, reject) => {
       if (this.transport.closedReason) {
         reject(new McpError(this.transport.closedReason));
@@ -205,6 +245,7 @@ export class McpConnection {
       };
       const onAbort = (): void => {
         done();
+        abandon.abort();
         // Tell the server to stop working on it.
         this.notify("notifications/cancelled", { requestId: id, reason: "cancelled by the agent" }).catch(() => {});
         reject(new McpError("cancelled"));
@@ -222,6 +263,7 @@ export class McpConnection {
       if (options.timeoutMs) {
         timer = setTimeout(() => {
           done();
+          abandon.abort();
           this.notify("notifications/cancelled", { requestId: id, reason: "timed out" }).catch(() => {});
           reject(new McpError(`${method} got no answer within ${Math.round(options.timeoutMs! / 1000)} s`));
         }, options.timeoutMs);
@@ -231,7 +273,7 @@ export class McpConnection {
         return;
       }
       options.signal?.addEventListener("abort", onAbort, { once: true });
-      this.transport.send({ jsonrpc: "2.0", id, method, params }).catch((error: Error) => {
+      this.transport.send({ jsonrpc: "2.0", id, method, params }, abandon.signal).catch((error: Error) => {
         this.pending.get(id)?.reject(error instanceof McpError ? error : new McpError(error.message));
       });
     });
@@ -376,70 +418,98 @@ export class McpConnection {
       }
       return Buffer.concat(parts).toString("utf8");
     };
+    const { shown: where, scrub } = urlInMessages(spec.url!);
+    // Every request in flight listens to the connection's signal: more than ten at once is no leak.
+    setMaxListeners(0, controller.signal);
+    /**
+     * The connection's signal, joined with the request's own when it has one. (Not AbortSignal.any: on Node 22 that
+     * keeps each joined signal alive as long as the connection's.)
+     */
+    const joined = (abandoned: AbortSignal | undefined): { signal: AbortSignal; release(): void } => {
+      if (!abandoned) return { signal: controller.signal, release: () => {} };
+      const both = new AbortController();
+      const abort = (): void => both.abort();
+      for (const signal of [controller.signal, abandoned]) {
+        if (signal.aborted) both.abort();
+        else signal.addEventListener("abort", abort, { once: true });
+      }
+      return {
+        signal: both.signal,
+        release: () => {
+          controller.signal.removeEventListener("abort", abort);
+          abandoned.removeEventListener("abort", abort);
+        },
+      };
+    };
     return {
       get closedReason() {
         return closedReason;
       },
-      send: async (message) => {
+      send: async (message, abandoned) => {
         if (closedReason) throw new McpError(closedReason);
-        let response: Response;
+        const { signal, release } = joined(abandoned);
         try {
-          response = await fetch(spec.url!, { method: "POST", headers: headers(), body: JSON.stringify(message), signal: controller.signal, redirect: "error" });
-        } catch (error) {
-          if (redirected(error)) throw new McpError(`${spec.url} answered with a redirect, which isn't followed (an MCP endpoint doesn't redirect, and the request's headers would go along)`);
-          throw new McpError(`could not reach ${spec.url}: ${(error as Error).message}`);
-        }
-        const id = response.headers.get("mcp-session-id");
-        if (id) sessionId = id;
-        if (response.status === 202 || response.status === 204) return;
-        if (!response.ok) {
-          const body = ((await read(response, 64 * 1024).catch(() => "")) ?? "").slice(0, 300);
-          if (response.status === 404 && sessionId) closedReason = "the server ended the session";
-          throw new McpError(`HTTP ${response.status} from ${spec.url}${body ? `: ${body}` : ""}`);
-        }
-        const type = response.headers.get("content-type") ?? "";
-        if (type.includes("text/event-stream") && response.body) {
-          // The reply, and anything the server sends before it, as events; the stream ends after the reply.
-          const lines = new Lines(max);
-          let data: string[] = [];
-          let held = 0;
-          const dispatch = (): void => {
-            if (data.length) {
-              try {
-                take(JSON.parse(data.join("\n")));
-              } catch {
-                // not JSON
-              }
-            }
-            data = [];
-            held = 0;
-          };
-          for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
-            const got = lines.push(chunk);
-            if (!got) throw overflow();
-            for (const raw of got) {
-              const line = raw.replace(/\r$/, "");
-              if (line === "") dispatch();
-              else if (line.startsWith("data:")) {
-                const value = line.slice(5).replace(/^ /, "");
-                // An event's data lines count together: one that never ends (no blank line) is cut off too.
-                held += Buffer.byteLength(value) + 1;
-                if (held > max) throw overflow();
-                data.push(value);
-              }
-            }
-          }
-          dispatch();
-          return;
-        }
-        const text = await read(response, max);
-        if (text === null) throw overflow();
-        if (text.trim()) {
+          let response: Response;
           try {
-            take(JSON.parse(text));
-          } catch {
-            throw new McpError(`the reply from ${spec.url} wasn't JSON`);
+            response = await fetch(spec.url!, { method: "POST", headers: headers(), body: JSON.stringify(message), signal, redirect: "error" });
+          } catch (error) {
+            if (redirected(error)) throw new McpError(`${where} answered with a redirect, which isn't followed (an MCP endpoint doesn't redirect, and the request's headers would go along)`);
+            throw new McpError(`could not reach ${where}: ${scrub((error as Error).message)}`);
           }
+          const id = response.headers.get("mcp-session-id");
+          if (id) sessionId = id;
+          if (response.status === 202 || response.status === 204) return;
+          if (!response.ok) {
+            const body = scrub((await read(response, 64 * 1024).catch(() => "")) ?? "").slice(0, 300);
+            if (response.status === 404 && sessionId) closedReason = "the server ended the session";
+            throw new McpError(`HTTP ${response.status} from ${where}${body ? `: ${body}` : ""}`);
+          }
+          const type = response.headers.get("content-type") ?? "";
+          if (type.includes("text/event-stream") && response.body) {
+            // The reply, and anything the server sends before it, as events; the stream ends after the reply.
+            const lines = new Lines(max);
+            let data: string[] = [];
+            let held = 0;
+            const dispatch = (): void => {
+              if (data.length) {
+                try {
+                  take(JSON.parse(data.join("\n")));
+                } catch {
+                  // not JSON
+                }
+              }
+              data = [];
+              held = 0;
+            };
+            for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+              const got = lines.push(chunk);
+              if (!got) throw overflow();
+              for (const raw of got) {
+                const line = raw.replace(/\r$/, "");
+                if (line === "") dispatch();
+                else if (line.startsWith("data:")) {
+                  const value = line.slice(5).replace(/^ /, "");
+                  // An event's data lines count together: one that never ends (no blank line) is cut off too.
+                  held += Buffer.byteLength(value) + 1;
+                  if (held > max) throw overflow();
+                  data.push(value);
+                }
+              }
+            }
+            dispatch();
+            return;
+          }
+          const text = await read(response, max);
+          if (text === null) throw overflow();
+          if (text.trim()) {
+            try {
+              take(JSON.parse(text));
+            } catch {
+              throw new McpError(`the reply from ${where} wasn't JSON`);
+            }
+          }
+        } finally {
+          release();
         }
       },
       close: async () => {
