@@ -503,6 +503,36 @@ describe("ACP", () => {
     }
   });
 
+  it("gives a command's output in its raw output too, where Wrangler's command cards read it; other tools' stays bare", async () => {
+    const work = join(dir.path, "raw-output");
+    mkdirSync(work);
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "bash", arguments: { command: "echo raw-output-check" } }] },
+      { toolCalls: [{ name: "write", arguments: { path: "b.txt", content: "b\n" } }] },
+      { text: "Done." },
+    ]);
+    try {
+      await withAgent(model, {}, async (agent, h) => {
+        const session = await agent.request("session/new", { cwd: work, mcpServers: [] });
+        const result = await agent.request("session/prompt", { sessionId: session.sessionId, prompt: [{ type: "text", text: "Echo, then write b.txt." }] });
+        assert.equal(result.stopReason, "end_turn", h.stderr());
+        if (model.errors.length) throw model.errors[0];
+        const kinds = new Map(updatesOf(h, "tool_call").map((c) => [c.toolCallId, c.kind]));
+        const results = updatesOf(h, "tool_call_update");
+        const command = results.find((u) => kinds.get(u.toolCallId) === "execute");
+        const edit = results.find((u) => kinds.get(u.toolCallId) === "edit");
+        assert.ok(command && edit, JSON.stringify(results));
+        const raw = command.rawOutput as { output?: string; exit_code?: number; is_error: boolean };
+        assert.match(raw.output ?? "", /raw-output-check/, "the command's output, as the model was given it");
+        assert.equal(raw.exit_code, 0);
+        assert.equal(raw.is_error, false);
+        assert.deepEqual(edit.rawOutput, { is_error: false }, "an edit's result is its diff and text, not raw output");
+      });
+    } finally {
+      await model.close();
+    }
+  });
+
   it("shows the client a diff for each file a patch changes", async () => {
     const work = join(dir.path, "patched");
     mkdirSync(work);

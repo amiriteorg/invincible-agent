@@ -198,7 +198,7 @@ named twice, is a usage error (exit code 2) that never shows a value from the fi
 `initialize`, `session/new`, `session/load`, `session/list`, `session/delete`, `session/prompt` (several per session:
 the conversation carries on), `session/cancel`, `session/set_mode` and `session/close`. While a prompt runs the agent sends `session/update` with
 `agent_message_chunk` and `agent_thought_chunk` as the model streams, `tool_call` and `tool_call_update` (edits carry a
-diff), and `plan`. After each model request it sends `usage_update`: `used`, the tokens in context (that request's
+diff; a command's output is in its `rawOutput` too, as `output`), and `plan`. After each model request it sends `usage_update`: `used`, the tokens in context (that request's
 prompt and reply), `size`, the context window, and `cost`, what the session has cost so far in USD (left out when the
 model's price isn't known; `INVINCIBLE_AGENT_PRICE` gives one).
 Modes: `auto` (the default) asks nothing; `accept-edits` asks before commands; `ask` asks before
