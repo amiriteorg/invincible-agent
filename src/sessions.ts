@@ -33,6 +33,9 @@ export interface StoredSession {
 
 /** One model request's tokens, as the endpoint counted them, and its cost in USD (null when its price wasn't known). */
 export interface RequestUsage {
+  /** The model that answered it, and when (ISO, UTC): its price is that model's at that hour. */
+  model: string;
+  at: string;
   input_tokens: number;
   cache_read_tokens: number;
   cache_write_tokens: number;
@@ -58,7 +61,19 @@ export function keptUsage(session: StoredSession): SessionUsage | null {
   const u = session.usage;
   if (!u || typeof u !== "object" || !count(u.used)) return null;
   if (u.costUsd !== null && !count(u.costUsd)) return null;
-  const requests = Array.isArray(u.requests) && u.requests.every((r) => r && typeof r === "object" && TOKEN_FIELDS.every((k) => count(r[k])) && (r.cost_usd === null || count(r.cost_usd)));
+  const requests =
+    Array.isArray(u.requests) &&
+    u.requests.every(
+      (r) =>
+        r &&
+        typeof r === "object" &&
+        typeof r.model === "string" &&
+        r.model !== "" &&
+        typeof r.at === "string" &&
+        !Number.isNaN(Date.parse(r.at)) &&
+        TOKEN_FIELDS.every((k) => count(r[k])) &&
+        (r.cost_usd === null || count(r.cost_usd)),
+    );
   return { used: u.used, costUsd: u.costUsd, ...(requests ? { requests: u.requests!.map((r) => ({ ...r })) } : {}) };
 }
 

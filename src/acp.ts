@@ -297,6 +297,8 @@ export async function runAcp(config: AgentConfig): Promise<number> {
           // recomputed from them: the client keeps only the latest usage.
           const cost = s.usage.costUsd;
           const request: RequestUsage = {
+            model: s.model,
+            at: new Date().toISOString(),
             input_tokens: event.input_tokens,
             cache_read_tokens: event.cache_read_tokens,
             cache_write_tokens: event.cache_write_tokens,

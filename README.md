@@ -201,8 +201,9 @@ the conversation carries on), `session/cancel`, `session/set_mode`, `session/set
 diff; a command's output is in its `rawOutput` too, as `output`), and `plan`. After each model request it sends `usage_update`: `used`, the tokens in context (that request's
 prompt and reply), `size`, the context window, and `cost`, what the session has cost so far in USD (left out when the
 model's price isn't known; `INVINCIBLE_AGENT_PRICE` gives one). Its `_meta["invincible-agent/request"]` gives that request's
-own usage: `input_tokens` (not cached), `cache_read_tokens`, `cache_write_tokens`, `output_tokens`, `reasoning_tokens` and
-`cost_usd`, so a cost can be checked against the tokens it came from.
+own usage: the `model` that answered it and when (`at`, ISO UTC), `input_tokens` (not cached), `cache_read_tokens`,
+`cache_write_tokens`, `output_tokens`, `reasoning_tokens` and `cost_usd`, so a cost can be checked against the tokens it
+came from, at that model's price at that hour.
 **Models:** `session/new`, `session/load` and `session/resume` answer with a config option `model` (category `model`, a select of the
 models `--models` names, the configured one first; that one alone without `--models`), and `session/set_config_option`
 switches a session to another of them between prompts: the same endpoint and key, the new model's window, output limit
