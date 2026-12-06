@@ -137,6 +137,15 @@ describe("images in the history", () => {
     assert.equal(messages.filter((m) => m.role === "tool" && m.images?.length).length, 4);
   });
 
+  it("count those a person attached to a request with those tools showed, and show in the summarizer's transcript", () => {
+    const attached: ChatMessage = { role: "user", content: "this screenshot", images: [{ mediaType: "image/png", data: "iVBORw0K", width: 1000, height: 1000 }] };
+    const messages: ChatMessage[] = [attached, ...Array.from({ length: 4 }, (_, i) => shown(i + 1))];
+    assert.equal(dropOldImages(messages, 4), 1, "the oldest of the five, the attached one, goes");
+    assert.equal((messages[0] as { images?: unknown[] }).images, undefined);
+    assert.match(String(messages[0]!.content), /dropped/);
+    assert.match(renderTranscript([attached], 10_000), /USER:\nthis screenshot\n\[1 image attached\]/);
+  });
+
   it("go when old results are pruned, and show in the summarizer's transcript as a note", () => {
     const messages: ChatMessage[] = [{ role: "user", content: "task" }, shown(1), { role: "tool", toolCallId: "x", name: "bash", content: "ok" }];
     pruneToolResults(messages, 1);

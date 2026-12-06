@@ -59,7 +59,7 @@ export function dropOldImages(messages: ChatMessage[], keep: number, maxBytes = 
   let dropped = 0;
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]!;
-    if (m.role !== "tool" || !m.images?.length) continue;
+    if ((m.role !== "tool" && m.role !== "user") || !m.images?.length) continue;
     const size = m.images.reduce((n, image) => n + image.data.length, 0);
     if (seen + m.images.length <= keep && bytes + size <= maxBytes) {
       seen += m.images.length;
@@ -81,7 +81,7 @@ export function messageChars(m: ChatMessage): number {
     for (const t of m.thinking ?? []) n += (t.thinking?.length ?? 0) + (t.data?.length ?? 0);
     return n;
   }
-  return m.content.length + 20 + (m.role === "tool" ? (m.images ?? []).reduce((n, image) => n + imageChars(image), 0) : 0);
+  return m.content.length + 20 + (m.role === "tool" || m.role === "user" ? (m.images ?? []).reduce((n, image) => n + imageChars(image), 0) : 0);
 }
 
 export const historyChars = (messages: readonly ChatMessage[]): number => messages.reduce((n, m) => n + messageChars(m), 0);
@@ -117,7 +117,7 @@ export function pruneToolResults(messages: ChatMessage[], keep: number): { prune
 export function renderTranscript(messages: readonly ChatMessage[], maxChars: number): string {
   const parts: string[] = [];
   for (const m of messages) {
-    if (m.role === "user") parts.push(`USER:\n${truncateMiddle(m.content, 6000).text}`);
+    if (m.role === "user") parts.push(`USER:\n${truncateMiddle(m.content, 6000).text}${m.images?.length ? `\n[${m.images.length === 1 ? "1 image attached" : `${m.images.length} images attached`}]` : ""}`);
     else if (m.role === "assistant") {
       const lines: string[] = [];
       if (m.content.trim()) lines.push(`ASSISTANT:\n${truncateMiddle(m.content, 4000).text}`);

@@ -247,6 +247,19 @@ describe("OpenAI-compatible provider", () => {
     ]);
   });
 
+  it("sends the images a person attached to a request as image parts before its text", () => {
+    const image = { mediaType: "image/png" as const, data: "iVBORw0K", width: 2, height: 2 };
+    const messages = toOpenAIMessages("sys", [{ role: "user", content: "what's in it?", images: [image] }]);
+    assert.deepEqual(messages[1], {
+      role: "user",
+      content: [
+        { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0K" } },
+        { type: "text", text: "what's in it?" },
+      ],
+    });
+    assert.deepEqual(toOpenAIMessages("sys", [{ role: "user", content: "plain" }])[1], { role: "user", content: "plain" }, "a request without images: plain text, as before");
+  });
+
   it("sends a tool result's images as image parts after its text", () => {
     const image = { mediaType: "image/png" as const, data: "iVBORw0K", width: 2, height: 2 };
     const messages = toOpenAIMessages("sys", [
@@ -364,6 +377,14 @@ describe("Anthropic provider", () => {
     assert.equal(at("https://api.deepseek.com/anthropic"), false);
     assert.equal(at("https://llm.example.com/v1"), false);
     assert.equal(new OpenAIProvider(config("https://api.deepseek.com")).bindsThinking, false, "Chat Completions sends no thinking blocks");
+  });
+
+  it("sends the images a person attached to a request as image blocks before its text", () => {
+    const out = toAnthropicMessages([{ role: "user", content: "what's in it?", images: [{ mediaType: "image/jpeg", data: "/9j/4AAQ", width: 2, height: 2 }] }]);
+    assert.deepEqual(out[0]!.content, [
+      { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "/9j/4AAQ" } },
+      { type: "text", text: "what's in it?" },
+    ]);
   });
 
   it("sends a tool result's images as image blocks inside it, after its text", () => {

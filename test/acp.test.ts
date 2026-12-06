@@ -11,8 +11,10 @@ import { Readable, Writable } from "node:stream";
 import { after, before, describe, it } from "node:test";
 import { client as acpClient, ndJsonStream, type ClientContext, type RequestPermissionRequest, type SessionNotification } from "@agentclientprotocol/sdk";
 import { lastToolResult, openAIMessages, startFakeModel, type FakeModel, type RecordedRequest, type Script } from "./helpers/fake-model.ts";
+import { png } from "./helpers/images.ts";
 import { startHttpMcp, STDIO_FIXTURE } from "./helpers/mcp.ts";
 import { CLI, modelArgs, ROOT, tempDir, testEnv } from "./helpers/run.ts";
+import { promptParts } from "../src/acp.ts";
 
 interface Harness {
   /** What initialize answered. */
@@ -612,6 +614,72 @@ describe("ACP", () => {
       });
     } finally {
       await switched.close();
+    }
+  });
+
+  it("refuses an attached image too large on its base64 length, before decoding it", () => {
+    // Not base64 at all: decoded, it would be nothing at all, and the note would say it isn't an image.
+    const huge = "!".repeat(5_100_000);
+    const { text, images } = promptParts([{ type: "text", text: "Look." }, { type: "image", mimeType: "image/png", data: huge }], true);
+    assert.deepEqual(images, []);
+    assert.equal(text, "Look.\n\n[An image was attached that can't be shown: it is about 3,825,000 bytes, more than the 3,750,000 an image may be.]");
+  });
+
+  it("shows a model that takes images those attached to a prompt, and the read tool's; says why one can't be shown", async () => {
+    const work = join(dir.path, "images");
+    mkdirSync(work);
+    writeFileSync(join(work, "shot.png"), png(3, 2));
+    const picture = png(2, 2).toString("base64");
+    const notAnImage = Buffer.from("not an image at all").toString("base64");
+    type Part = { type: string; text?: string; image_url?: { url: string } };
+    const model = await startFakeModel("openai", [
+      (req) => {
+        const parts = openAIMessages(req).find((m) => m.role === "user")!.content as unknown as Part[];
+        assert.ok(Array.isArray(parts), "the request is sent as parts");
+        assert.deepEqual(
+          parts.map((p) => p.type),
+          ["image_url", "text"],
+          "the image first, then the text",
+        );
+        assert.equal(parts[0]!.image_url!.url, `data:image/png;base64,${picture}`);
+        assert.match(parts[1]!.text!, /^What's in it\?/);
+        assert.match(parts[1]!.text!, /\[An image was attached that can't be shown: it isn't a PNG, JPEG, GIF or WebP image \(image\/png\)\.\]/);
+        return { toolCalls: [{ name: "read", arguments: { path: "shot.png" } }] };
+      },
+      (req) => {
+        const parts = openAIMessages(req).find((m) => m.role === "tool")!.content as unknown as Part[];
+        assert.ok(Array.isArray(parts) && parts.some((p) => p.type === "image_url"), "the read tool shows image files in ACP too");
+        return { text: "A small picture, and a screenshot." };
+      },
+      (req) => {
+        const user = openAIMessages(req).filter((m) => m.role === "user").at(-1)!;
+        assert.equal(user.content, "Look.\n\n[An image was attached; this agent can't see images.]", "a model not shown images gets a note, as before");
+        return { text: "I can't see it." };
+      },
+    ]);
+    try {
+      await withAgent(model, { env: { INVINCIBLE_AGENT_IMAGES: "on" } }, async (agent, h) => {
+        assert.equal((h.init.agentCapabilities as { promptCapabilities?: { image?: boolean } }).promptCapabilities?.image, true, "offered where the model takes images");
+        const { sessionId } = await agent.request("session/new", { cwd: work, mcpServers: [] });
+        const result = await agent.request("session/prompt", {
+          sessionId,
+          prompt: [
+            { type: "text", text: "What's in it?" },
+            { type: "image", mimeType: "image/png", data: picture },
+            { type: "image", mimeType: "image/png", data: notAnImage },
+          ],
+        });
+        assert.equal(result.stopReason, "end_turn", h.stderr());
+      });
+      await withAgent(model, { env: { INVINCIBLE_AGENT_IMAGES: "off" } }, async (agent, h) => {
+        assert.equal((h.init.agentCapabilities as { promptCapabilities?: { image?: boolean } }).promptCapabilities?.image, false);
+        const { sessionId } = await agent.request("session/new", { cwd: work, mcpServers: [] });
+        const result = await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Look." }, { type: "image", mimeType: "image/png", data: picture }] });
+        assert.equal(result.stopReason, "end_turn", h.stderr());
+      });
+      if (model.errors.length) throw model.errors[0];
+    } finally {
+      await model.close();
     }
   });
 

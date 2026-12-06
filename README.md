@@ -108,7 +108,7 @@ know, newer Claude ones included, get the settings as given.
 
 Tuning, by environment only: `INVINCIBLE_AGENT_FINAL_CHECK=off` (see below), `INVINCIBLE_AGENT_INSTRUCTIONS=off` (no
 project instruction files, see below), `INVINCIBLE_AGENT_IMAGES=on|off|auto`
-(whether `read` shows the model images; `auto`, the default, is on for Claude's models on Anthropic's API and for
+(whether `read` shows the model images, and, in ACP, the images attached to a prompt; `auto`, the default, is on for Claude's models on Anthropic's API and for
 DeepSeek's `deepseek-flash`, which took images in tool results when probed, and off otherwise, since a model that
 refuses images would fail the run), `INVINCIBLE_AGENT_BASH_TIMEOUT` (a command's default timeout, 120 s),
 `INVINCIBLE_AGENT_RETRY_MAX_WAIT` (the longest single retry wait, 60 s), `INVINCIBLE_AGENT_RETRY_BUDGET` (all retry
@@ -227,7 +227,9 @@ choice is kept with the session, and a loaded one goes on with it while it is st
 Modes: `auto` (the default) asks nothing; `accept-edits` asks before commands; `ask` asks before
 edits and commands, through `session/request_permission` (Allow, Allow all of that kind for the session, Reject). A
 session's mode is set by `--mode`, by `_meta.mode` on `session/new`, or by `session/set_mode`. A file tool reaching
-outside the session's folder always asks, unless `--allow-outside`. When the client offers `fs.readTextFile` and
+outside the session's folder always asks, unless `--allow-outside`. Images attached to a prompt (`promptCapabilities.image`, offered where the model is shown images) reach the model
+before the prompt's text, within the read tool's formats and limits (PNG, JPEG, GIF or WebP; 3.75 MB; 2576 pixels a
+side); one it can't be shown is a note in the text saying why. When the client offers `fs.readTextFile` and
 `fs.writeTextFile`, the file tools read and write through it (so an editor sees its unsaved buffers). Told to stop
 (`SIGTERM`, `SIGINT` or `SIGHUP`), the agent stops every session as when the client goes (its commands, background
 jobs, terminals and MCP servers, and what those started), then exits 0. A second signal, or a stop that takes more
