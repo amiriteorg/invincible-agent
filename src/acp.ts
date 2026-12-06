@@ -414,6 +414,47 @@ export async function runAcp(config: AgentConfig): Promise<number> {
     return s;
   };
 
+  /**
+   * A kept session opened again, in its own folder. session/load first shows the client the conversation as it was
+   * shown before, and refuses a session that is open; session/resume shows none of it (the client has it) and takes an
+   * open session as it is. Both then say where its usage stands, and the model carries on from it.
+   */
+  const reopen = async (
+    method: "session/load" | "session/resume",
+    params: { sessionId: string; cwd: string; mcpServers?: McpServer[] | null; _meta?: Record<string, unknown> | null },
+    client: AgentContext,
+  ): Promise<{ modes: SessionModeState }> => {
+    if (!store) throw RequestError.methodNotFound(method);
+    const cwd = folder(params.cwd);
+    const id = params.sessionId;
+    const replay = method === "session/load";
+    const live = sessions.get(id);
+    if (live && !replay && live.cwd === cwd) return { modes: { currentModeId: live.mode, availableModes: MODES } };
+    if (live || loading.has(id)) throw RequestError.invalidRequest({ sessionId: id }, live && !replay ? `session ${id} is open in ${live.cwd}` : "this session is already open");
+    let stored: StoredSession | null;
+    try {
+      stored = store.load(id);
+    } catch (error) {
+      throw RequestError.internalError({ sessionId: id }, (error as Error).message);
+    }
+    if (!stored) throw RequestError.sessionNotFound(id);
+    if (stored.cwd !== cwd) throw RequestError.invalidParams({ cwd: params.cwd }, `session ${id} was in ${stored.cwd}`);
+    const meta = (params._meta ?? {}) as Record<string, unknown>;
+    const asked = meta.mode ?? meta.permissionMode;
+    loading.add(id);
+    let s: AcpSession;
+    try {
+      s = await open(id, cwd, isMode(asked) ? asked : isMode(stored.mode) ? stored.mode : config.mode, params.mcpServers ?? [], stored);
+    } finally {
+      loading.delete(id);
+    }
+    s.client = client;
+    if (replay) for (const update of stored.updates) notify(s, update);
+    if (s.usage.used > 0) notify(s, usageUpdate(s.usage));
+    await s.updates;
+    return { modes: { currentModeId: s.mode, availableModes: MODES } };
+  };
+
   const app = acpAgent({ name: NAME })
     .onRequest("initialize", ({ params }) => {
       clientCaps = params.clientCapabilities ?? {};
@@ -423,7 +464,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
           loadSession: store !== null,
           promptCapabilities: { image: false, audio: false, embeddedContext: true },
           mcpCapabilities: { http: true, sse: false },
-          sessionCapabilities: { close: {}, ...(store ? { list: {}, delete: {} } : {}) },
+          sessionCapabilities: { close: {}, ...(store ? { list: {}, delete: {}, resume: {} } : {}) },
         },
         agentInfo: { name: NAME, title: "Invincible-agent", version: VERSION },
         authMethods: [],
@@ -438,35 +479,8 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       persist(s);
       return { sessionId: s.id, modes: { currentModeId: s.mode, availableModes: MODES } };
     })
-    .onRequest("session/load", async ({ params, client }) => {
-      if (!store) throw RequestError.methodNotFound("session/load");
-      const cwd = folder(params.cwd);
-      const id = params.sessionId;
-      if (sessions.has(id) || loading.has(id)) throw RequestError.invalidRequest({ sessionId: id }, "this session is already open");
-      let stored: StoredSession | null;
-      try {
-        stored = store.load(id);
-      } catch (error) {
-        throw RequestError.internalError({ sessionId: id }, (error as Error).message);
-      }
-      if (!stored) throw RequestError.sessionNotFound(id);
-      if (stored.cwd !== cwd) throw RequestError.invalidParams({ cwd: params.cwd }, `session ${id} was in ${stored.cwd}`);
-      const meta = (params._meta ?? {}) as Record<string, unknown>;
-      const asked = meta.mode ?? meta.permissionMode;
-      loading.add(id);
-      let s: AcpSession;
-      try {
-        s = await open(id, cwd, isMode(asked) ? asked : isMode(stored.mode) ? stored.mode : config.mode, params.mcpServers ?? [], stored);
-      } finally {
-        loading.delete(id);
-      }
-      s.client = client;
-      // The conversation so far, as the client was shown it, and where its usage stands, before the answer.
-      for (const update of stored.updates) notify(s, update);
-      if (s.usage.used > 0) notify(s, usageUpdate(s.usage));
-      await s.updates;
-      return { modes: { currentModeId: s.mode, availableModes: MODES } };
-    })
+    .onRequest("session/load", async ({ params, client }) => reopen("session/load", params, client))
+    .onRequest("session/resume", async ({ params, client }) => reopen("session/resume", params, client))
     .onRequest("session/list", ({ params }) => {
       if (!store) throw RequestError.methodNotFound("session/list");
       let cwd: string | null = null;

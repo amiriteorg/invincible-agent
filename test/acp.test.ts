@@ -392,6 +392,70 @@ describe("ACP", () => {
     }
   });
 
+  it("resumes a kept session without showing it again, and the model carries on from it; resuming an open one is a no-op", async () => {
+    const sessions = join(dir.path, "resumed");
+    const work = join(dir.path, "resume");
+    const elsewhere = join(dir.path, "resume-elsewhere");
+    mkdirSync(work);
+    mkdirSync(elsewhere);
+    const first = await startFakeModel("openai", [
+      { text: "Writing it.", toolCalls: [{ name: "write", arguments: { path: "a.txt", content: "hello\n" } }] },
+      { toolCalls: [{ name: "bash", arguments: { command: "cat a.txt" } }] },
+      { text: "Wrote a.txt." },
+    ]);
+    let id = "";
+    try {
+      await withAgent(first, { env: { INVINCIBLE_AGENT_SESSIONS: sessions } }, async (agent, h) => {
+        const caps = (h.init.agentCapabilities as { sessionCapabilities?: Record<string, unknown> }).sessionCapabilities;
+        assert.deepEqual(caps?.resume, {}, "offered where sessions are kept");
+        id = (await agent.request("session/new", { cwd: work, mcpServers: [], _meta: { mode: "accept-edits" } })).sessionId;
+        assert.equal((await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: "Write a.txt saying hello." }] })).stopReason, "end_turn", h.stderr());
+        const shownBefore = h.updates.length;
+        const again = await agent.request("session/resume", { sessionId: id, cwd: work, mcpServers: [] });
+        assert.equal(again.modes?.currentModeId, "accept-edits", "the open session, as it is");
+        assert.equal(h.updates.length, shownBefore, "and nothing shown again");
+        if (first.errors.length) throw first.errors[0];
+      });
+    } finally {
+      await first.close();
+    }
+
+    const second = await startFakeModel("openai", [
+      (req) => {
+        const messages = openAIMessages(req);
+        assert.deepEqual(
+          messages.filter((m) => m.role === "user").map((m) => m.content),
+          ["Write a.txt saying hello.", "What did you do?"],
+          "the conversation so far, then the new request",
+        );
+        assert.ok(messages.some((m) => m.role === "assistant" && m.content === "Wrote a.txt."));
+        return { text: "I wrote a.txt." };
+      },
+    ]);
+    try {
+      await withAgent(second, { env: { INVINCIBLE_AGENT_SESSIONS: sessions } }, async (agent, h) => {
+        const refused = (sessionId: string, cwd: string): Promise<string> =>
+          agent.request("session/resume", { sessionId, cwd, mcpServers: [] }).then(
+            () => "resumed",
+            (error: Error) => error.message,
+          );
+        assert.match(await refused(randomUUID(), work), /not found/i);
+        assert.match(await refused(id, elsewhere), /Invalid params/i, "only in its own folder");
+        const resumed = await agent.request("session/resume", { sessionId: id, cwd: work, mcpServers: [] });
+        assert.equal(resumed.modes?.currentModeId, "accept-edits", "the session's mode is kept");
+        assert.deepEqual(
+          h.updates.map((n) => (n.update as unknown as Record<string, unknown>).sessionUpdate),
+          ["usage_update"],
+          "none of the conversation is shown again, only where its usage stands",
+        );
+        assert.equal((await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: "What did you do?" }] })).stopReason, "end_turn", h.stderr());
+        if (second.errors.length) throw second.errors[0];
+      });
+    } finally {
+      await second.close();
+    }
+  });
+
   it("loads only a kept session that isn't open, in its own folder; keeps none when told not to", async () => {
     const sessions = join(dir.path, "refusals");
     const elsewhere = join(dir.path, "elsewhere");
@@ -435,7 +499,7 @@ describe("ACP", () => {
     try {
       let [first, second, third] = ["", "", ""];
       await withAgent(model, { env }, async (agent, h) => {
-        assert.deepEqual((h.init.agentCapabilities as { sessionCapabilities?: unknown }).sessionCapabilities, { close: {}, list: {}, delete: {} });
+        assert.deepEqual((h.init.agentCapabilities as { sessionCapabilities?: unknown }).sessionCapabilities, { close: {}, list: {}, delete: {}, resume: {} });
         first = (await agent.request("session/new", { cwd: a, mcpServers: [] })).sessionId;
         await agent.request("session/prompt", { sessionId: first, prompt: [{ type: "text", text: "First   task,\nin two lines" }] });
         await pause();

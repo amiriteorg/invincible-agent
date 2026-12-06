@@ -195,7 +195,7 @@ named twice, is a usage error (exit code 2) that never shows a value from the fi
 
 ## ACP
 
-`initialize`, `session/new`, `session/load`, `session/list`, `session/delete`, `session/prompt` (several per session:
+`initialize`, `session/new`, `session/load`, `session/resume`, `session/list`, `session/delete`, `session/prompt` (several per session:
 the conversation carries on), `session/cancel`, `session/set_mode` and `session/close`. While a prompt runs the agent sends `session/update` with
 `agent_message_chunk` and `agent_thought_chunk` as the model streams, `tool_call` and `tool_call_update` (edits carry a
 diff; a command's output is in its `rawOutput` too, as `output`), and `plan`. After each model request it sends `usage_update`: `used`, the tokens in context (that request's
@@ -226,12 +226,14 @@ Sessions are kept on disk, so a client can load one later with `session/load` (`
 true`). Loading one shows the client the conversation again: the user's prompts, the replies, the tool calls with
 their results and the plan, as `session/update`s, then a `usage_update` with the session's total so far, before the
 answer. The model then carries on from it, and the cost from that total (unknown for a session an older version kept).
+`session/resume` opens one again in the same way without showing the conversation (the client already has it): only
+the `usage_update`. It takes a session that is already open, in the same folder, as it is.
 Its thinking blocks are left out, since the model reading the history now may not be the one that wrote it. A session loads in
 its own folder only, and not while it is open. Each session is one file, written after every prompt, readable by its
 owner only (mode 0600, in a 0700 folder): it holds command output and file contents. The folder is
 `INVINCIBLE_AGENT_SESSIONS`, by default `$XDG_STATE_HOME/invincible-agent/sessions` (`~/.local/state/…`). With
-`INVINCIBLE_AGENT_SESSIONS=off` none are kept, and `session/load`, `session/list` and `session/delete` aren't
-offered.
+`INVINCIBLE_AGENT_SESSIONS=off` none are kept, and `session/load`, `session/resume`, `session/list` and
+`session/delete` aren't offered.
 
 `session/list` gives the kept sessions, the latest first (by folder, when the client asks for one), titled with their
 first request, in pages of 100. `session/delete` removes one; an open one is closed first. When the agent starts it
