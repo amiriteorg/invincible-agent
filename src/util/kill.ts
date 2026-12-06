@@ -97,6 +97,8 @@ export interface ProcessProbe {
   ttyOf(pid: number): string | null;
   /** Elsewhere: the processes whose controlling terminal it is. */
   pidsOnTty(tty: string): number[];
+  /** When each of these processes started, for the ones still there: text that differs for a different process. */
+  startsOf(pids: readonly number[]): Map<number, string>;
 }
 
 const systemProbe: ProcessProbe = {
@@ -127,6 +129,24 @@ const systemProbe: ProcessProbe = {
       .map(Number)
       .filter((pid) => Number.isInteger(pid));
   },
+  startsOf(pids) {
+    const starts = new Map<number, string>();
+    if (!pids.length) return starts;
+    if (process.platform === "linux") {
+      // Field 22 of /proc/<pid>/stat: the start time, in clock ticks since boot.
+      for (const pid of pids) {
+        const start = procStat(pid)?.[19];
+        if (start) starts.set(pid, start);
+      }
+      return starts;
+    }
+    const out = spawnSync("ps", ["-o", "pid=,lstart=", "-p", pids.join(",")], { encoding: "utf8", timeout: 3000 });
+    for (const line of (out.stdout ?? "").split("\n")) {
+      const match = /^\s*(\d+)\s+(\S.*?)\s*$/.exec(line);
+      if (match) starts.set(Number(match[1]), match[2]!);
+    }
+    return starts;
+  },
 };
 
 /**
@@ -136,7 +156,8 @@ const systemProbe: ProcessProbe = {
  * its controlling terminal must not be ours. A backend that skipped setsid would leave the leader in our own session,
  * on our own terminal, and listing that would reach the harness and everything beside it; then this returns null and
  * the caller stops only the helper's own group. A process outside can't join the session, so what is listed was
- * started in it. Returns a function that lists the members now (never 0 or 1), or null.
+ * started in it. Returns a function that lists the members now (never 0 or 1), or null. Elsewhere than Linux, it also
+ * lists the members it listed before that are still there, though they may have lost the terminal.
  */
 export function sessionMembers(leader: number, probe: ProcessProbe = systemProbe): (() => number[]) | null {
   if (!Number.isInteger(leader) || leader <= 1) return null;
@@ -146,5 +167,14 @@ export function sessionMembers(leader: number, probe: ProcessProbe = systemProbe
   }
   const tty = probe.ttyOf(leader);
   if (!tty || tty.startsWith("?") || tty === probe.ttyOf(probe.self)) return null;
-  return () => probe.pidsOnTty(tty).filter((pid) => pid > 1);
+  // Found by their terminal, which they lose when the leader exits: the ones listed while it was there are remembered
+  // with their start times, so a later listing still has a job that outlived the hangup, and never a process that has
+  // taken one of their pids since.
+  const seen = new Map<number, string>();
+  return () => {
+    const now = probe.pidsOnTty(tty).filter((pid) => pid > 1);
+    const starts = probe.startsOf([...new Set([...seen.keys(), ...now])]);
+    for (const pid of now) if (!seen.has(pid) && starts.has(pid)) seen.set(pid, starts.get(pid)!);
+    return [...seen].filter(([pid, start]) => starts.get(pid) === start).map(([pid]) => pid);
+  };
 }

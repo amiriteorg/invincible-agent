@@ -220,6 +220,29 @@ describe("terminal tools", { skip: noPty }, () => {
     assert.deepEqual(pids.map(alive), [false, false], `still alive: ${pids.filter(alive).join(", ")}`);
   });
 
+  it("stops a job that ignores the hangup too, though the shell and the helper have gone", async () => {
+    const alive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const { id } = await start({ command: "bash --norc --noprofile" });
+    const out = await call("terminal_send", { id, input: `sh -c 'trap "" HUP; echo "job=$$"; exec sleep 415' &\n`, wait_for: "job=\\d+" });
+    const pid = Number(/job=(\d+)/.exec(out.content)![1]);
+    try {
+      assert.equal(alive(pid), true);
+      const closed = await call("terminal_close", { id });
+      assert.doesNotMatch(closed.content, /confirmed/);
+      for (let waited = 0; alive(pid) && waited < 3000; waited += 50) await new Promise((r) => setTimeout(r, 50));
+      assert.equal(alive(pid), false, "the job that ignored the hangup was stopped too");
+    } finally {
+      if (alive(pid)) process.kill(pid, "SIGKILL");
+    }
+  });
+
   it("explains an unknown terminal id", async () => {
     const r = await call("terminal_send", { id: "term99", input: "x" });
     assert.equal(r.isError, true);
