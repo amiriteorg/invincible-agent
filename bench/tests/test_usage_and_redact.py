@@ -13,7 +13,13 @@ BENCH = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BENCH))
 
 from invbench.redact import scrub  # noqa: E402
-from invbench.usage import Usage, find_usage_blocks, iter_json_lines, usage_from_dict  # noqa: E402
+from invbench.usage import (  # noqa: E402
+    Usage,
+    find_usage_blocks,
+    iter_json_lines,
+    usage_from_dict,
+    usage_from_events,
+)
 
 
 class UsageTest(unittest.TestCase):
@@ -54,6 +60,29 @@ class UsageTest(unittest.TestCase):
             p.write_text('progress...\n{"a": 1}\n{broken\n[1, 2]\n{"b": 2}\n')
             self.assertEqual(list(iter_json_lines(p)), [{"a": 1}, {"b": 2}])
             self.assertEqual(list(iter_json_lines(Path(tmp) / "missing")), [])
+
+
+class InvincibleUsageTest(unittest.TestCase):
+    CALL = {"type": "usage", "turn": 1, "input_tokens": 100, "cache_read_tokens": 900,
+            "cache_write_tokens": 0, "output_tokens": 50, "reasoning_tokens": 20, "cost_usd": 0.001}
+
+    def test_final_line_wins(self):
+        final = {"type": "final", "status": "done", "exit_code": 0, "cost_usd": 0.5,
+                 "usage": {"input_tokens": 200, "cache_read_tokens": 1800, "cache_write_tokens": 0,
+                           "output_tokens": 100, "reasoning_tokens": 40}}
+        total, cost = usage_from_events([self.CALL, self.CALL, final])
+        self.assertEqual((total.input, total.cache_read, total.output, cost), (2000, 1800, 100, 0.5))
+
+    def test_cut_off_run_sums_calls(self):
+        total, cost = usage_from_events([{"type": "start"}, self.CALL, self.CALL])
+        self.assertEqual((total.input, total.cache_read, total.output), (2000, 1800, 100))
+        self.assertAlmostEqual(cost, 0.002)
+
+    def test_unknown_call_cost(self):
+        call = dict(self.CALL, cost_usd=None)
+        total, cost = usage_from_events([self.CALL, call])
+        self.assertEqual(total.output, 100)
+        self.assertIsNone(cost)
 
 
 class RedactTest(unittest.TestCase):

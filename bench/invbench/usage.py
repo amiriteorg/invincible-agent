@@ -113,3 +113,32 @@ def find_usage_blocks(obj: Any) -> Iterable[dict[str, Any]]:
     elif isinstance(obj, list):
         for item in obj:
             yield from find_usage_blocks(item)
+
+
+def usage_from_events(events: list[dict[str, Any]]) -> tuple[Usage, float | None]:
+    """Invincible-agent ``--json`` lines: total usage and cost.
+
+    The ``final`` line carries cumulative ``usage`` and ``cost_usd``; a run cut off before it
+    still has one ``usage`` line per model call (fields at the top level), which are summed.
+    """
+    for event in reversed(events):
+        if event.get("type") in ("final", "result") and isinstance(event.get("usage"), dict):
+            parsed = usage_from_dict(event["usage"]) or Usage()
+            cost = event.get("cost_usd")
+            return parsed, float(cost) if isinstance(cost, (int, float)) else None
+    total, cost, cost_known = Usage(), 0.0, True
+    for event in events:
+        if event.get("type") == "usage":
+            parsed = usage_from_dict(event)  # per-call fields sit at the top level
+            if parsed:
+                total.add(parsed)
+            if isinstance(event.get("cost_usd"), (int, float)):
+                cost += float(event["cost_usd"])
+            else:
+                cost_known = False
+        else:
+            for block in find_usage_blocks(event):
+                parsed = usage_from_dict(block)
+                if parsed:
+                    total.add(parsed)
+    return total, (cost if cost_known and total.seen else None)

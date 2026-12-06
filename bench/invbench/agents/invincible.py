@@ -8,9 +8,19 @@ The contract (kept in bench/README.md, "Invincible-agent CLI contract"):
 exits 0 when the agent believes the task is done; installed from the repository with npm on
 Node >= 22. ``bench/run.sh invincible-agent ...`` builds an npm tarball of the requested git ref
 once (``npm pack`` in a node:22 container) and passes it here as ``package``; each task container
-gets Node 22 (nvm) and ``npm install -g`` of that tarball. ``--json`` output goes to
-``/logs/agent/invincible-agent.jsonl``; token usage is read from it if present (see the README
-for the shapes the rig understands).
+gets Node 22 (nvm) and ``npm install -g`` of that tarball.
+
+Two choices beyond the bare contract, both supported by the CLI:
+- the task goes in on stdin (``-p -``): the CLI parses arguments with Node's strict
+  ``util.parseArgs``, which rejects a ``-p`` value that starts with ``-``, and Terminal-Bench's
+  pytorch-model-recovery instruction does;
+- ``--allow-outside``: headless runs otherwise keep the file tools inside the working directory,
+  while every other harness here runs with full permissions in the throwaway task container, and
+  many tasks write outside ``/app``.
+
+``--json`` output goes to ``/logs/agent/invincible-agent.jsonl``. Token usage comes from the
+``final`` line (cumulative), or, when the run was cut off before it, from the per-call ``usage``
+lines summed.
 """
 
 from __future__ import annotations
@@ -29,14 +39,12 @@ from harbor.models.model_api_format import ModelApiFormat
 from invbench.agents._common import (
     INSTRUCTION_PATH,
     KEY_ENV,
-    Usage,
-    find_usage_blocks,
     iter_json_lines,
     model_connection_spec,
     resolve_endpoint,
     upload_text,
-    usage_from_dict,
 )
+from invbench.usage import usage_from_events
 
 NODE_MAJOR = 22
 OUTPUT = "invincible-agent.jsonl"
@@ -54,11 +62,13 @@ class InvincibleAgent(BaseInstalledAgent):
         *args: Any,
         package: str | None = None,
         source_commit: str | None = None,
+        allow_outside: bool | str = True,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self._package = Path(package) if package else None
         self._source_commit = source_commit
+        self._allow_outside = str(allow_outside).lower() not in ("false", "0", "no")
 
     @staticmethod
     @override
@@ -107,46 +117,26 @@ class InvincibleAgent(BaseInstalledAgent):
         )
         await upload_text(environment, instruction, INSTRUCTION_PATH, mode="0644")
         logs = self.environment_logs_dir.as_posix()
+        outside = "--allow-outside " if self._allow_outside else ""
         await self.exec_as_agent(
             environment,
             command=(
                 ". ~/.nvm/nvm.sh >/dev/null 2>&1; "
-                f'prompt="$(cat {INSTRUCTION_PATH})"; rm -f {INSTRUCTION_PATH}; '
-                f'invincible-agent -p "$prompt" --model {shlex.quote(endpoint.model_id)} '
+                f"invincible-agent -p - --model {shlex.quote(endpoint.model_id)} "
                 f"--provider {provider} --base-url {shlex.quote(endpoint.base_url)} "
-                f"--api-key-env {KEY_ENV} --json "
-                f"> {logs}/{OUTPUT} 2> {logs}/invincible-agent.stderr.txt"
+                f"--api-key-env {KEY_ENV} {outside}--json "
+                f"< {INSTRUCTION_PATH} > {logs}/{OUTPUT} 2> {logs}/invincible-agent.stderr.txt; "
+                f"status=$?; rm -f {INSTRUCTION_PATH}; exit $status"
             ),
             env={KEY_ENV: endpoint.api_key},
         )
 
     @override
     def populate_context_post_run(self, context: AgentContext) -> None:
-        events = list(iter_json_lines(self.logs_dir / OUTPUT))
-        total = Usage()
-        # A final record with cumulative usage wins (e.g. {"type": "result", "usage": {...}});
-        # otherwise per-request usage blocks are summed.
-        for event in reversed(events):
-            if event.get("type") in ("result", "final", "done") and isinstance(
-                event.get("usage"), dict
-            ):
-                parsed = usage_from_dict(event["usage"])
-                if parsed:
-                    total = parsed
-                break
-        if not total.seen:
-            for event in events:
-                for block in find_usage_blocks(event):
-                    parsed = usage_from_dict(block)
-                    if parsed:
-                        total.add(parsed)
+        total, cost = usage_from_events(list(iter_json_lines(self.logs_dir / OUTPUT)))
         if total.seen:
             context.n_input_tokens = total.input
             context.n_cache_tokens = total.cache_read
             context.n_output_tokens = total.output
-        cost = next(
-            (e.get("cost_usd") for e in reversed(events) if isinstance(e.get("cost_usd"), (int, float))),
-            None,
-        )
         if cost is not None:
-            context.cost_usd = float(cost)
+            context.cost_usd = cost
