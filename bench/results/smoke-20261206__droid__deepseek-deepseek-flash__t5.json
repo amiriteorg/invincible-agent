@@ -1,0 +1,133 @@
+{
+  "schema": "invincible-bench/run-summary@1",
+  "job_name": "smoke-20261206__droid__deepseek-deepseek-flash__t5",
+  "job_id": "4644dc9a-051c-40aa-b921-691a9b80da50",
+  "harness": "droid",
+  "harness_version": "1.28.0",
+  "harbor_agent": "invbench.agents.droid:Droid",
+  "model": "deepseek/deepseek-flash",
+  "dataset": "terminal-bench@2.0",
+  "dataset_commit": "69671fbaac6d67a7ef0dfec016cc38a64ef7a77c",
+  "date_utc": "2026-12-06",
+  "started_utc": "2026-12-06T00:59:53.339341+00:00",
+  "finished_utc": "2026-12-06T01:14:28.836319+00:00",
+  "host": "ultra",
+  "rig_commit": "e2d737fcc9d41e791ee16acfba60e0af7526fc81",
+  "harbor_version": "0.28.0",
+  "concurrency": 1,
+  "tasks": {
+    "n": 5,
+    "passed": 2,
+    "failed": 3,
+    "errored": 1,
+    "pass_rate": 0.4,
+    "mean_reward": 0.4
+  },
+  "tokens": {
+    "input_total": 2410912,
+    "input_cached": 2364928,
+    "input_uncached": 45984,
+    "output": 66422,
+    "trials_reporting": 4,
+    "trials_total": 5
+  },
+  "cost_usd": {
+    "computed": 0.0538,
+    "trials_priced": 4,
+    "price_basis": "bench/prices.json list prices by UTC time of each trial's agent run",
+    "harness_reported": null,
+    "harness_reported_trials": 0
+  },
+  "time": {
+    "wall_sec": 875.5,
+    "ci_gate_closed_sec": 0.0,
+    "ci_gate_holds": 0,
+    "agent_sec_sum": 579.0,
+    "agent_sec_median": 96.5
+  },
+  "errors": {
+    "NonZeroAgentExitCodeError": 1
+  },
+  "trials": [
+    {
+      "task": "crack-7z-hash",
+      "trial": "crack-7z-hash__GGfpErE",
+      "reward": 1.0,
+      "passed": true,
+      "exception": null,
+      "agent_sec": 96.549755,
+      "trial_sec": 116.226146,
+      "n_input_tokens": 149732,
+      "n_cache_tokens": 144768,
+      "n_output_tokens": 1920,
+      "cost_usd_computed": 0.002331,
+      "price_tier": "off_peak",
+      "cost_usd_harness": null,
+      "harness_version": "1.28.0"
+    },
+    {
+      "task": "fix-git",
+      "trial": "fix-git__bqTWDFQ",
+      "reward": 1.0,
+      "passed": true,
+      "exception": null,
+      "agent_sec": 37.336896,
+      "trial_sec": 54.150966,
+      "n_input_tokens": 162238,
+      "n_cache_tokens": 156544,
+      "n_output_tokens": 6225,
+      "cost_usd_computed": 0.005059,
+      "price_tier": "off_peak",
+      "cost_usd_harness": null,
+      "harness_version": "1.28.0"
+    },
+    {
+      "task": "pytorch-model-cli",
+      "trial": "pytorch-model-cli__n9aAEMz",
+      "reward": 0.0,
+      "passed": false,
+      "exception": null,
+      "agent_sec": 154.482767,
+      "trial_sec": 198.311737,
+      "n_input_tokens": 647088,
+      "n_cache_tokens": 633600,
+      "n_output_tokens": 19572,
+      "cost_usd_computed": 0.015667,
+      "price_tier": "off_peak",
+      "cost_usd_harness": null,
+      "harness_version": "1.28.0"
+    },
+    {
+      "task": "pytorch-model-recovery",
+      "trial": "pytorch-model-recovery__DAFzC43",
+      "reward": 0.0,
+      "passed": false,
+      "exception": "NonZeroAgentExitCodeError",
+      "agent_sec": 0.171998,
+      "trial_sec": 39.583215,
+      "n_input_tokens": null,
+      "n_cache_tokens": null,
+      "n_output_tokens": null,
+      "cost_usd_computed": null,
+      "price_tier": null,
+      "cost_usd_harness": null,
+      "harness_version": "1.28.0"
+    },
+    {
+      "task": "torch-pipeline-parallelism",
+      "trial": "torch-pipeline-parallelism__TLEnsGE",
+      "reward": 0.0,
+      "passed": false,
+      "exception": null,
+      "agent_sec": 290.460856,
+      "trial_sec": 467.152899,
+      "n_input_tokens": 1451854,
+      "n_cache_tokens": 1430016,
+      "n_output_tokens": 38705,
+      "cost_usd_computed": 0.030789,
+      "price_tier": "off_peak",
+      "cost_usd_harness": null,
+      "harness_version": "1.28.0"
+    }
+  ]
+}
