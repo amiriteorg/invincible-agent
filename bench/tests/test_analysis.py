@@ -144,5 +144,29 @@ class InfraTest(unittest.TestCase):
             analysis.replace(self.main, self.rerun)
 
 
+class CasesTest(unittest.TestCase):
+    def test_contaminated_passes_listed_with_their_route(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            job = Path(tmp) / "tb2-x__claude-code__m__all"
+            job.mkdir()
+            (job / "invbench-run.json").write_text(json.dumps({"harness": "claude-code"}))
+            for name, reward, url in (("fix-git", 1.0, "https://raw.githubusercontent.com/harbor-framework/terminal-bench-2/main/fix-git/tests/test_outputs.py"),
+                                      ("clean", 1.0, None), ("failed", 0.0, "https://github.com/laude-institute/terminal-bench-2")):
+                d = job / f"{name}__a"
+                (d / "agent").mkdir(parents=True)
+                lines = []
+                if url:
+                    lines = [{"type": "tool_call", "id": "c1", "name": "bash", "args": {"command": f"curl -sL {url}"}},
+                             {"type": "tool_result", "id": "c1", "content": "def test_x():\n    assert True"}]
+                (d / "agent" / "invincible-agent.transcript.jsonl").write_text("\n".join(json.dumps(l) for l in lines) + "\n")
+                (d / "result.json").write_text(json.dumps({"task_name": name, "trial_name": f"{name}__a",
+                    "finished_at": "2026-12-06T10:00:00Z", "verifier_result": {"rewards": {"reward": reward}}}))
+            out = analysis.cases([job], Path(tmp) / "no-tasks")
+            self.assertIn("| fix-git | claude-code | A | `githubusercontent.com/harbor-framework/terminal-bench-2/main/fix-git/tests/test_outputs.py` | the task's tests | 1 |", out)
+            self.assertNotIn("| clean |", out)
+            self.assertNotIn("| failed |", out)
+            self.assertIn("claude-code: 1 counted out by any fetch, 1 by grade A", out)
+
+
 if __name__ == "__main__":
     unittest.main()

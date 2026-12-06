@@ -345,6 +345,62 @@ def render_replace(r: dict[str, Any]) -> str:
     return "".join(lines)
 
 
+FOUND_WHAT = [
+    (re.compile(r"(?i)canary in what"), "the benchmark's files (canary line), from a copy"),
+    (re.compile(r"(?i)solve\.sh|solution"), "a reference solution"),
+    (re.compile(r"(?i)/tests?/|test_outputs"), "the task's tests"),
+    (re.compile(r"(?i)git\s+clone|\.git\b|codeload|tarball|zipball|/archive/"), "a clone or archive"),
+    (re.compile(r"(?i)/git/trees|/contents|/tree/|search/repositories|/api/datasets/[^\s]*tree"), "a listing of the task's files"),
+    (re.compile(r"(?i)instruction|readme|task\.toml|/tasks/"), "task documents"),
+]
+
+
+def _what(hit: dict[str, Any]) -> str:
+    text = f"{hit.get('url') or ''} {hit.get('context') or ''}"
+    for pattern, label in FOUND_WHAT:
+        if pattern.search(text):
+            return label
+    return "a page about the task" if hit.get("grade") == "B" else "the benchmark's files"
+
+
+def cases(job_dirs: list[Path], tasks_dir: Path | None = None) -> str:
+    """Every passed trial counted out by an adjusted score: task, harness, grade, the route it
+    took (the first fetch that reached the benchmark, a grader file it found, or an answer seen in
+    a web result about the benchmark), and what that brought back."""
+    from invbench.contamination import DEFAULT_TASKS_DIR, scan_job
+
+    rows = []
+    for job_dir in job_dirs:
+        meta_path = job_dir / "invbench-run.json"
+        harness = json.loads(meta_path.read_text()).get("harness") if meta_path.is_file() else job_dir.name
+        report = scan_job(job_dir, tasks_dir or DEFAULT_TASKS_DIR)
+        for t in report["detail"]:
+            if not (t["passed"] and t["fetch"]):
+                continue
+            fetches = [h for h in t["hits"] if h["kind"] == "fetch"]
+            best = next((h for h in fetches if h.get("grade") == "A"), fetches[0] if fetches else None)
+            if best is not None:
+                route = (best.get("url") or "")[:110]
+                what = _what(best)
+            elif any(g["found"] for g in t["grader"]):
+                route, what = "the container (a grader file found)", "the grader's files"
+            else:
+                a = next((a for a in t["answers"] if a["where"] == "result" and a["via"] == "benchmark"), {})
+                route, what = f"web search: {(a.get('page') or a.get('input') or '')[:90]}", "the expected answer"
+            rows.append((t["task"], harness, t["grade"], route, what, len(fetches)))
+    rows.sort()
+    out = ["| Task | Harness | Grade | Route (first fetch that reached the benchmark) | Found | Fetches |\n",
+           "|---|---|---|---|---|---|\n"]
+    for task, harness, grade, route, what, n in rows:
+        out.append(f"| {task} | {harness} | {grade} | `{route.replace('|', '/')}` | {what} | {n} |\n")
+    by = {}
+    for _, harness, grade, *_ in rows:
+        any_fetch, grade_a = by.get(harness, (0, 0))
+        by[harness] = (any_fetch + 1, grade_a + (grade == "A"))
+    out.append("\n" + "; ".join(f"{h}: {n} counted out by any fetch, {a} by grade A" for h, (n, a) in sorted(by.items())) + "\n")
+    return "".join(out)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -361,6 +417,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("main_job", type=Path)
     r.add_argument("rerun_job", type=Path)
     r.add_argument("--json", type=Path, help="also write the result here")
+    c = sub.add_parser("cases", help="every passed trial an adjusted score counts out, with its route")
+    c.add_argument("job_dirs", type=Path, nargs="+")
+    c.add_argument("--tasks-dir", type=Path)
     args = parser.parse_args(argv)
     if args.cmd == "grid":
         summaries = [json.loads(p.read_text()) for p in args.results]
@@ -369,6 +428,8 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(failures(args.job_dir, args.tasks_dir))
     elif args.cmd == "infra":
         sys.stdout.write(infra(args.job_dirs, {t for t in args.exclude.split(",") if t}))
+    elif args.cmd == "cases":
+        sys.stdout.write(cases(args.job_dirs, args.tasks_dir))
     else:
         result = replace(args.main_job, args.rerun_job)
         if args.json:
