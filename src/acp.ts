@@ -3,7 +3,8 @@
  *
  * - initialize, session/new, session/prompt, session/cancel, session/set_mode, session/close;
  * - session/update: agent_message_chunk and agent_thought_chunk as the model streams, tool_call and
- *   tool_call_update (with diffs for edits), and plan;
+ *   tool_call_update (with diffs for edits), plan, and usage_update after each model request (the tokens in context,
+ *   the window, and the session's cost so far when the price is known);
  * - session/request_permission before edits and commands when the session's mode asks for it ("ask": both;
  *   "accept-edits": commands only; "auto", the default: neither), and before a file tool touches a path outside the
  *   session's folder unless --allow-outside;
@@ -45,7 +46,7 @@ import { ToolRegistry } from "./tools/registry.ts";
 import type { McpConnection, McpServerSpec } from "./mcp/client.ts";
 import { connectServers, serverEnv, sseNotice } from "./mcp/connect.ts";
 import { mcpTools } from "./mcp/tools.ts";
-import { page, SessionStore, type SessionSummary, type StoredSession } from "./sessions.ts";
+import { keptUsage, page, SessionStore, type SessionSummary, type SessionUsage, type StoredSession } from "./sessions.ts";
 import { ShellSession } from "./tools/shell.ts";
 import type { FileAccess, Permission, PermissionGate } from "./tools/types.ts";
 import { formatDuration, preview } from "./util/text.ts";
@@ -80,6 +81,8 @@ interface AcpSession {
   updates: Promise<void>;
   /** What the client was sent (streamed text joined) and the user's prompts, kept for session/load. */
   record: SessionUpdate[];
+  /** For usage_update, and kept with the session so a loaded one goes on from its total. */
+  usage: SessionUsage;
   created: string;
   /** Deleted (session/delete): never written again, though a prompt in flight ends after. */
   deleted?: boolean;
@@ -185,7 +188,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
     try {
       const history = s.agent.snapshot();
       const title = history.requests[0] ? preview(history.requests[0], 100) : undefined;
-      store.save({ version: 1, id: s.id, cwd: s.cwd, mode: s.mode, created: s.created, updated: new Date().toISOString(), ...(title ? { title } : {}), history, updates: s.record });
+      store.save({ version: 1, id: s.id, cwd: s.cwd, mode: s.mode, created: s.created, updated: new Date().toISOString(), ...(title ? { title } : {}), usage: s.usage, history, updates: s.record });
     } catch (error) {
       if (!saveFailed) process.stderr.write(`invincible-agent: couldn't keep session ${s.id} for session/load: ${(error as Error).message}\n`);
       saveFailed = true;
@@ -210,6 +213,13 @@ export async function runAcp(config: AgentConfig): Promise<number> {
     remember(s, update);
     notify(s, update);
   };
+  /** A session's usage as the client sees it: the context against its window, and the cost when it's known. */
+  const usageUpdate = (u: SessionUsage): SessionUpdate => ({
+    sessionUpdate: "usage_update",
+    used: u.used,
+    size: config.contextWindow,
+    ...(u.costUsd !== null ? { cost: { amount: u.costUsd, currency: "USD" } } : {}),
+  });
 
   const bridge = (s: AcpSession): EventSink => ({
     emit(event: AgentEvent) {
@@ -258,6 +268,18 @@ export async function runAcp(config: AgentConfig): Promise<number> {
         case "notice":
           send(s, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: `\n[${event.message}]\n` } });
           break;
+        case "usage": {
+          // The request's prompt and its reply are what the context holds now. The cost adds up over the session's
+          // prompts; once a request's price isn't known, neither is the total. Not kept in the record: a loaded
+          // session tells its latest usage once instead.
+          const cost = s.usage.costUsd;
+          s.usage = {
+            used: event.input_tokens + event.cache_read_tokens + event.cache_write_tokens + event.output_tokens,
+            costUsd: cost === null || event.cost_usd === null ? null : cost + event.cost_usd,
+          };
+          notify(s, usageUpdate(s.usage));
+          break;
+        }
         default:
           break;
       }
@@ -357,6 +379,8 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       client: null,
       updates: Promise.resolve(),
       record: stored ? [...stored.updates] : [],
+      // A new session has cost nothing yet; a kept one from before usage was kept, an unknown amount.
+      usage: stored ? (keptUsage(stored) ?? { used: 0, costUsd: null }) : { used: 0, costUsd: 0 },
       created: stored?.created ?? new Date().toISOString(),
     } as unknown as AcpSession;
     const serverInstructions = Object.fromEntries(connections.filter((c) => c.instructions).map((c) => [c.name, c.instructions!]));
@@ -434,8 +458,9 @@ export async function runAcp(config: AgentConfig): Promise<number> {
         loading.delete(id);
       }
       s.client = client;
-      // The conversation so far, as the client was shown it, before the answer.
+      // The conversation so far, as the client was shown it, and where its usage stands, before the answer.
       for (const update of stored.updates) notify(s, update);
+      if (s.usage.used > 0) notify(s, usageUpdate(s.usage));
       await s.updates;
       return { modes: { currentModeId: s.mode, availableModes: MODES } };
     })

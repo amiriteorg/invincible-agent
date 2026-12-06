@@ -198,7 +198,10 @@ named twice, is a usage error (exit code 2) that never shows a value from the fi
 `initialize`, `session/new`, `session/load`, `session/list`, `session/delete`, `session/prompt` (several per session:
 the conversation carries on), `session/cancel`, `session/set_mode` and `session/close`. While a prompt runs the agent sends `session/update` with
 `agent_message_chunk` and `agent_thought_chunk` as the model streams, `tool_call` and `tool_call_update` (edits carry a
-diff), and `plan`. Modes: `auto` (the default) asks nothing; `accept-edits` asks before commands; `ask` asks before
+diff), and `plan`. After each model request it sends `usage_update`: `used`, the tokens in context (that request's
+prompt and reply), `size`, the context window, and `cost`, what the session has cost so far in USD (left out when the
+model's price isn't known; `INVINCIBLE_AGENT_PRICE` gives one).
+Modes: `auto` (the default) asks nothing; `accept-edits` asks before commands; `ask` asks before
 edits and commands, through `session/request_permission` (Allow, Allow all of that kind for the session, Reject). A
 session's mode is set by `--mode`, by `_meta.mode` on `session/new`, or by `session/set_mode`. A file tool reaching
 outside the session's folder always asks, unless `--allow-outside`. When the client offers `fs.readTextFile` and
@@ -221,8 +224,9 @@ token can sit. A request that times out or is cancelled stops reading the stream
 
 Sessions are kept on disk, so a client can load one later with `session/load` (`initialize` says `loadSession:
 true`). Loading one shows the client the conversation again: the user's prompts, the replies, the tool calls with
-their results and the plan, as `session/update`s, before the answer. The model then carries on from it. Its thinking
-blocks are left out, since the model reading the history now may not be the one that wrote it. A session loads in
+their results and the plan, as `session/update`s, then a `usage_update` with the session's total so far, before the
+answer. The model then carries on from it, and the cost from that total (unknown for a session an older version kept).
+Its thinking blocks are left out, since the model reading the history now may not be the one that wrote it. A session loads in
 its own folder only, and not while it is open. Each session is one file, written after every prompt, readable by its
 owner only (mode 0600, in a 0700 folder): it holds command output and file contents. The folder is
 `INVINCIBLE_AGENT_SESSIONS`, by default `$XDG_STATE_HOME/invincible-agent/sessions` (`~/.local/state/…`). With
