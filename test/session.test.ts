@@ -47,7 +47,7 @@ function stub(reply: (request: ModelRequest) => Partial<ModelResponse>): Provide
   };
 }
 
-function session(provider: Provider, contextWindow = 128_000): AgentSession {
+function session(provider: Provider, contextWindow = 128_000, extra: Partial<ConstructorParameters<typeof AgentSession>[0]> = {}): AgentSession {
   return new AgentSession({
     provider,
     tools: defaultTools(),
@@ -65,8 +65,21 @@ function session(provider: Provider, contextWindow = 128_000): AgentSession {
     defaultTimeoutS: 120,
     sink: { emit: () => {} },
     date: "2026-12-06",
+    ...extra,
   });
 }
+
+describe("the system prompt", () => {
+  it("gives the time limit, and shows minutes in the budget note's example only when there is one", () => {
+    // Without a limit, an example like "30 min left" reads as the run's budget: models planned by it and ran out.
+    const open = session(stub(() => ({}))).system;
+    assert.doesNotMatch(open, /min left|Time limit/);
+    assert.match(open, /a note like \[turn 12 of 200\]/);
+    const limited = session(stub(() => ({})), 128_000, { timeLimitS: 900 }).system;
+    assert.match(limited, /^- Time limit: 15 min for the whole task/m);
+    assert.match(limited, /a note like \[turn 12 of 200, 9 min left\]/);
+  });
+});
 
 describe("a session", () => {
   it("keeps the conversation across runs", async () => {

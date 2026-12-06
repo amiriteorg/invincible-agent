@@ -86,7 +86,7 @@ invincible-agent acp --provider openai --base-url https://api.deepseek.com --mod
 | `--base-url <url>` | `INVINCIBLE_AGENT_BASE_URL` | The API's base URL. Required for `openai`. |
 | `--api-key-env <NAME>` | `INVINCIBLE_AGENT_API_KEY_ENV` | The environment variable holding the key. Without it, a known host's usual variable is used (`DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `MOONSHOT_API_KEY`, `ZAI_API_KEY`, `DASHSCOPE_API_KEY`, `OPENCODE_API_KEY`, `ANTHROPIC_API_KEY`, …); a local server needs none. |
 | `--max-turns <n>` | | Model turns at most (default 200). |
-| `--timeout <seconds>` | | Time limit for the run (default none). At the limit the model call or command in flight is stopped and the run ends with status `timeout`. |
+| `--timeout <seconds>` | | Time limit for the run (default none). The model is told the limit up front, and how much is left after each tool result. At the limit the model call or command in flight is stopped and the run ends with status `timeout`. |
 | `--json` | | JSON lines on stdout. |
 | `--transcript <file>` | | A full JSONL transcript. |
 | `--mcp-config <file>` | | MCP servers for the run (see [MCP servers in a headless run](#mcp-servers-in-a-headless-run)). Repeatable. |

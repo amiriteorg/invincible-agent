@@ -42,6 +42,8 @@ export interface SessionOptions {
   priceSource: "table" | "env" | "none";
   interactive: boolean;
   defaultTimeoutS: number;
+  /** The run's time limit in seconds, which the prompt gives (a headless run's --timeout). */
+  timeLimitS?: number;
   sink: EventSink;
   stream?: { onText?(delta: string): void; onReasoning?(delta: string): void };
   /** How many times a run may be asked not to stop yet (default 2). */
@@ -126,6 +128,7 @@ export class AgentSession {
       date: options.date ?? new Date().toISOString().slice(0, 10),
       interactive: options.interactive,
       defaultTimeoutS: options.defaultTimeoutS,
+      ...(options.timeLimitS ? { timeLimitS: options.timeLimitS } : {}),
       ...(options.serverInstructions ? { serverInstructions: options.serverInstructions } : {}),
     });
     this.specs = options.tools.specs();

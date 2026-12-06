@@ -471,6 +471,9 @@ describe("headless runs", () => {
       assert.equal(f.status, "timeout");
       assert.match(String(f.error), /time limit \(1\.0 s\)/);
       assert.ok(Date.now() - started < 10_000, "the sleep was stopped, not waited out");
+      // The model was told the limit up front.
+      const system = openAIMessages(model.requests[0]!).find((m) => m.role === "system");
+      assert.match(String(system?.content), /^- Time limit: 1\.0 s for the whole task/m);
     } finally {
       await model.close();
     }
