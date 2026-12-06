@@ -73,8 +73,9 @@ log "Harbor $HARBOR_VERSION in $VENV"
 
 # The rig's own package must import inside Harbor's Python.
 PYTHONPATH="$RIG_DIR" "$VENV/bin/python" -c '
-import invbench.ci_gate, invbench.summarize, invbench.redact
-import invbench.agents.droid, invbench.agents.dsh, invbench.agents.invincible' \
+import invbench.ci_gate, invbench.summarize, invbench.redact, invbench.estimate
+import invbench.agents.droid, invbench.agents.dsh, invbench.agents.invincible
+import invbench.agents.opencode' \
   || die "the rig's Harbor adapters do not import; see the error above"
 
 # Dataset -------------------------------------------------------------------------------------
