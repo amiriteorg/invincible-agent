@@ -427,4 +427,16 @@ describe("HTTP helpers and model info", () => {
     assert.equal(costOf(usage, flash.price, new Date("2026-12-07T05:00:00Z")), 0.15, "Monday 05:00 UTC: off-peak");
     assert.equal(costOf(usage, flash.price, new Date("2026-12-06T02:30:00Z")), 0.15, "Sunday: off-peak");
   });
+
+  it("bills a longer Claude Haiku 5.5 prompt on its second rate card, the whole request", () => {
+    const haiku = modelInfo("claude-haiku-5-5", {}).price;
+    const near = (cost: number | null, expected: number, what: string): void => assert.ok(cost !== null && Math.abs(cost - expected) < 1e-12, `${what}: ${cost} for ${expected}`);
+    const call = (inputTokens: number, cacheReadTokens: number, cacheWriteTokens: number, outputTokens: number) => ({ inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens });
+    near(costOf(call(100_000, 0, 0, 1_000), haiku), (100_000 * 0.1 + 1_000 * 0.5) / 1e6, "100K prompt tokens: $0.10 / $0.50");
+    near(costOf(call(100_001, 0, 0, 1_000), haiku), (100_001 * 0.5 + 1_000 * 2.5) / 1e6, "one more: $0.50 / $2.50 for all of it");
+    // The prompt is everything sent in, cache reads and writes too, billed at that card's 0.1x and 1.25x of input.
+    near(costOf(call(1_000, 95_000, 5_000, 0), haiku), (1_000 * 0.5 + 95_000 * 0.05 + 5_000 * 0.625) / 1e6, "101K with the cache");
+    near(costOf(call(1_000, 95_000, 0, 0), haiku), (1_000 * 0.1 + 95_000 * 0.01) / 1e6, "96K with the cache");
+    near(costOf(call(200_000, 0, 0, 0), modelInfo("claude-opus-5-5", {}).price), (200_000 * 4) / 1e6, "a model with one card");
+  });
 });
