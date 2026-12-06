@@ -27,6 +27,8 @@
 # {"total_cap_usd": N} read on every check, which overrides the total cap: raise it to resume).
 # INVBENCH_EXTRA_COMPOSE: more Compose overlays for the task containers, ':'-separated (e.g.
 # bench/compose/debian-archive.yaml); each run records the ones it used.
+# INVBENCH_BLOCK_BENCHMARK=1: keep task containers away from the benchmark's own sources through
+# the rig's filter (bench/filter.sh up first); the run records the filter's config hash.
 set -euo pipefail
 
 RIG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -232,6 +234,15 @@ export DOCKER_CONFIG="${DOCKER_CONFIG:-/root/.docker}"
 export HARBOR_TELEMETRY=off
 export PYTHONPATH="$RIG_DIR${PYTHONPATH:+:$PYTHONPATH}"
 export INVBENCH_JOB="$JOB_NAME"         # read by compose/labels.yaml
+export INVBENCH_RIG_DIR="$RIG_DIR"      # read by the opt-in overlays
+BLOCK_RECORD=""
+if [[ ${INVBENCH_BLOCK_BENCHMARK:-0} == 1 ]]; then
+  [[ $(docker inspect -f '{{.State.Running}}' invbench-filter 2>/dev/null) == true ]] \
+    || die "INVBENCH_BLOCK_BENCHMARK=1 but the filter is not running: bench/filter.sh up"
+  export INVBENCH_FILTER_CA="$BENCH_ROOT/state/filter/ca.crt"
+  BLOCK_RECORD="filter-config=$(docker inspect -f '{{index .Config.Labels "cc.invincible-bench.filter-config"}}' invbench-filter) image=$(docker inspect -f '{{.Config.Image}}' invbench-filter)"
+  log "benchmark sources blocked through the filter ($BLOCK_RECORD)"
+fi
 
 CMD=("$HARBOR" run -d "$DATASET" --registry-path "$REGISTRY" -a "$AGENT"
      --n-concurrent "$CONCURRENCY" --jobs-dir "$BENCH_ROOT/jobs" --job-name "$JOB_NAME"
@@ -239,6 +250,7 @@ CMD=("$HARBOR" run -d "$DATASET" --registry-path "$REGISTRY" -a "$AGENT"
      --extra-docker-compose "$LABELS" --yes -q)
 EXTRA_COMPOSE=()
 IFS=: read -r -a EXTRA_COMPOSE <<<"${INVBENCH_EXTRA_COMPOSE:-}"
+if [[ -n $BLOCK_RECORD ]]; then EXTRA_COMPOSE+=("$RIG_DIR/compose/benchmark-block.yaml"); fi
 for overlay in "${EXTRA_COMPOSE[@]}"; do
   [[ -z $overlay ]] && continue
   [[ -f $overlay ]] || die "INVBENCH_EXTRA_COMPOSE: no such file: $overlay"
@@ -277,10 +289,10 @@ git -C "$REPO_DIR" diff --quiet HEAD -- bench 2>/dev/null || rig_commit="$rig_co
 "$VENV/bin/python" -I - "$JOB_DIR/invbench-run.json" "$HARNESS" "$AGENT" "$MODEL" "$ROUTE" \
   "$DATASET" "$REGISTRY" "$TASK_LABEL" "$CONCURRENCY" "$("$HARBOR" --version 2>/dev/null | tail -n 1)" \
   "$rig_commit" "$(hostname -s)" "$AGENT_COMMIT" "$STARTED" "$FINISHED" "$rc" \
-  "${INVBENCH_EXTRA_COMPOSE:-}" <<'EOF'
+  "$(IFS=:; echo "${EXTRA_COMPOSE[*]}")" "$BLOCK_RECORD" <<'EOF'
 import json, sys
 (out, harness, agent, model, route, dataset, registry, tasks, concurrency, harbor_version,
- rig_commit, host, agent_commit, started, finished, rc, extra_compose) = sys.argv[1:]
+ rig_commit, host, agent_commit, started, finished, rc, extra_compose, block) = sys.argv[1:]
 with open(registry, encoding="utf-8") as fh:
     dataset_commit = json.load(fh)[0]["tasks"][0]["git_commit_id"]
 record = {
@@ -290,6 +302,7 @@ record = {
     "rig_commit": rig_commit, "host": host, "agent_source_commit": agent_commit or None,
     "started_utc": started, "finished_utc": finished, "harbor_exit_code": int(rc),
     "extra_compose": [p for p in extra_compose.split(":") if p],
+    "benchmark_block": block or None,
 }
 with open(out, "w", encoding="utf-8") as fh:
     json.dump(record, fh, indent=2)

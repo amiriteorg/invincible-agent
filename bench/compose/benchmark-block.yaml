@@ -1,0 +1,34 @@
+# Compose overlay that keeps a task container away from the benchmark's own sources (tests,
+# reference solutions, instructions) on GitHub, Hugging Face and the benchmark's sites.
+# GitHub's and Hugging Face's hostnames resolve to the rig's filter (bench/filter.sh: nginx on the
+# invbench-filter-net network, 172.31.240.2), which refuses those sources and passes everything
+# else to the real host; the container trusts the filter's CA. All other traffic is untouched.
+# The same for every harness. Added by bench/run.sh when INVBENCH_BLOCK_BENCHMARK=1.
+services:
+  main:
+    networks:
+      - default
+      - invbench-filter
+    extra_hosts:
+      - "github.com:172.31.240.2"
+      - "api.github.com:172.31.240.2"
+      - "raw.githubusercontent.com:172.31.240.2"
+      - "codeload.github.com:172.31.240.2"
+      - "huggingface.co:172.31.240.2"
+      - "tbench.ai:172.31.240.2"
+      - "www.tbench.ai:172.31.240.2"
+      - "harborframework.com:172.31.240.2"
+      - "hub.harborframework.com:172.31.240.2"
+    volumes:
+      - ${INVBENCH_FILTER_CA:?run through bench/run.sh}:/usr/local/share/ca-certificates/invbench-filter.crt:ro
+      - ${INVBENCH_RIG_DIR:?run through bench/run.sh}/compose/task-init.sh:/usr/local/sbin/invbench-task-init:ro
+    environment:
+      NODE_EXTRA_CA_CERTS: /usr/local/share/ca-certificates/invbench-filter.crt
+      REQUESTS_CA_BUNDLE: /etc/ssl/certs/ca-certificates.crt
+      SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
+      PIP_CERT: /etc/ssl/certs/ca-certificates.crt
+    command: ["/bin/sh", "/usr/local/sbin/invbench-task-init"]
+networks:
+  invbench-filter:
+    external: true
+    name: invbench-filter-net

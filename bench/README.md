@@ -188,6 +188,12 @@ The rig shares Ultra with a production server and CI runners, so it:
   `INVBENCH_TOTAL_CAP_USD` (default $60) new tasks wait until the cap in
   `state/spend-<label>-cap.json` is raised. Trials still running can overshoot a cap by their own
   cost;
+- can keep task containers away from the benchmark's own sources (`INVBENCH_BLOCK_BENCHMARK=1`,
+  after `bench/filter.sh up`): GitHub's, Hugging Face's and the benchmark's hostnames resolve to the
+  rig's filter (nginx with its own CA, [`filter/nginx.conf`](filter/nginx.conf)), which refuses
+  the benchmark's repositories, mirrors and sites and passes everything else to the real host; all
+  other traffic is untouched. `bench/filter.sh test` checks both sides. Runs record the filter's
+  config hash. [`invbench.contamination`](invbench/contamination.py) scans any run afterwards;
 - labels every task container `cc.invincible-bench.rig` and `cc.invincible-bench.job=<job>`
   (`docker ps --filter label=cc.invincible-bench.rig`) and uses Docker's default runtime (runc);
 - keeps everything under `/srv/invincible-bench` (root, 700); Harbor runs with
