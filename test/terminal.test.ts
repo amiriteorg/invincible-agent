@@ -201,7 +201,8 @@ describe("terminal tools", { skip: noPty }, () => {
 
   it("stops everything in the terminal when it closes, background jobs included", async () => {
     const { id } = await start({ command: "bash --norc --noprofile" });
-    const bg = await call("terminal_send", { id, input: 'sleep 413 & echo "bg=$!"\n', wait_for: "bg=\\d+" });
+    // The job says its own pid: "$!" in a typed line is history expansion to bash 3.2 (macOS's /bin/bash), not a pid.
+    const bg = await call("terminal_send", { id, input: "sh -c 'echo bg=$$; exec sleep 413' &\n", wait_for: "bg=\\d+" });
     const fg = await call("terminal_send", { id, input: "sh -c 'echo fg=$$; exec sleep 414'\n", wait_for: "fg=\\d+" });
     const pids = [Number(/bg=(\d+)/.exec(bg.content)![1]), Number(/fg=(\d+)/.exec(fg.content)![1])];
     const alive = (pid: number): boolean => {
