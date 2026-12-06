@@ -9,11 +9,56 @@
  * Lifecycle: initialize, notifications/initialized, tools/list (every page), then tools/call as the model asks;
  * a call that is cancelled is followed by notifications/cancelled. The server's ping is answered; anything else it
  * asks for is refused (this client offers no roots, sampling or elicitation).
+ *
+ * A server can't take more than its share: a stdio server runs in a process group of its own, stopped as a whole; a
+ * message (a stdio line, an HTTP reply, one server-sent event) may take at most MAX_MESSAGE_BYTES, and one that runs
+ * past it fails the connection; and an HTTP redirect isn't followed, as it would take the request's headers along.
  */
 import { spawn, type ChildProcess } from "node:child_process";
+import { guardedKill } from "../util/kill.ts";
 import { NAME, VERSION } from "../version.ts";
 
 export const MCP_PROTOCOL_VERSION = "2025-06-18";
+
+/** The most one message from a server may take, in bytes. */
+export const MAX_MESSAGE_BYTES = 32 * 1024 * 1024;
+
+const size = (bytes: number): string => (bytes >= 1024 * 1024 ? `${Math.round(bytes / (1024 * 1024))} MB` : `${Math.round(bytes / 1024)} KB`);
+
+/**
+ * Splits bytes into lines, holding no more than `max` bytes of one. Lines are split before they are decoded: in UTF-8
+ * a newline byte is never part of another character.
+ */
+class Lines {
+  private readonly max: number;
+  private parts: Uint8Array[] = [];
+  private held = 0;
+
+  constructor(max: number) {
+    this.max = max;
+  }
+
+  /** The lines this chunk ends, or null once a line runs past `max` bytes. */
+  push(chunk: Uint8Array): string[] | null {
+    const lines: string[] = [];
+    let start = 0;
+    for (let at = chunk.indexOf(10); at !== -1; at = chunk.indexOf(10, start)) {
+      if (this.held + at - start > this.max) return null;
+      this.parts.push(chunk.subarray(start, at));
+      lines.push(Buffer.concat(this.parts).toString("utf8"));
+      this.parts = [];
+      this.held = 0;
+      start = at + 1;
+    }
+    this.held += chunk.length - start;
+    if (this.held > this.max) return null;
+    if (start < chunk.length) this.parts.push(chunk.subarray(start));
+    return lines;
+  }
+}
+
+/** Whether fetch failed because the server redirected (with `redirect: "error"`). */
+const redirected = (error: unknown): boolean => /redirect/i.test(String((error as { cause?: { message?: unknown } })?.cause?.message ?? ""));
 
 export interface McpTool {
   name: string;
@@ -87,14 +132,16 @@ export class McpConnection {
   private readonly pending = new Map<number, Pending>();
   /** What the server wrote on stderr (stdio), for error messages. */
   stderr = "";
+  private readonly maxMessageBytes: number;
 
-  private constructor(name: string) {
+  private constructor(name: string, maxMessageBytes: number) {
     this.name = name;
+    this.maxMessageBytes = maxMessageBytes;
   }
 
-  /** Connects, initializes, and lists the server's tools. */
-  static async connect(spec: McpServerSpec, options: { timeoutMs?: number } = {}): Promise<McpConnection> {
-    const connection = new McpConnection(spec.name);
+  /** Connects, initializes, and lists the server's tools. `maxMessageBytes` is for tests. */
+  static async connect(spec: McpServerSpec, options: { timeoutMs?: number; maxMessageBytes?: number } = {}): Promise<McpConnection> {
+    const connection = new McpConnection(spec.name, options.maxMessageBytes ?? MAX_MESSAGE_BYTES);
     connection.transport = spec.transport === "stdio" ? connection.stdio(spec) : connection.http(spec);
     const timeoutMs = options.timeoutMs ?? 30_000;
     try {
@@ -219,17 +266,45 @@ export class McpConnection {
     this.pending.clear();
   }
 
+  private tooLarge(): string {
+    return `the server sent a message over ${size(this.maxMessageBytes)}, so the connection was closed`;
+  }
+
   private stdio(spec: McpServerSpec): Transport {
     let closedReason: string | null = null;
-    const child: ChildProcess = spawn(spec.command!, spec.args ?? [], { cwd: spec.cwd, env: spec.env ?? process.env, stdio: ["pipe", "pipe", "pipe"] });
-    let buffer = "";
-    child.stdout!.setEncoding("utf8");
-    child.stdout!.on("data", (chunk: string) => {
-      buffer += chunk;
-      let at: number;
-      while ((at = buffer.indexOf("\n")) !== -1) {
-        const line = buffer.slice(0, at).trim();
-        buffer = buffer.slice(at + 1);
+    // Detached, the server leads a process group of its own, which its pid names: stopping the group stops what the
+    // server started too (a server run through npx or a shell is several processes).
+    const child: ChildProcess = spawn(spec.command!, spec.args ?? [], { cwd: spec.cwd, env: spec.env ?? process.env, stdio: ["pipe", "pipe", "pipe"], detached: true });
+    const group = child.pid;
+    let stopping: Promise<void> | undefined;
+    /** Stops the server's process group: SIGTERM, then SIGKILL for whatever is still there 2 s later. */
+    const stop = (): Promise<void> =>
+      (stopping ??= (async () => {
+        if (group === undefined || !guardedKill(-group, "SIGTERM")) return;
+        for (let waited = 0; guardedKill(-group, 0); waited += 50) {
+          if (waited >= 2000) {
+            guardedKill(-group, "SIGKILL");
+            return;
+          }
+          await new Promise((r) => setTimeout(r, 50));
+        }
+      })());
+    const ended = (reason: string): void => {
+      if (closedReason) return;
+      closedReason = reason;
+      this.failAll(reason);
+    };
+    const lines = new Lines(this.maxMessageBytes);
+    child.stdout!.on("data", (chunk: Buffer) => {
+      const got = lines.push(chunk);
+      if (!got) {
+        child.stdout!.destroy();
+        ended(this.tooLarge());
+        void stop();
+        return;
+      }
+      for (const raw of got) {
+        const line = raw.trim();
         if (!line) continue;
         try {
           this.receive(JSON.parse(line) as Message);
@@ -243,13 +318,13 @@ export class McpConnection {
       this.stderr = (this.stderr + chunk).slice(-4000);
     });
     child.stdin!.on("error", () => {});
-    const ended = (reason: string): void => {
-      if (closedReason) return;
-      closedReason = reason;
-      this.failAll(reason);
-    };
     child.on("error", (error) => ended(`could not run ${spec.command}: ${error.message}`));
-    child.on("exit", (code, signal) => ended(`the server exited (${signal ?? `code ${code}`})`));
+    child.on("exit", (code, signal) => {
+      ended(`the server exited (${signal ?? `code ${code}`})`);
+      // What it started may outlive it (a wrapper that ended before its server): stopped now, while the group's id is
+      // still theirs (an id isn't given to another process while its group has a member).
+      void stop();
+    });
     return {
       get closedReason() {
         return closedReason;
@@ -261,12 +336,7 @@ export class McpConnection {
       close: async () => {
         ended("closed");
         child.stdin!.end();
-        if (child.exitCode === null && child.signalCode === null) {
-          const exited = new Promise<void>((r) => child.once("exit", () => r()));
-          child.kill("SIGTERM");
-          const quit = await Promise.race([exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 2000))]);
-          if (!quit) child.kill("SIGKILL");
-        }
+        await stop();
       },
     };
   }
@@ -285,6 +355,27 @@ export class McpConnection {
     const take = (data: unknown): void => {
       for (const m of Array.isArray(data) ? data : [data]) this.receive(m as Message);
     };
+    const max = this.maxMessageBytes;
+    /** A message ran past the limit: the connection fails, requests in flight too. */
+    const overflow = (): McpError => {
+      const reason = this.tooLarge();
+      closedReason ??= reason;
+      this.failAll(reason);
+      controller.abort();
+      return new McpError(reason);
+    };
+    /** A reply's body as text, or null if it runs past `limit` bytes (the rest isn't read). */
+    const read = async (response: Response, limit: number): Promise<string | null> => {
+      if (!response.body) return "";
+      const parts: Uint8Array[] = [];
+      let total = 0;
+      for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+        total += chunk.length;
+        if (total > limit) return null;
+        parts.push(chunk);
+      }
+      return Buffer.concat(parts).toString("utf8");
+    };
     return {
       get closedReason() {
         return closedReason;
@@ -293,47 +384,56 @@ export class McpConnection {
         if (closedReason) throw new McpError(closedReason);
         let response: Response;
         try {
-          response = await fetch(spec.url!, { method: "POST", headers: headers(), body: JSON.stringify(message), signal: controller.signal });
+          response = await fetch(spec.url!, { method: "POST", headers: headers(), body: JSON.stringify(message), signal: controller.signal, redirect: "error" });
         } catch (error) {
+          if (redirected(error)) throw new McpError(`${spec.url} answered with a redirect, which isn't followed (an MCP endpoint doesn't redirect, and the request's headers would go along)`);
           throw new McpError(`could not reach ${spec.url}: ${(error as Error).message}`);
         }
         const id = response.headers.get("mcp-session-id");
         if (id) sessionId = id;
         if (response.status === 202 || response.status === 204) return;
         if (!response.ok) {
-          const body = (await response.text().catch(() => "")).slice(0, 300);
+          const body = ((await read(response, 64 * 1024).catch(() => "")) ?? "").slice(0, 300);
           if (response.status === 404 && sessionId) closedReason = "the server ended the session";
           throw new McpError(`HTTP ${response.status} from ${spec.url}${body ? `: ${body}` : ""}`);
         }
         const type = response.headers.get("content-type") ?? "";
         if (type.includes("text/event-stream") && response.body) {
           // The reply, and anything the server sends before it, as events; the stream ends after the reply.
-          const decoder = new TextDecoder();
-          let buffer = "";
+          const lines = new Lines(max);
           let data: string[] = [];
+          let held = 0;
           const dispatch = (): void => {
-            if (!data.length) return;
-            try {
-              take(JSON.parse(data.join("\n")));
-            } catch {
-              // not JSON
+            if (data.length) {
+              try {
+                take(JSON.parse(data.join("\n")));
+              } catch {
+                // not JSON
+              }
             }
             data = [];
+            held = 0;
           };
           for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
-            buffer += decoder.decode(chunk, { stream: true });
-            let at: number;
-            while ((at = buffer.indexOf("\n")) !== -1) {
-              const line = buffer.slice(0, at).replace(/\r$/, "");
-              buffer = buffer.slice(at + 1);
+            const got = lines.push(chunk);
+            if (!got) throw overflow();
+            for (const raw of got) {
+              const line = raw.replace(/\r$/, "");
               if (line === "") dispatch();
-              else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
+              else if (line.startsWith("data:")) {
+                const value = line.slice(5).replace(/^ /, "");
+                // An event's data lines count together: one that never ends (no blank line) is cut off too.
+                held += Buffer.byteLength(value) + 1;
+                if (held > max) throw overflow();
+                data.push(value);
+              }
             }
           }
           dispatch();
           return;
         }
-        const text = await response.text();
+        const text = await read(response, max);
+        if (text === null) throw overflow();
         if (text.trim()) {
           try {
             take(JSON.parse(text));
@@ -347,7 +447,7 @@ export class McpConnection {
         this.failAll("closed");
         if (sessionId) {
           // Ending the session is a courtesy; a server that doesn't take DELETE says 405.
-          await fetch(spec.url!, { method: "DELETE", headers: headers(), signal: AbortSignal.timeout(2000) }).catch(() => {});
+          await fetch(spec.url!, { method: "DELETE", headers: headers(), signal: AbortSignal.timeout(2000), redirect: "error" }).catch(() => {});
         }
         controller.abort();
       },
