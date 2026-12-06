@@ -2,10 +2,12 @@
  * The loop on its own, with a stub provider in place of HTTP: multi-prompt sessions and compaction.
  */
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { newCounters } from "../src/agent/events.ts";
 import { systemPrompt } from "../src/agent/prompt.ts";
 import { AgentSession } from "../src/agent/session.ts";
+import { namedPaths } from "../src/agent/task-paths.ts";
 import { cgroupCpuLimit } from "../src/util/cpus.ts";
 import type { ModelRequest, ModelResponse, Provider } from "../src/providers/types.ts";
 import { defaultTools } from "../src/tools/index.ts";
@@ -130,6 +132,50 @@ describe("the budget note", () => {
     const job = shell.jobList.find((j) => j.command === "sleep 30" && !j.done)!;
     try {
       assert.match(notes(s)[0]!, new RegExp(`little budget is left.*Still running in the background: ${job.id} \\(sleep 30, started [^)]*\\)\\. Stop with bash_kill any the task doesn't need running at the end\\.\\]$`));
+    } finally {
+      await shell.killJob(job);
+    }
+  });
+});
+
+describe("paths a task names", () => {
+  it("are its absolute paths under a top-level folder that exists, without trailing punctuation, URLs or repeats", () => {
+    const exists = (p: string) => p === "/app" || p === "/tmp";
+    assert.deepEqual(
+      namedPaths("Write the best move to /app/move.txt. Use `/app/board.png` and (/tmp/work/); see https://example.com/app/x and /api/v1/users, then /app/move.txt again; 50/50, and/or km/s.", exists),
+      ["/app/move.txt", "/app/board.png", "/tmp/work"],
+    );
+  });
+});
+
+const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+describe("the end of a run", () => {
+  it("names, when little time is left, the paths the task names that don't exist yet", async () => {
+    const out = join(dir.path, "solution.txt");
+    const provider = stub((r) => (r.messages.some((m) => m.role === "tool") ? { text: "done" } : { toolCalls: [{ id: "call", name: "bash", arguments: { command: "true" } }] }));
+    const s = session(provider);
+    await s.run(`Put the moves in ${out}.`, { timeoutMs: 2 * 60_000 });
+    const note = /\[turn [^\]]*\]$/.exec(String(s.messages.find((m) => m.role === "tool")?.content))?.[0] ?? "";
+    assert.match(note, new RegExp(`little budget is left; .*soon\\. The task names ${escape(out)}, which doesn't exist yet: if it's an output, write your best result to it now\\.\\]$`));
+  });
+
+  it("names, before the final check, the paths the task names that don't exist and the jobs still running", async () => {
+    const out = join(dir.path, "answer.txt");
+    const provider = stub((r) =>
+      r.messages.some((m) => m.role === "tool") ? { text: "Done." } : { toolCalls: [{ id: "call", name: "bash", arguments: { command: "sleep 31", run_in_background: true } }] },
+    );
+    const s = session(provider, 128_000, { finalCheck: true });
+    await s.run(`Write the answer to ${out}.`);
+    const job = shell.jobList.find((j) => j.command === "sleep 31" && !j.done)!;
+    try {
+      const check = String(s.messages.find((m) => m.role === "user" && /check your result/.test(String(m.content)))?.content);
+      assert.match(
+        check,
+        new RegExp(
+          `^The task names ${escape(out)}, which doesn't exist: if the task asks for it, make it\\. Still running in the background: ${job.id} \\(sleep 31, started [^)]*\\)\\. Stop with bash_kill any the task doesn't need running at the end\\.\\n\\nBefore you finish, check your result the way the task's checker will`,
+        ),
+      );
     } finally {
       await shell.killJob(job);
     }

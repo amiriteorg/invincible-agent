@@ -159,6 +159,9 @@ owner only (mode 0600), since it holds command output and file contents.
 **The final check:** when a headless run that used tools first means to finish, the model is asked once to check its
 result the way the task's checker will, one requirement at a time: the task's exact wording, its outputs read back as a
 program would parse them, fresh inputs when the checker may bring its own, defaults left alone, nothing retyped by hand.
+The request first names what the agent knows for certain: the absolute paths the task names that don't exist (an output
+never written) and the background jobs still running (a test run left going can spoil the checker's own). The note when
+little budget is left names them too.
 It is skipped with under two minutes or three turns left, and `INVINCIBLE_AGENT_FINAL_CHECK=off` turns it off.
 
 **Background processes** started with `run_in_background` outlive a headless run (a server the task asked for must
