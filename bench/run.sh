@@ -185,7 +185,8 @@ build_invincible_agent() {
     install -d -m 0700 "$out"
     log "building invincible-agent $sha with npm in node:22-bookworm"
     nice -n 19 ionice -c 3 docker run --rm --label "cc.invincible-bench.rig=amiriteorg/invincible-agent bench" \
-      --cpus 4 --memory 6g -v "$src:/src:ro" -v "$out:/out" node:22-bookworm bash -euo pipefail -c '
+      --cpus 4 --memory 6g --cpu-shares 64 --blkio-weight 10 \
+      -v "$src:/src:ro" -v "$out:/out" node:22-bookworm bash -euo pipefail -c '
         mkdir -p /build && cp -a /src/. /build/ && rm -rf /build/.git && cd /build
         if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
         npm pack --pack-destination /out' >&2
