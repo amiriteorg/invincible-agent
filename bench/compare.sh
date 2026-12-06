@@ -46,6 +46,17 @@ JOBS_AT_ONCE=$((SLOTS / PER_JOB))
 export INVBENCH_SPEND_LEDGER="${INVBENCH_SPEND_LEDGER:-$BENCH_ROOT/state/spend-$LABEL.jsonl}"
 export INVBENCH_SPEND_CAP_FILE="${INVBENCH_SPEND_CAP_FILE:-$BENCH_ROOT/state/spend-$LABEL-cap.json}"
 
+if [[ ${INVBENCH_BLOCK_BENCHMARK:-0} == 1 ]]; then
+  # One filter for the whole comparison: a fresh CA, proven before any job starts, removed with
+  # its keys when the comparison ends. The jobs leave it alone.
+  "$RIG_DIR/filter.sh" up >&2 || die "could not start the filter"
+  trap '"$RIG_DIR/filter.sh" down >&2' EXIT
+  install -d -m 0700 "$BENCH_ROOT/logs"
+  if ! "$RIG_DIR/filter.sh" test 2>&1 | tee "$BENCH_ROOT/logs/$LABEL-filter-test.log" >&2; then
+    die "the filter failed its tests (logs/$LABEL-filter-test.log); not running"
+  fi
+  export INVBENCH_FILTER_OWNED=1
+fi
 echo "[compare] $LABEL: ${HARNESSES[*]} on $MODEL ($SCOPE), $JOBS_AT_ONCE jobs of $PER_JOB tasks at once" >&2
 echo "[compare] spend ledger $INVBENCH_SPEND_LEDGER, cap file $INVBENCH_SPEND_CAP_FILE" >&2
 status=0

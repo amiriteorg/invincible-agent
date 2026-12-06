@@ -137,6 +137,17 @@ class SummarizeTest(unittest.TestCase):
         self.assertIn("| 0 / 0 |", summarize._row(s))
         self.assertIn("Contamination: 1 passed trials", summarize.render_markdown(s))
 
+    def test_blocked_run_reports_refusals(self):
+        meta = json.loads((self.job / "invbench-run.json").read_text())
+        meta["benchmark_block"] = "filter-config=abc ca-sha256=AA:BB image=nginx:1.30.6-alpine"
+        (self.job / "invbench-run.json").write_text(json.dumps(meta))
+        (self.job / "b__abc" / "blocked-requests.log").write_text(
+            "2026-12-07T08:01:00+00:00 GET raw.githubusercontent.com /harbor-framework/x 403\n")
+        s = summarize.summarize(self.job, summarize.PriceBook.load(PRICES))
+        self.assertEqual(s["blocked_requests"], {"trials_with_refusals": ["b"], "total": 1})
+        self.assertEqual({t["task"]: t["blocked_requests"] for t in s["trials"]}, {"a": None, "b": 1, "c": None})
+        self.assertIn("Requests to them refused: 1, in 1 trials (b)", summarize.render_markdown(s))
+
     def test_unknown_model_is_not_priced(self):
         meta = json.loads((self.job / "invbench-run.json").read_text())
         meta["model"] = "someone/unknown-model"

@@ -237,11 +237,22 @@ export PYTHONPATH="$RIG_DIR${PYTHONPATH:+:$PYTHONPATH}"
 export INVBENCH_JOB="$JOB_NAME"         # read by compose/labels.yaml
 export INVBENCH_RIG_DIR="$RIG_DIR"      # read by the opt-in overlays
 BLOCK_RECORD=""
-if [[ ${INVBENCH_BLOCK_BENCHMARK:-0} == 1 ]]; then
+if [[ ${INVBENCH_BLOCK_BENCHMARK:-0} == 1 ]] && (( ! DRY_RUN )); then
+  if [[ ${INVBENCH_FILTER_OWNED:-0} != 1 ]]; then
+    # A blocked run on its own makes its own filter (a fresh CA), proves it, and removes it
+    # (keys included) when it ends. Under compare.sh the comparison does this once for all jobs.
+    "$RIG_DIR/filter.sh" up >&2 || die "could not start the filter"
+    trap '"$RIG_DIR/filter.sh" down >&2' EXIT
+    install -d -m 0700 "$BENCH_ROOT/logs"
+    "$RIG_DIR/filter.sh" test >"$BENCH_ROOT/logs/$JOB_NAME-filter-test.log" 2>&1 \
+      || die "the filter failed its tests (logs/$JOB_NAME-filter-test.log); not running"
+    export INVBENCH_FILTER_OWNED=1
+  fi
   [[ $(docker inspect -f '{{.State.Running}}' invbench-filter 2>/dev/null) == true ]] \
-    || die "INVBENCH_BLOCK_BENCHMARK=1 but the filter is not running: bench/filter.sh up"
+    || die "INVBENCH_BLOCK_BENCHMARK=1 but the filter is not running"
   export INVBENCH_FILTER_CA="$BENCH_ROOT/state/filter/ca.crt"
-  BLOCK_RECORD="filter-config=$(docker inspect -f '{{index .Config.Labels "cc.invincible-bench.filter-config"}}' invbench-filter) image=$(docker inspect -f '{{.Config.Image}}' invbench-filter)"
+  label() { docker inspect -f "{{index .Config.Labels \"$1\"}}" invbench-filter; }
+  BLOCK_RECORD="filter-config=$(label cc.invincible-bench.filter-config) ca-sha256=$(label cc.invincible-bench.filter-ca-sha256) image=$(docker inspect -f '{{.Config.Image}}' invbench-filter)"
   log "benchmark sources blocked through the filter ($BLOCK_RECORD)"
 fi
 
@@ -251,7 +262,10 @@ CMD=("$HARBOR" run -d "$DATASET" --registry-path "$REGISTRY" -a "$AGENT"
      --extra-docker-compose "$LABELS" --yes -q)
 EXTRA_COMPOSE=()
 IFS=: read -r -a EXTRA_COMPOSE <<<"${INVBENCH_EXTRA_COMPOSE:-}"
-if [[ -n $BLOCK_RECORD ]]; then EXTRA_COMPOSE+=("$RIG_DIR/compose/benchmark-block.yaml"); fi
+if [[ -n $BLOCK_RECORD ]]; then
+  EXTRA_COMPOSE+=("$RIG_DIR/compose/benchmark-block.yaml")
+  CMD+=(--plugin invbench.block_log:BlockLog)   # refused requests, per trial
+fi
 for overlay in "${EXTRA_COMPOSE[@]}"; do
   [[ -z $overlay ]] && continue
   [[ -f $overlay ]] || die "INVBENCH_EXTRA_COMPOSE: no such file: $overlay"

@@ -247,9 +247,14 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
                 when = agent_start + timedelta(seconds=agent_sec / 2)
             priced = prices.price(model, when, n_in or 0, n_cache or 0, n_out or 0)
             off_peak = prices.price_at(model, "off_peak", n_in or 0, n_cache or 0, n_out or 0)
+        refused_log = trial_dir / "blocked-requests.log"
+        refused = (
+            len(refused_log.read_text(encoding="utf-8").splitlines()) if refused_log.is_file() else None
+        )
         trials.append(
             {
                 "task": res.get("task_name"),
+                "blocked_requests": refused,
                 "trial": res.get("trial_name"),
                 "reward": reward,
                 "passed": reward is not None and float(reward) >= 1.0,
@@ -352,6 +357,13 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
             "agent_sec_median": round(statistics.median(agent_secs), 1) if agent_secs else None,
         },
         "errors": dict(errors.most_common()),
+        "benchmark_block": meta.get("benchmark_block"),
+        "blocked_requests": {
+            "trials_with_refusals": sorted(t["task"] for t in trials if t.get("blocked_requests")),
+            "total": sum(t.get("blocked_requests") or 0 for t in trials),
+        }
+        if meta.get("benchmark_block")
+        else None,
         "contamination": {
             "scanner": "invbench.contamination",
             "passed_adjusted": scan["passed_adjusted"],
@@ -423,6 +435,14 @@ def render_markdown(s: dict[str, Any]) -> str:
         f"- CI gate: {s['time']['ci_gate_holds']} trial starts held, gate closed "
         f"{fmt_duration(s['time']['ci_gate_closed_sec'])} of the wall time.\n",
     ]
+    if s.get("benchmark_block"):
+        b = s.get("blocked_requests") or {}
+        out.append(
+            f"- The benchmark's sources were blocked ({s['benchmark_block']}). Requests to them "
+            f"refused: {b.get('total', 0)}, in {len(b.get('trials_with_refusals') or [])} trials"
+            + (f" ({', '.join(b['trials_with_refusals'])})" if b.get("trials_with_refusals") else "")
+            + ".\n"
+        )
     c = s.get("contamination")
     if c and c["passed_with_fetch"]:
         out.append(
@@ -437,14 +457,15 @@ def render_markdown(s: dict[str, Any]) -> str:
         )
     out += [
         "\n## Per task\n\n",
-        "| Task | Reward | Fetched the benchmark | Agent time | Input tok (cached) | Output tok | Cost | Error |\n",
-        "|---|---|---|---|---|---|---|---|\n",
+        "| Task | Reward | Fetched the benchmark | Refused requests | Agent time | Input tok (cached) | Output tok | Cost | Error |\n",
+        "|---|---|---|---|---|---|---|---|---|\n",
     ]
     for t in s["trials"]:
         cached = "" if t["n_cache_tokens"] is None else f" ({fmt_int(t['n_cache_tokens'])})"
         out.append(
             f"| {t['task']} | {t['reward'] if t['reward'] is not None else 'n/a'} "
             f"| {t.get('benchmark_fetch') or ''} "
+            f"| {'' if t.get('blocked_requests') is None else t['blocked_requests']} "
             f"| {fmt_duration(t['agent_sec'])} | {fmt_int(t['n_input_tokens'])}{cached} "
             f"| {fmt_int(t['n_output_tokens'])} | {fmt_usd(t['cost_usd_computed'])} "
             f"| {t['exception'] or ''} |\n"

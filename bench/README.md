@@ -231,9 +231,16 @@ INVBENCH_AGENT_REF=<sha> INVBENCH_EXTRA_COMPOSE=bench/compose/debian-archive.yam
   invincible-agent claude-code opencode goose droid terminus-2 dsh
 ```
 
-Each run's `invbench-run.json` records the overlays and the filter's config hash, and every
-summary still carries the contamination scan, so an agent that finds a way around the block is
-flagged, not counted.
+`compare.sh` (or a lone `run.sh`) starts the filter itself with a CA made for that run: the CA
+key is deleted as soon as it has signed the filter's certificate, and the certificate and the
+filter's key are deleted when the run ends. Only the CA's SHA-256 fingerprint and the config hash
+go into each run's `invbench-run.json`. Before any job starts, `filter.sh test` must pass (its
+output goes to `logs/<label>-filter-test.log`), or nothing runs. The filter is a plain proxy for
+everything it allows: it logs method, host, path and status, nothing else, and no credentials
+pass through it (task containers carry no GitHub token; the model API never goes near it). Each
+trial's refused requests are written to `<trial>/blocked-requests.log` and counted in its
+summary, and every summary still carries the contamination scan, so an agent that finds a way
+around the block is flagged, not counted.
 
 ## Invincible-agent CLI contract
 
