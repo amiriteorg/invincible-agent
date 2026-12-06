@@ -1,0 +1,179 @@
+/**
+ * Options from the command line and the environment, checked. Anything wrong here is a usage error (exit code 2),
+ * found before a model is called.
+ */
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { modelInfo, type Price } from "./providers/models.ts";
+import { DEFAULT_RETRY, type RetryPolicy } from "./providers/retry.ts";
+
+export class UsageError extends Error {}
+
+export type PermissionMode = "auto" | "ask" | "accept-edits";
+
+export interface AgentConfig {
+  provider: "openai" | "anthropic";
+  model: string;
+  baseUrl: string;
+  /** The variable the key came from (it is hidden from the shell), or null without a key. */
+  apiKeyEnv: string | null;
+  apiKey: string | undefined;
+  cwd: string;
+  maxTurns: number;
+  timeoutS: number | null;
+  allowOutside: boolean;
+  contextWindow: number;
+  maxOutputTokens: number;
+  temperature: number | undefined;
+  price: Price | null;
+  priceSource: "table" | "env" | "none";
+  bashTimeoutS: number;
+  retry: RetryPolicy;
+  idleTimeoutMs: number;
+  json: boolean;
+  transcript: string | undefined;
+  mode: PermissionMode;
+  /** A note for the person running it (no key found, say). */
+  warnings: string[];
+}
+
+export interface CliValues {
+  model?: string | undefined;
+  provider?: string | undefined;
+  "base-url"?: string | undefined;
+  "api-key-env"?: string | undefined;
+  cwd?: string | undefined;
+  "max-turns"?: string | undefined;
+  timeout?: string | undefined;
+  "allow-outside"?: boolean | undefined;
+  "context-window"?: string | undefined;
+  "max-output-tokens"?: string | undefined;
+  temperature?: string | undefined;
+  json?: boolean | undefined;
+  transcript?: string | undefined;
+  mode?: string | undefined;
+}
+
+/** Where a key for a known host is usually kept, when no --api-key-env is given. */
+const HOST_KEYS: [RegExp, string][] = [
+  [/(^|\.)deepseek\.com$/, "DEEPSEEK_API_KEY"],
+  [/(^|\.)openrouter\.ai$/, "OPENROUTER_API_KEY"],
+  [/(^|\.)moonshot\.(ai|cn)$/, "MOONSHOT_API_KEY"],
+  [/(^|\.)(z\.ai|bigmodel\.cn)$/, "ZAI_API_KEY"],
+  [/dashscope/, "DASHSCOPE_API_KEY"],
+  [/(^|\.)opencode\.ai$/, "OPENCODE_API_KEY"],
+  [/(^|\.)anthropic\.com$/, "ANTHROPIC_API_KEY"],
+  [/(^|\.)together\.(xyz|ai)$/, "TOGETHER_API_KEY"],
+  [/(^|\.)fireworks\.ai$/, "FIREWORKS_API_KEY"],
+  [/(^|\.)groq\.com$/, "GROQ_API_KEY"],
+];
+
+function positiveInt(name: string, raw: string | undefined): number | undefined {
+  if (raw === undefined) return undefined;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n <= 0) throw new UsageError(`${name} must be a whole number above 0, not "${raw}".`);
+  return n;
+}
+
+function positiveNumber(name: string, raw: string | undefined): number | undefined {
+  if (raw === undefined || raw === "") return undefined;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) throw new UsageError(`${name} must be a number above 0, not "${raw}".`);
+  return n;
+}
+
+export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = process.env): AgentConfig {
+  const warnings: string[] = [];
+  const model = (values.model ?? env.INVINCIBLE_AGENT_MODEL ?? "").trim();
+  if (!model) throw new UsageError("No model: pass --model <id> or set INVINCIBLE_AGENT_MODEL.");
+  let baseUrl = (values["base-url"] ?? env.INVINCIBLE_AGENT_BASE_URL ?? "").trim();
+  const providerRaw = (values.provider ?? env.INVINCIBLE_AGENT_PROVIDER ?? "").trim().toLowerCase();
+  let provider: "openai" | "anthropic";
+  if (providerRaw === "openai" || providerRaw === "anthropic") provider = providerRaw;
+  else if (providerRaw) throw new UsageError(`--provider must be openai or anthropic, not "${providerRaw}".`);
+  else provider = /anthropic/i.test(baseUrl) || (/^claude/i.test(model) && !baseUrl) ? "anthropic" : "openai";
+  if (!baseUrl) {
+    if (provider === "anthropic") baseUrl = "https://api.anthropic.com";
+    else throw new UsageError("No base URL: pass --base-url <url> (an OpenAI-compatible API, e.g. https://api.deepseek.com) or set INVINCIBLE_AGENT_BASE_URL.");
+  }
+  let host = "";
+  try {
+    const url = new URL(baseUrl);
+    if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("not http");
+    host = url.hostname;
+  } catch {
+    throw new UsageError(`--base-url must be an http(s) URL, not "${baseUrl}".`);
+  }
+
+  let apiKeyEnv: string | null = (values["api-key-env"] ?? env.INVINCIBLE_AGENT_API_KEY_ENV ?? "").trim() || null;
+  let apiKey: string | undefined;
+  if (apiKeyEnv) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(apiKeyEnv)) throw new UsageError(`--api-key-env takes the name of an environment variable, not "${apiKeyEnv}".`);
+    apiKey = env[apiKeyEnv]?.trim();
+    if (!apiKey) throw new UsageError(`The environment variable ${apiKeyEnv} (named by --api-key-env) is not set or empty.`);
+  } else {
+    const guess = HOST_KEYS.find(([re]) => re.test(host))?.[1];
+    if (guess && env[guess]?.trim()) {
+      apiKeyEnv = guess;
+      apiKey = env[guess]!.trim();
+    } else if (!/^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])$/.test(host)) {
+      warnings.push(`No API key: none of --api-key-env, INVINCIBLE_AGENT_API_KEY_ENV${guess ? ` or ${guess}` : ""} gave one. Requests go without a key.`);
+    }
+  }
+
+  const cwdRaw = values.cwd ?? process.cwd();
+  let cwd: string;
+  try {
+    cwd = realpathSync(resolve(cwdRaw));
+    if (!statSync(cwd).isDirectory()) throw new Error("not a folder");
+  } catch {
+    throw new UsageError(`--cwd must be an existing folder, not "${cwdRaw}".`);
+  }
+
+  if (values.transcript !== undefined) {
+    const path = resolve(values.transcript);
+    const folder = dirname(path);
+    if (!existsSync(folder) || !statSync(folder).isDirectory()) throw new UsageError(`--transcript: the folder ${folder} doesn't exist.`);
+    if (existsSync(path) && statSync(path).isDirectory()) throw new UsageError(`--transcript must be a file, not a folder: ${path}`);
+  }
+
+  const info = modelInfo(model, env);
+  const temperature = values.temperature !== undefined ? Number(values.temperature) : undefined;
+  if (temperature !== undefined && (!Number.isFinite(temperature) || temperature < 0 || temperature > 2)) {
+    throw new UsageError(`--temperature must be a number from 0 to 2, not "${values.temperature}".`);
+  }
+  const mode = (values.mode ?? env.INVINCIBLE_AGENT_MODE ?? "auto").trim().toLowerCase();
+  if (mode !== "auto" && mode !== "ask" && mode !== "accept-edits") throw new UsageError(`--mode must be auto, ask or accept-edits, not "${mode}".`);
+
+  const seconds = (name: string): number | undefined => positiveNumber(name, env[name]);
+  const retry: RetryPolicy = {
+    maxAttempts: positiveInt("INVINCIBLE_AGENT_RETRY_ATTEMPTS", env.INVINCIBLE_AGENT_RETRY_ATTEMPTS) ?? DEFAULT_RETRY.maxAttempts,
+    baseDelayMs: (seconds("INVINCIBLE_AGENT_RETRY_BASE") ?? DEFAULT_RETRY.baseDelayMs / 1000) * 1000,
+    maxDelayMs: (seconds("INVINCIBLE_AGENT_RETRY_MAX_WAIT") ?? DEFAULT_RETRY.maxDelayMs / 1000) * 1000,
+    maxTotalWaitMs: (seconds("INVINCIBLE_AGENT_RETRY_BUDGET") ?? DEFAULT_RETRY.maxTotalWaitMs / 1000) * 1000,
+  };
+
+  return {
+    provider,
+    model,
+    baseUrl,
+    apiKeyEnv,
+    apiKey,
+    cwd,
+    maxTurns: positiveInt("--max-turns", values["max-turns"]) ?? 200,
+    timeoutS: positiveNumber("--timeout", values.timeout) ?? null,
+    allowOutside: values["allow-outside"] === true,
+    contextWindow: positiveInt("--context-window", values["context-window"]) ?? info.contextWindow,
+    maxOutputTokens: positiveInt("--max-output-tokens", values["max-output-tokens"]) ?? info.maxOutputTokens,
+    temperature,
+    price: info.price,
+    priceSource: info.priceSource,
+    bashTimeoutS: Math.max(1, Math.round(seconds("INVINCIBLE_AGENT_BASH_TIMEOUT") ?? 120)),
+    retry,
+    idleTimeoutMs: (seconds("INVINCIBLE_AGENT_STREAM_IDLE_TIMEOUT") ?? 300) * 1000,
+    json: values.json === true,
+    transcript: values.transcript,
+    mode,
+    warnings,
+  };
+}

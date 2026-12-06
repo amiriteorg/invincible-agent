@@ -1,0 +1,237 @@
+/**
+ * What a run reports, as events: on stdout as JSON lines (--json), in the transcript (--transcript, with more
+ * detail), on stderr for a person, and over ACP. The JSON forms are a contract the benchmark rig reads; fields are
+ * added, never renamed or removed.
+ */
+import { closeSync, openSync, writeSync } from "node:fs";
+import type { PlanItem } from "../tools/types.ts";
+import { formatDuration, formatInt, preview } from "../util/text.ts";
+
+/** Everything that went wrong and was recovered from, or not, in a run. */
+export interface Counters {
+  tool_calls: number;
+  tool_errors: number;
+  tool_crashes: number;
+  /** Tool calls whose arguments were invalid JSON and were repaired. */
+  json_repaired: number;
+  /** Tool calls whose arguments came as an object instead of a JSON string. */
+  args_as_object: number;
+  /** Tool calls recovered from the model's text. */
+  text_tool_calls: number;
+  /** Tool names repaired ("functions.bash", "run_shell_command"). */
+  names_repaired: number;
+  /** Text-editor calls (view/create/str_replace) translated to read, write, edit. */
+  editor_translated: number;
+  /** Argument names or values repaired. */
+  args_repaired: number;
+  unknown_tools: number;
+  bad_json: number;
+  schema_errors: number;
+  /** Tool calls cut off by the output limit, not run. */
+  truncated_calls: number;
+  retries: number;
+  rate_limited: number;
+  server_errors: number;
+  network_errors: number;
+  stream_errors: number;
+  empty_replies: number;
+  garbled_replies: number;
+  length_continuations: number;
+  max_tokens_reduced: number;
+  stop_nudges: number;
+  /** The same call with the same result three or more times in a row. */
+  repeated_calls: number;
+  compactions: number;
+  context_overflows: number;
+}
+
+export const newCounters = (): Counters => ({
+  tool_calls: 0,
+  tool_errors: 0,
+  tool_crashes: 0,
+  json_repaired: 0,
+  args_as_object: 0,
+  text_tool_calls: 0,
+  names_repaired: 0,
+  editor_translated: 0,
+  args_repaired: 0,
+  unknown_tools: 0,
+  bad_json: 0,
+  schema_errors: 0,
+  truncated_calls: 0,
+  retries: 0,
+  rate_limited: 0,
+  server_errors: 0,
+  network_errors: 0,
+  stream_errors: 0,
+  empty_replies: 0,
+  garbled_replies: 0,
+  length_continuations: 0,
+  max_tokens_reduced: 0,
+  stop_nudges: 0,
+  repeated_calls: 0,
+  compactions: 0,
+  context_overflows: 0,
+});
+
+export type RunStatus = "done" | "max_turns" | "timeout" | "cancelled" | "error" | "refusal";
+
+export interface UsageTotals {
+  input_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  output_tokens: number;
+  reasoning_tokens: number;
+}
+
+export type AgentEvent =
+  | {
+      type: "start";
+      version: string;
+      provider: string;
+      model: string;
+      base_url: string;
+      cwd: string;
+      max_turns: number;
+      timeout_s: number | null;
+      context_window: number;
+      task: string;
+    }
+  | { type: "assistant"; turn: number; text: string; reasoning?: string }
+  | { type: "tool_call"; turn: number; id: string; name: string; args: unknown; repairs?: string[] }
+  | { type: "tool_result"; turn: number; id: string; name: string; is_error: boolean; exit_code?: number; content: string; ms: number }
+  | ({ type: "usage"; turn: number; cost_usd: number | null } & UsageTotals)
+  | { type: "retry"; turn: number; attempt: number; wait_ms: number; kind: string; status?: number; reason: string }
+  | { type: "notice"; turn: number; kind: string; message: string }
+  | { type: "plan"; turn: number; items: PlanItem[] }
+  | {
+      type: "final";
+      status: RunStatus;
+      exit_code: number;
+      summary: string;
+      error?: string;
+      turns: number;
+      usage: UsageTotals;
+      cost_usd: number | null;
+      cost_source: string;
+      counters: Counters;
+      elapsed_ms: number;
+    }
+  // Transcript only: what was sent and what came back, in full.
+  | { type: "system"; prompt: string; tools: unknown }
+  | { type: "model_request"; turn: number; messages: number; estimated_tokens: number }
+  | {
+      type: "model_response";
+      turn: number;
+      finish_reason: string;
+      raw_finish_reason: string | null;
+      text: string;
+      reasoning: string;
+      tool_calls: { id: string; name: string; arguments: unknown }[];
+    };
+
+const TRANSCRIPT_ONLY = new Set(["system", "model_request", "model_response"]);
+
+export interface EventSink {
+  emit(event: AgentEvent): void;
+}
+
+export class FanOut implements EventSink {
+  private readonly sinks: EventSink[];
+
+  constructor(sinks: EventSink[]) {
+    this.sinks = sinks;
+  }
+
+  emit(event: AgentEvent): void {
+    for (const sink of this.sinks) {
+      try {
+        sink.emit(event);
+      } catch {
+        // one broken sink (a closed pipe) must not stop the run
+      }
+    }
+  }
+}
+
+/** JSON lines on a stream (stdout): the public events. */
+export class JsonLines implements EventSink {
+  private readonly write: (line: string) => void;
+
+  constructor(write: (line: string) => void) {
+    this.write = write;
+  }
+
+  emit(event: AgentEvent): void {
+    if (TRANSCRIPT_ONLY.has(event.type)) return;
+    this.write(`${JSON.stringify(event)}\n`);
+  }
+}
+
+/**
+ * The transcript: every event, in order, numbered, with the milliseconds since the run began (`t_ms`, the only field
+ * that differs between two runs given the same model replies and tool output). Written synchronously so that a
+ * crash or a kill leaves everything up to that point.
+ */
+export class Transcript implements EventSink {
+  private readonly fd: number;
+  private seq = 0;
+  private readonly started = Date.now();
+
+  constructor(path: string) {
+    this.fd = openSync(path, "w");
+  }
+
+  emit(event: AgentEvent): void {
+    writeSync(this.fd, `${JSON.stringify({ seq: ++this.seq, t_ms: Date.now() - this.started, ...event })}\n`);
+  }
+
+  close(): void {
+    try {
+      closeSync(this.fd);
+    } catch {
+      // closed already
+    }
+  }
+}
+
+/** Progress for a person, on stderr. */
+export class Pretty implements EventSink {
+  private readonly write: (text: string) => void;
+
+  constructor(write: (text: string) => void) {
+    this.write = write;
+  }
+
+  emit(event: AgentEvent): void {
+    switch (event.type) {
+      case "start":
+        this.write(`invincible-agent ${event.version} · ${event.model} (${event.provider}, ${event.base_url}) · ${event.cwd}\n`);
+        break;
+      case "assistant":
+        if (event.text.trim()) this.write(`\n${event.text.trim()}\n\n`);
+        break;
+      case "tool_call":
+        this.write(`▸ ${event.name} ${preview(typeof event.args === "object" && event.args ? Object.values(event.args as Record<string, unknown>).map(String).join(" ") : String(event.args), 100)}\n`);
+        break;
+      case "tool_result": {
+        const first = preview(event.content.split("\n").find((l) => l.trim()) ?? "", 100);
+        this.write(`  ${event.is_error ? "✗" : "✓"} ${event.exit_code !== undefined ? `exit ${event.exit_code} ` : ""}${event.is_error ? first : ""}\n`);
+        break;
+      }
+      case "retry":
+        this.write(`  … retry ${event.attempt} in ${formatDuration(event.wait_ms)}: ${preview(event.reason, 120)}\n`);
+        break;
+      case "notice":
+        this.write(`  ! ${event.message}\n`);
+        break;
+      case "final":
+        this.write(
+          `■ ${event.status} after ${event.turns} turns, ${formatDuration(event.elapsed_ms)}; ${formatInt(event.usage.input_tokens + event.usage.cache_read_tokens + event.usage.cache_write_tokens)} tokens in (${formatInt(event.usage.cache_read_tokens)} cached), ${formatInt(event.usage.output_tokens)} out${event.cost_usd !== null ? `, $${event.cost_usd.toFixed(4)}` : ""}${event.error ? `\n  ${event.error}` : ""}\n`,
+        );
+        break;
+      default:
+        break;
+    }
+  }
+}

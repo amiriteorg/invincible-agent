@@ -1,0 +1,81 @@
+import { spawn } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+export const CLI = join(ROOT, "src", "cli.ts");
+
+export interface CliRun {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  /** stdout's JSON lines, when --json was given. */
+  events: Record<string, unknown>[];
+}
+
+/** The environment a test run gets: the agent's own variables cleared, retries made quick. */
+export function testEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("INVINCIBLE_AGENT_") && !/_API_KEY$/.test(k)) env[k] = v;
+  return {
+    ...env,
+    FAKE_KEY: "sk-test-not-a-real-key-0123456789",
+    INVINCIBLE_AGENT_RETRY_BASE: "0.01",
+    INVINCIBLE_AGENT_RETRY_MAX_WAIT: "0.05",
+    INVINCIBLE_AGENT_RETRY_BUDGET: "5",
+    ...extra,
+  };
+}
+
+export function runCli(args: string[], options: { env?: NodeJS.ProcessEnv; input?: string; timeoutMs?: number } = {}): Promise<CliRun> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI, ...args], { cwd: ROOT, env: options.env ?? testEnv(), stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (d: string) => (stdout += d));
+    child.stderr.on("data", (d: string) => (stderr += d));
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(`the CLI took longer than ${options.timeoutMs ?? 30_000} ms\nstdout: ${stdout}\nstderr: ${stderr}`));
+    }, options.timeoutMs ?? 30_000);
+    child.on("error", reject);
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      const events = stdout
+        .split("\n")
+        .filter((l) => l.startsWith("{"))
+        .map((l) => JSON.parse(l) as Record<string, unknown>);
+      resolve({ code, stdout, stderr, events });
+    });
+    child.stdin.end(options.input ?? "");
+  });
+}
+
+export function tempDir(prefix = "ia-test-"): { path: string; cleanup(): void } {
+  const path = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  return { path, cleanup: () => rmSync(path, { recursive: true, force: true }) };
+}
+
+/** The common flags for a run against a fake model. */
+export const modelArgs = (url: string, provider: "openai" | "anthropic" = "openai"): string[] => [
+  "--provider",
+  provider,
+  "--base-url",
+  url,
+  "--model",
+  "fake-model",
+  "--api-key-env",
+  "FAKE_KEY",
+];
+
+/** Asserts the exit code, showing what went wrong (the final event, stderr, failed checks in the script) if not. */
+export function expectExit(run: CliRun, code: number, model?: { errors: Error[] }): void {
+  if (model?.errors.length) throw model.errors[0];
+  if (run.code === code) return;
+  const last = run.events[run.events.length - 1];
+  throw new Error(`exit code ${run.code}, expected ${code}\nfinal: ${JSON.stringify(last)}\nstderr: ${run.stderr}`);
+}

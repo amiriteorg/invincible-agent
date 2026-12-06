@@ -1,0 +1,129 @@
+#!/usr/bin/env node
+/**
+ * invincible-agent -p "<task>" [options]   one task, run to completion
+ * invincible-agent acp [options]           the Agent Client Protocol on stdio
+ *
+ * Exit codes: 0 it finished believing the task is done; 1 it gave up or failed; 2 usage error.
+ */
+import { parseArgs } from "node:util";
+import { resolveConfig, UsageError, type CliValues } from "./config.ts";
+import { NAME, VERSION } from "./version.ts";
+
+const HELP = `${NAME} ${VERSION}: a coding agent that plans, edits, runs and verifies its work until the task is done.
+
+Usage:
+  ${NAME} -p "<task>" [options]    run one task to completion (headless)
+  ${NAME} acp [options]            serve the Agent Client Protocol on stdin/stdout
+
+Model:
+  --model <id>               the model (env INVINCIBLE_AGENT_MODEL)
+  --provider <name>          openai (any OpenAI-compatible Chat Completions API) or anthropic (Messages API)
+                             (env INVINCIBLE_AGENT_PROVIDER; default: anthropic for an "anthropic" URL or a claude
+                             model without a URL, else openai)
+  --base-url <url>           the API's base URL (env INVINCIBLE_AGENT_BASE_URL; anthropic defaults to
+                             https://api.anthropic.com)
+  --api-key-env <NAME>       the environment variable that holds the API key (env INVINCIBLE_AGENT_API_KEY_ENV).
+                             A key is never taken as an argument, and never printed.
+  --context-window <tokens>  the model's context window (default: known models, else 128000)
+  --max-output-tokens <n>    max_tokens of a reply (default: per model; lowered if the endpoint refuses it)
+  --temperature <t>          sampling temperature (default: the endpoint's own)
+
+Run:
+  -p, --prompt <task>        the task; "-" reads it from stdin
+  --cwd <dir>                the working directory (default: the current one)
+  --max-turns <n>            model turns at most (default 200)
+  --timeout <seconds>        time limit for the run (default: none)
+  --allow-outside            let the file tools read and write outside the working directory
+  --json                     JSON lines on stdout: start, assistant, tool_call, tool_result, usage, retry,
+                             notice, plan, final
+  --transcript <file>        write a full JSONL transcript of the run
+  --mode <mode>              acp only: auto (default), accept-edits or ask: which actions ask the client's
+                             permission first (env INVINCIBLE_AGENT_MODE)
+
+  -h, --help                 this help
+  -v, --version              the version
+
+Exit codes: 0 finished believing the task is done; 1 gave up or failed; 2 usage error.
+`;
+
+async function readStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function main(argv: string[]): Promise<number> {
+  let parsed: ReturnType<typeof parseArgs<{ options: typeof OPTIONS; allowPositionals: true; strict: true }>>;
+  try {
+    parsed = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true, strict: true });
+  } catch (error) {
+    throw new UsageError((error as Error).message);
+  }
+  const { values, positionals } = parsed;
+  if (values.help) {
+    process.stdout.write(HELP);
+    return 0;
+  }
+  if (values.version) {
+    process.stdout.write(`${VERSION}\n`);
+    return 0;
+  }
+  const cli: CliValues = values;
+  if (positionals[0] === "acp") {
+    if (positionals.length > 1) throw new UsageError(`Unexpected argument: ${positionals[1]}`);
+    if (values.prompt !== undefined) throw new UsageError("-p doesn't go with acp: in ACP mode the client sends the prompts.");
+    if (values.json) process.stderr.write(`${NAME}: --json is ignored in ACP mode (stdout carries the protocol).\n`);
+    const config = resolveConfig(cli);
+    const { runAcp } = await import("./acp.ts");
+    return runAcp({ ...config, json: false });
+  }
+  if (positionals.length) throw new UsageError(`Unexpected argument: ${positionals[0]}. Give the task with -p "<task>".`);
+  if (values.prompt === undefined) throw new UsageError('No task: give one with -p "<task>" (or -p - to read it from stdin), or run "acp".');
+  const task = values.prompt === "-" ? await readStdin() : values.prompt;
+  if (!task.trim()) throw new UsageError("The task is empty.");
+  const config = resolveConfig(cli);
+  const { runHeadless } = await import("./headless.ts");
+  return runHeadless(config, task);
+}
+
+const OPTIONS = {
+  prompt: { type: "string", short: "p" },
+  cwd: { type: "string" },
+  model: { type: "string" },
+  provider: { type: "string" },
+  "base-url": { type: "string" },
+  "api-key-env": { type: "string" },
+  "max-turns": { type: "string" },
+  timeout: { type: "string" },
+  json: { type: "boolean" },
+  transcript: { type: "string" },
+  "allow-outside": { type: "boolean" },
+  "context-window": { type: "string" },
+  "max-output-tokens": { type: "string" },
+  temperature: { type: "string" },
+  mode: { type: "string" },
+  help: { type: "boolean", short: "h" },
+  version: { type: "boolean", short: "v" },
+} as const;
+
+async function exit(code: number): Promise<never> {
+  // Let stdout drain (a pipe) before exiting: the last JSON line must not be lost.
+  await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
+  process.exit(code);
+}
+
+// A reader that goes away (a closed pipe) is not a reason to crash.
+process.stdout.on("error", () => {});
+process.stderr.on("error", () => {});
+
+main(process.argv.slice(2)).then(
+  (code) => exit(code),
+  (error: unknown) => {
+    if (error instanceof UsageError) {
+      process.stderr.write(`${NAME}: ${error.message}\nRun "${NAME} --help" for usage.\n`);
+      return exit(2);
+    }
+    process.stderr.write(`${NAME}: ${(error as Error).stack ?? String(error)}\n`);
+    return exit(1);
+  },
+);

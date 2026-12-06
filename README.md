@@ -1,7 +1,8 @@
 # Invincible-agent
 
 A coding-agent harness: give it a task and a repository, and it plans, edits, runs and checks its work until the task
-is done. It is built to beat Claude Code and OpenCode on the same model, and that claim is measured, not asserted.
+is done. It is built to beat Claude Code, OpenCode, Droid (Factory), Goose (Block) and DeepSeek's own harness on the
+same model, and that claim is measured, not asserted.
 
 Invincible Wrangler, Invincible's orchestrator (a fork of [T3 Code](https://github.com/pingdotgg/t3code)), drives it
 over the Agent Client Protocol, like any other agent.
@@ -25,9 +26,161 @@ over the Agent Client Protocol, like any other agent.
   - read, edit, write and search;
   - a plan it keeps up to date.
 
+## Install
+
+It needs Node.js 22 or later, and git. From GitHub:
+
+```sh
+npm install -g github:amiriteorg/invincible-agent
+```
+
+npm builds it on install (the `prepare` script runs `tsc`). Or from a clone:
+
+```sh
+git clone https://github.com/amiriteorg/invincible-agent.git
+cd invincible-agent
+npm install        # installs and builds dist/
+npm link           # puts invincible-agent on your PATH
+```
+
+[ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`) makes `glob` and `grep` faster and respect `.gitignore`;
+without it they fall back to a JavaScript search. Commands run in `bash`, or `sh` where there is no bash.
+
+## Use
+
+Headless, one task to completion:
+
+```sh
+export DEEPSEEK_API_KEY=...        # never pass a key as an argument
+invincible-agent -p "Make the failing test in tests/test_parse.py pass" \
+  --cwd ~/src/project \
+  --provider openai --base-url https://api.deepseek.com --model deepseek-flash \
+  --api-key-env DEEPSEEK_API_KEY
+```
+
+Progress goes to stderr and the model's final summary to stdout. With `--json`, stdout carries JSON lines instead (see
+[The contract](#the-contract)). `-p -` reads the task from stdin.
+
+Anthropic-compatible endpoints use `--provider anthropic`: Claude at `https://api.anthropic.com` (the default base URL
+for that provider), or another vendor's endpoint such as `https://api.deepseek.com/anthropic`.
+
+As an ACP agent (an editor or Invincible Wrangler starts it and speaks ACP on its stdin and stdout):
+
+```sh
+invincible-agent acp --provider openai --base-url https://api.deepseek.com --model deepseek-flash --api-key-env DEEPSEEK_API_KEY
+```
+
+### Options
+
+| Option | Environment default | Meaning |
+|---|---|---|
+| `-p, --prompt <task>` | | The task; `-` reads it from stdin. |
+| `--cwd <dir>` | | The working directory (default: the current one). |
+| `--model <id>` | `INVINCIBLE_AGENT_MODEL` | The model. Required. |
+| `--provider openai\|anthropic` | `INVINCIBLE_AGENT_PROVIDER` | Chat Completions or Messages. Default: `anthropic` when the base URL says so or the model is a Claude without a URL, else `openai`. |
+| `--base-url <url>` | `INVINCIBLE_AGENT_BASE_URL` | The API's base URL. Required for `openai`. |
+| `--api-key-env <NAME>` | `INVINCIBLE_AGENT_API_KEY_ENV` | The environment variable holding the key. Without it, a known host's usual variable is used (`DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `MOONSHOT_API_KEY`, `ZAI_API_KEY`, `DASHSCOPE_API_KEY`, `OPENCODE_API_KEY`, `ANTHROPIC_API_KEY`, …); a local server needs none. |
+| `--max-turns <n>` | | Model turns at most (default 200). |
+| `--timeout <seconds>` | | Time limit for the run (default none). At the limit the model call or command in flight is stopped and the run ends with status `timeout`. |
+| `--json` | | JSON lines on stdout. |
+| `--transcript <file>` | | A full JSONL transcript. |
+| `--allow-outside` | | Let the file tools work outside the working directory (they refuse by default; `bash` is not limited). |
+| `--context-window <tokens>` | | The model's context window. Default: known models, else 128,000. |
+| `--max-output-tokens <n>` | | `max_tokens` of a reply. Default per model; lowered automatically if the endpoint refuses it. |
+| `--temperature <t>` | | Sampling temperature (default: the endpoint's own). |
+| `--mode auto\|accept-edits\|ask` | `INVINCIBLE_AGENT_MODE` | ACP only: which actions ask the client's permission (default `auto`: none). |
+
+Tuning, by environment only: `INVINCIBLE_AGENT_BASH_TIMEOUT` (a command's default timeout, 120 s),
+`INVINCIBLE_AGENT_RETRY_MAX_WAIT` (the longest single retry wait, 60 s), `INVINCIBLE_AGENT_RETRY_BUDGET` (all retry
+waits of one model call, 600 s), `INVINCIBLE_AGENT_RETRY_ATTEMPTS` (10), `INVINCIBLE_AGENT_RETRY_BASE` (the first
+backoff, 2 s), `INVINCIBLE_AGENT_STREAM_IDLE_TIMEOUT` (give up on a silent response, 300 s), and
+`INVINCIBLE_AGENT_PRICE="input,output[,cache_read[,cache_write]]"` (USD per million tokens, for the cost estimate).
+
+## The contract
+
+Benchmarks and Invincible Wrangler rely on this; it changes only by adding.
+
+**Exit codes:** `0` the agent finished believing the task is done; `1` it gave up or failed (turn or time limit,
+an error the retries couldn't fix, a refusal, cancelled); `2` a usage error, found before any model call.
+
+**`--json` events**, one JSON object per line on stdout, each with a `type`; the last line is always `final`:
+
+| `type` | Fields |
+|---|---|
+| `start` | `version`, `provider`, `model`, `base_url`, `cwd`, `max_turns`, `timeout_s`, `context_window`, `task` |
+| `assistant` | `turn`, `text`, `reasoning`? |
+| `tool_call` | `turn`, `id`, `name`, `args`, `repairs`? (what was repaired in the call, in words) |
+| `tool_result` | `turn`, `id`, `name`, `is_error`, `exit_code`? (bash), `content` (what the model was told), `ms` |
+| `usage` | `turn`, `input_tokens` (not cached), `cache_read_tokens`, `cache_write_tokens`, `output_tokens`, `reasoning_tokens`, `cost_usd` (null when the price isn't known) |
+| `retry` | `turn`, `attempt`, `wait_ms`, `kind` (`rate_limit`, `server`, `network`, `stream`, `timeout`), `status`?, `reason` |
+| `notice` | `turn`, `kind`, `message`: compaction, a nudge, tool calls read from text, max_tokens lowered, background jobs left running … |
+| `plan` | `turn`, `items` (`text`, `status`: `pending`, `in_progress`, `completed`) |
+| `final` | `status` (`done`, `max_turns`, `timeout`, `cancelled`, `error`, `refusal`), `exit_code`, `summary`, `error`?, `turns`, `usage`, `cost_usd`, `cost_source` (`table`, `env`, `provider` or `unknown`), `counters`, `elapsed_ms` |
+
+`counters` counts what went wrong and how it was handled: `tool_calls`, `tool_errors`, `tool_crashes`,
+`json_repaired`, `args_as_object`, `text_tool_calls`, `names_repaired`, `editor_translated`, `args_repaired`,
+`unknown_tools`, `bad_json`, `schema_errors`, `truncated_calls`, `retries`, `rate_limited`, `server_errors`,
+`network_errors`, `stream_errors`, `empty_replies`, `garbled_replies`, `length_continuations`, `max_tokens_reduced`,
+`stop_nudges`, `repeated_calls`, `compactions`, `context_overflows`.
+
+**The transcript** (`--transcript`) has every event above plus `system` (the prompt and tools), `model_request` and
+`model_response` (the model's text, reasoning and raw tool calls), each with `seq` and `t_ms`. Given the same model
+replies and tool output, two transcripts differ only in `t_ms`, `ms` and `elapsed_ms`.
+
+**Background processes** started with `run_in_background` outlive a headless run (a server the task asked for must
+still be up when the task is checked); a `notice` of kind `background_jobs` lists them before `final`.
+
+## ACP
+
+`initialize`, `session/new`, `session/prompt` (several per session: the conversation carries on), `session/cancel`,
+`session/set_mode` and `session/close`. While a prompt runs the agent sends `session/update` with
+`agent_message_chunk` and `agent_thought_chunk` as the model streams, `tool_call` and `tool_call_update` (edits carry a
+diff), and `plan`. Modes: `auto` (the default) asks nothing; `accept-edits` asks before commands; `ask` asks before
+edits and commands, through `session/request_permission` (Allow, Allow all of that kind for the session, Reject). A
+session's mode is set by `--mode`, by `_meta.mode` on `session/new`, or by `session/set_mode`. A file tool reaching
+outside the session's folder always asks, unless `--allow-outside`. When the client offers `fs.readTextFile` and
+`fs.writeTextFile`, the file tools read and write through it (so an editor sees its unsaved buffers).
+
+## How it keeps going
+
+What it does about the ways open models fail, each counted in `counters`:
+
+- **Tool calls repaired:** arguments that are invalid JSON (trailing commas, single quotes, unquoted keys, raw
+  newlines, an unescaped quote, a missing closing brace), arguments sent as an object, a bare value, a command given
+  as a list, a timeout in milliseconds; other agents' names for a tool or a parameter (`str_replace`, `file_path`,
+  `TodoWrite`), and the `str_replace_editor` tool. What can't be repaired gets a precise error (what was wrong, what
+  the tool takes) so the model corrects itself. A call cut off by the output limit is never run half-written.
+- **Tool calls written as text** are read: `<tool_call>` (Hermes, Qwen), Qwen3-Coder's `<function=…>`, GLM's
+  `<arg_key>`, `<invoke>` XML, Kimi's and DeepSeek's tool-call tokens, Mistral's `[TOOL_CALLS]`, JSON blocks.
+- **Retries** on 429, 5xx, dropped and stalled streams, with exponential backoff and jitter. `Retry-After` is honored
+  but each wait is capped (60 s) and so is the total (10 min); then the run fails with a clear error instead of
+  stalling.
+- **Odd replies:** a reply cut off by the output limit is continued; an empty or garbled one is retried, then nudged;
+  a `max_tokens` the endpoint refuses is lowered to what it allows.
+- **No early stop:** a model that stops with plan steps open, or with changed files it never ran anything to check,
+  is asked to finish or say why it can't (twice at most, and only after more work).
+- **Budget:** every tool result ends with the turns and time left.
+- **Loops:** the same call with the same result three times in a row is pointed out.
+- **Context:** tool output is cut to its head and tail before it enters the history; near the window, old outputs are
+  dropped, then the model summarizes the older turns (the task, the plan, decisions, files, the last errors).
+- **The shell:** each command runs in its own process group with its output in a file, so a timeout kills everything
+  it started while the shell's state (directory, variables, functions, aliases) carries on; no command can wait on
+  input, a pager or an editor; a command that floods its output is stopped before it fills the disk.
+
+## Develop
+
+```sh
+npm install
+npm test            # node:test, no network: a local fake model streams scripted replies
+npm run typecheck   # tsc --noEmit, strict
+npm run build       # dist/, the published bin
+node src/cli.ts -p "…" …   # run from source (Node strips the types; 22.18 or later)
+```
+
 ## Status
 
-Started in December 2026. There is nothing to install yet.
+The first working version (December 2026): the CLI, both providers, the tools, the loop and ACP, with unit and
+end-to-end tests against a scripted model. Benchmark runs come next, from the rig in `bench/`.
 
 ## License
 
