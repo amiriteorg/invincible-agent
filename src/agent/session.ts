@@ -60,6 +60,11 @@ export interface SessionOptions {
   serverInstructions?: Record<string, string>;
   /** The project's instruction files (AGENTS.md, CLAUDE.md), for the system prompt. */
   instructions?: ProjectInstructions;
+  /**
+   * A point to keep the session at, mid-run (ACP saves it, so a killed agent loses little): as a turn's tool calls
+   * start, and after each one ends. snapshot() then closes the turn, the calls not done marked interrupted.
+   */
+  onCheckpoint?: () => void;
 }
 
 export interface RunOptions {
@@ -121,6 +126,15 @@ export const usageTotals = (u: Usage): UsageTotals => ({
 
 const RESULT_CAP = 40_000;
 
+/** A call's result in a snapshot taken before it ended: if the agent stops then, that is what the model will read. */
+const interrupted = (call: { id: string; name: string }): ChatMessage => ({
+  role: "tool",
+  toolCallId: call.id,
+  name: call.name,
+  content: "[Interrupted: the agent stopped before this call finished. Its effect is unknown: check before running it again.]",
+  isError: true,
+});
+
 export class AgentSession {
   readonly messages: ChatMessage[] = [];
   readonly state: WorkState = newWorkState();
@@ -163,8 +177,14 @@ export class AgentSession {
   }
 
   snapshot(): SessionSnapshot {
-    return structuredClone({ messages: this.messages, requests: this.requests, plan: this.state.plan });
+    // In the middle of a turn: its calls follow, those done with their results, the rest marked interrupted, so the
+    // history is one the next request takes.
+    const turn = this.inFlight ? this.inFlight.calls.map((call) => this.inFlight!.done.get(call.id) ?? interrupted(call)) : [];
+    return structuredClone({ messages: [...this.messages, ...turn], requests: this.requests, plan: this.state.plan });
   }
+
+  /** The tool calls of the turn being run, and the results of those done: for a snapshot taken meanwhile. */
+  private inFlight: { calls: { id: string; name: string }[]; done: Map<string, ChatMessage> } | null = null;
 
   /**
    * Carries on from a snapshot, before the session's first run. Its thinking blocks are treated as after an edited
@@ -362,7 +382,14 @@ export class AgentSession {
       if (prepared.length) {
         lengthStreak = 0;
         workedSinceNudge = true;
-        const outcomes = await this.runCalls(prepared, signal, deadline);
+        this.inFlight = { calls: assistant.toolCalls!.map((call) => ({ id: call.id, name: call.name })), done: new Map() };
+        this.options.onCheckpoint?.();
+        let outcomes: Outcome[];
+        try {
+          outcomes = await this.runCalls(prepared, signal, deadline);
+        } finally {
+          this.inFlight = null;
+        }
         outcomes.forEach((o, i) => {
           const note = i === outcomes.length - 1 ? this.budgetNote(deadline, options.timeoutMs, request) : "";
           this.messages.push({ role: "tool", toolCallId: o.id, name: o.name, content: `${o.content}${note}`, ...(o.isError ? { isError: true } : {}), ...(o.images?.length ? { images: o.images } : {}) });
@@ -681,6 +708,10 @@ export class AgentSession {
       content,
       ms: Date.now() - started,
     });
+    if (this.inFlight) {
+      this.inFlight.done.set(p.id, { role: "tool", toolCallId: p.id, name, content, ...(result.isError ? { isError: true } : {}), ...(result.images?.length ? { images: result.images } : {}) });
+      this.options.onCheckpoint?.();
+    }
     return { id: p.id, name, content, isError: result.isError, ...(result.images?.length ? { images: result.images } : {}) };
   }
 

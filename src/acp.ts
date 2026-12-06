@@ -94,6 +94,10 @@ const COMMANDS: AvailableCommand[] = [
 /** The requests /init and /review give the model, from the command's input. */
 const COMMAND_REQUESTS: Record<string, (input: string) => string> = { init: initRequest, review: reviewRequest };
 
+/** What the model is told, before the request, at the first prompt after one the agent stopped in the middle of. */
+const INTERRUPTED =
+  "[The previous prompt was interrupted: the agent stopped before it ended. The conversation goes on from the last tool call that started or ended; a call marked interrupted may have done all of its work, part of it, or none. Check where things stand before carrying on.]";
+
 /** The slash command a prompt starts with ("/review the last commit"), and the rest of its first text: its input. */
 export function slashCommand(blocks: readonly ContentBlock[]): { name: string; input: string } | null {
   const first = blocks[0];
@@ -135,6 +139,8 @@ interface AcpSession {
   /** The session's model is shown images: those attached to a prompt, and image files the read tool reads. */
   images: boolean;
   created: string;
+  /** Its last prompt was cut off (the agent stopped mid-prompt): its next prompt tells the model so. */
+  interrupted?: boolean;
   /** Deleted (session/delete): never written again, though a prompt in flight ends after. */
   deleted?: boolean;
 }
@@ -264,12 +270,26 @@ export async function runAcp(config: AgentConfig): Promise<number> {
   }
   let saveFailed = false;
   /** Saves the session for session/load. A failure is said once, on stderr; the session goes on. */
-  const persist = (s: AcpSession): void => {
+  const persist = (s: AcpSession, running = false): void => {
     if (!store || s.deleted) return;
     try {
       const history = s.agent.snapshot();
       const title = history.requests[0] ? preview(history.requests[0], 100) : undefined;
-      store.save({ version: 1, id: s.id, cwd: s.cwd, mode: s.mode, model: s.model, created: s.created, updated: new Date().toISOString(), ...(title ? { title } : {}), usage: s.usage, history, updates: s.record });
+      store.save({
+        version: 1,
+        id: s.id,
+        cwd: s.cwd,
+        mode: s.mode,
+        model: s.model,
+        created: s.created,
+        updated: new Date().toISOString(),
+        ...(title ? { title } : {}),
+        usage: s.usage,
+        // Kept in the middle of a prompt: a session loaded with this still set was cut off there.
+        ...(running ? { running: true as const } : {}),
+        history,
+        updates: s.record,
+      });
     } catch (error) {
       if (!saveFailed) process.stderr.write(`invincible-agent: couldn't keep session ${s.id} for session/load: ${(error as Error).message}\n`);
       saveFailed = true;
@@ -562,6 +582,8 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       serverInstructions,
       ...(config.instructions ? { instructions: findInstructions(cwd) } : {}),
       sink: bridge(s),
+      // Kept as each tool call starts and ends, so an agent stopped mid-prompt loses no finished work.
+      onCheckpoint: () => persist(s, true),
       stream: {
         onText: (text) => send(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } }),
         onReasoning: (text) => send(s, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text } }),
@@ -608,6 +630,13 @@ export async function runAcp(config: AgentConfig): Promise<number> {
     }
     s.client = client;
     if (replay) for (const update of stored.updates) notify(s, update);
+    if (stored.running) {
+      s.interrupted = true;
+      notify(s, {
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "\n[This session's last prompt was interrupted: the agent stopped before it ended. It goes on from where it was kept, as its last tool call started or ended.]\n" },
+      });
+    }
     if (s.usage.used > 0) notify(s, usageUpdate(s.usage, s.contextWindow));
     notify(s, commandsUpdate);
     await s.updates;
@@ -733,7 +762,10 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       }
       // /init and /review: the client is shown what the user typed, and the model is given the request in full.
       const blocks = command ? [{ type: "text" as const, text: COMMAND_REQUESTS[command.name]!(command.input) }, ...params.prompt.slice(1)] : params.prompt;
-      const { text: request, images } = promptParts(blocks, s.images);
+      const { text: asked, images } = promptParts(blocks, s.images);
+      // After a prompt cut off by the agent stopping, the model is told before the new request.
+      const request = asked && s.interrupted ? `${INTERRUPTED}\n\n${asked}` : asked;
+      if (asked) s.interrupted = false;
       if (!request && !images.length) return { stopReason: "end_turn" };
       for (const block of params.prompt) remember(s, { sessionUpdate: "user_message_chunk", content: block });
       const controller = new AbortController();

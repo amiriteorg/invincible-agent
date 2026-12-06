@@ -395,6 +395,67 @@ describe("ACP", () => {
     }
   });
 
+  it("keeps a session as each tool call starts and ends: killed mid-prompt, it loads from there, and its next prompt says so", async () => {
+    const sessions = join(dir.path, "crashed");
+    const work = join(dir.path, "crash-work");
+    mkdirSync(work);
+    const first = await startFakeModel("openai", [
+      { toolCalls: [{ name: "bash", arguments: { command: "echo one > one.txt" } }] },
+      { toolCalls: [{ name: "bash", arguments: { command: "sleep 3" } }] },
+      { text: "never reached" },
+    ]);
+    let id = "";
+    let killed = false;
+    try {
+      await withAgent(first, { env: { INVINCIBLE_AGENT_SESSIONS: sessions } }, async (agent, h) => {
+        id = (await agent.request("session/new", { cwd: work, mcpServers: [] })).sessionId;
+        void agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: "Write one.txt, then wait." }] }).catch(() => {});
+        while (updatesOf(h, "tool_call").length < 2) await new Promise((r) => setTimeout(r, 20));
+        await new Promise((r) => setTimeout(r, 300));
+        // The agent's own process, by its pid: as an out-of-memory kill or a machine stopping would.
+        killed = h.child.kill("SIGKILL");
+        await new Promise((r) => h.child.once("exit", r));
+      }).catch((error: Error) => {
+        // The connection goes with the agent.
+        if (!/connection closed/.test(error.message)) throw error;
+      });
+    } finally {
+      await first.close();
+    }
+    assert.ok(killed);
+    assert.equal(JSON.parse(readFileSync(join(sessions, `${id}.json`), "utf8")).running, true, "kept mid-prompt");
+
+    const second = await startFakeModel("openai", [
+      (req) => {
+        const messages = openAIMessages(req);
+        const results = messages.filter((m) => m.role === "tool").map((m) => String(m.content));
+        assert.equal(results.length, 2, "the first command's result, and the second's");
+        assert.match(results[0]!, /^\(no output\)\n\[exit code 0\]/);
+        assert.match(results[1]!, /^\[Interrupted: the agent stopped before this call finished/);
+        assert.match(String(messages.at(-1)!.content), /^\[The previous prompt was interrupted: the agent stopped [^\]]*\]\n\nWhat now\?$/);
+        return { text: "Checking where it stands." };
+      },
+    ]);
+    try {
+      await withAgent(second, { env: { INVINCIBLE_AGENT_SESSIONS: sessions } }, async (agent, h) => {
+        await agent.request("session/load", { sessionId: id, cwd: work, mcpServers: [] });
+        assert.match(
+          updatesOf(h, "agent_thought_chunk")
+            .map((u) => (u.content as { text: string }).text)
+            .join(""),
+          /\[This session's last prompt was interrupted/,
+          "the client is told",
+        );
+        assert.equal((await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: "What now?" }] })).stopReason, "end_turn", h.stderr());
+        if (second.errors.length) throw second.errors[0];
+      });
+    } finally {
+      await second.close();
+    }
+    assert.equal(JSON.parse(readFileSync(join(sessions, `${id}.json`), "utf8")).running, undefined, "a prompt that ended clears it");
+    assert.ok(existsSync(join(work, "one.txt")));
+  });
+
   it("resumes a kept session without showing it again, and the model carries on from it; resuming an open one is a no-op", async () => {
     const sessions = join(dir.path, "resumed");
     const work = join(dir.path, "resume");
