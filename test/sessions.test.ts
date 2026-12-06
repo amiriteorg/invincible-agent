@@ -3,11 +3,11 @@
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { SessionStore, sessionsDir, type StoredSession } from "../src/sessions.ts";
+import { page, SessionStore, sessionsDir, type StoredSession } from "../src/sessions.ts";
 import { tempDir } from "./helpers/run.ts";
 
 const session = (id: string): StoredSession => ({
@@ -63,6 +63,124 @@ describe("kept sessions", () => {
       const another = randomUUID();
       writeFileSync(join(dir.path, `${another}.json`), JSON.stringify(session(randomUUID())));
       assert.throws(() => store.load(another), /isn't one this agent wrote/, "a file under another session's id");
+    } finally {
+      dir.cleanup();
+    }
+  });
+});
+
+describe("kept sessions, looked after", () => {
+  const DAY = 86_400_000;
+  const age = (path: string, days: number): void => {
+    const when = (Date.now() - days * DAY) / 1000;
+    utimesSync(path, when, when);
+  };
+
+  it("are listed the latest first, with their first request as a title, reading only the head of each file", () => {
+    const dir = tempDir();
+    try {
+      const store = new SessionStore(dir.path);
+      const [a, b, c] = [randomUUID(), randomUUID(), randomUUID()];
+      store.save({ ...session(a), updated: "2026-12-06T01:00:00.000Z", title: "Fix the build" });
+      store.save({ ...session(b), cwd: "/other", updated: "2026-12-06T03:00:00.000Z" });
+      // A head that parses, and a history that doesn't: listed, but it won't load.
+      writeFileSync(
+        join(dir.path, `${c}.json`),
+        `{"version":1,"id":"${c}","cwd":"/work \\"quoted\\"","mode":"auto","created":"x","updated":"2026-12-06T02:00:00.000Z","title":"t","history":{damaged`,
+      );
+      writeFileSync(join(dir.path, `${randomUUID()}.json`), "not a session");
+      writeFileSync(join(dir.path, "notes.txt"), "not a session either");
+      assert.deepEqual(store.list(), [
+        { id: b, cwd: "/other", updated: "2026-12-06T03:00:00.000Z" },
+        { id: c, cwd: '/work "quoted"', updated: "2026-12-06T02:00:00.000Z", title: "t" },
+        { id: a, cwd: "/work", updated: "2026-12-06T01:00:00.000Z", title: "Fix the build" },
+      ]);
+      assert.throws(() => store.load(c), /damaged/);
+    } finally {
+      dir.cleanup();
+    }
+  });
+
+  it("come a page at a time, with a cursor only this agent makes", () => {
+    const items = [1, 2, 3, 4, 5];
+    const first = page(items, null, 2);
+    assert.deepEqual(first.items, [1, 2]);
+    const second = page(items, first.next, 2);
+    assert.deepEqual(second.items, [3, 4]);
+    const last = page(items, second.next, 2);
+    assert.deepEqual(last, { items: [5], next: null });
+    assert.deepEqual(page(items, null, 10), { items, next: null });
+    assert.throws(() => page(items, "not-a-cursor", 2), /not a cursor this agent gave/);
+  });
+
+  it("are deleted by their id only", () => {
+    const dir = tempDir();
+    try {
+      const store = new SessionStore(dir.path);
+      const id = randomUUID();
+      store.save(session(id));
+      assert.equal(store.delete(id), true);
+      assert.equal(store.delete(id), false, "none left to delete");
+      writeFileSync(join(dir.path, "keep.json"), "{}");
+      assert.equal(store.delete("../keep"), false, "an id that isn't one never names a file");
+      assert.deepEqual(readdirSync(dir.path), ["keep.json"]);
+    } finally {
+      dir.cleanup();
+    }
+  });
+
+  it("not written to in the days kept are removed at start, others' files and links left alone; 0 keeps them all", () => {
+    const dir = tempDir();
+    try {
+      const store = new SessionStore(join(dir.path, "sessions"));
+      const [old, recent, outside] = [randomUUID(), randomUUID(), randomUUID()];
+      store.save(session(old));
+      store.save(session(recent));
+      age(join(store.dir, `${old}.json`), 31);
+      age(join(store.dir, `${recent}.json`), 29);
+      const half = join(store.dir, `${randomUUID()}.json.4242.tmp`);
+      writeFileSync(half, "{");
+      age(half, 31);
+      const foreign = join(store.dir, "README");
+      writeFileSync(foreign, "mine");
+      age(foreign, 400);
+      const target = join(dir.path, "target.json");
+      writeFileSync(target, "not to be touched");
+      age(target, 400);
+      symlinkSync(target, join(store.dir, `${outside}.json`));
+      assert.equal(store.prepare(0).removed, 0, "0 keeps them all");
+      const { removed } = store.prepare(30);
+      assert.equal(removed, 1);
+      assert.deepEqual(readdirSync(store.dir).sort(), ["README", `${outside}.json`, `${recent}.json`].sort());
+      assert.equal(readFileSync(target, "utf8"), "not to be touched");
+    } finally {
+      dir.cleanup();
+    }
+  });
+
+  it("are in a folder tightened to 0700 when it is the agent's own, and left as it is otherwise", () => {
+    const dir = tempDir();
+    try {
+      const own = join(dir.path, "own");
+      new SessionStore(own).save(session(randomUUID()));
+      chmodSync(own, 0o755);
+      assert.equal(new SessionStore(own).prepare(30).warning, null);
+      assert.equal(statSync(own).mode & 0o777, 0o700, "an existing folder of its own is tightened");
+
+      const mixed = join(dir.path, "mixed");
+      mkdirSync(mixed);
+      writeFileSync(join(mixed, "notes.txt"), "someone else's");
+      chmodSync(mixed, 0o755);
+      assert.match(new SessionStore(mixed).prepare(30).warning ?? "", /open to others \(mode 755\), and was left so: it holds other files too/);
+      assert.equal(statSync(mixed).mode & 0o777, 0o755);
+
+      const shared = join(dir.path, "shared");
+      mkdirSync(shared);
+      chmodSync(shared, 0o1777);
+      assert.match(new SessionStore(shared).prepare(30).warning ?? "", /was left so: it's a shared folder \(sticky\)/);
+      assert.equal(statSync(shared).mode & 0o7777, 0o1777, "a folder like /tmp keeps its mode");
+
+      assert.deepEqual(new SessionStore(join(dir.path, "none")).prepare(30), { removed: 0, warning: null }, "nothing to do without a folder");
     } finally {
       dir.cleanup();
     }

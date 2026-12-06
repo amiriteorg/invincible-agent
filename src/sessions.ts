@@ -1,9 +1,10 @@
 /**
  * ACP sessions kept on disk, so that a client can load one later (session/load): what the model needs to carry on,
  * and what the client was shown, to show it again. One file per session, readable by its owner only: it holds
- * command output and file contents, like a transcript.
+ * command output and file contents, like a transcript. They are listed (session/list) from the head of each file, and
+ * the ones not written to in a while are removed when the agent starts.
  */
-import { closeSync, fchmodSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
@@ -18,6 +19,9 @@ export interface StoredSession {
   mode: PermissionMode;
   created: string;
   updated: string;
+  /** The first request, on one line, for session/list. A session without a prompt has none. */
+  title?: string;
+  /** Everything above comes before this in the file, so a list reads only the head. */
   history: SessionSnapshot;
   /** What the client was sent, in order, with streamed text joined, and the user's prompts. */
   updates: SessionUpdate[];
@@ -34,8 +38,32 @@ export function sessionsDir(env: NodeJS.ProcessEnv): string | null {
   return join(env.XDG_STATE_HOME?.trim() || join(homedir(), ".local", "state"), "invincible-agent", "sessions");
 }
 
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+
 /** A session id as this agent hands them out (a UUID). Nothing else ever names a file. */
-export const isSessionId = (id: string): boolean => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);
+export const isSessionId = (id: string): boolean => new RegExp(`^${UUID}$`).test(id);
+
+/** A session's file, or one a save left half-written. */
+const SESSION_FILE = new RegExp(`^(${UUID})\\.json(\\.\\d+\\.tmp)?$`);
+
+/** A session as session/list shows it: what comes before the history in its file. */
+export interface SessionSummary {
+  id: string;
+  cwd: string;
+  updated: string;
+  title?: string;
+}
+
+/** One page of a list, and the cursor for the next, if there is more. */
+export function page<T>(items: readonly T[], cursor: string | null | undefined, size: number): { items: T[]; next: string | null } {
+  let start = 0;
+  if (cursor) {
+    start = Number(/^at:(\d+)$/.exec(Buffer.from(cursor, "base64url").toString("utf8"))?.[1] ?? Number.NaN);
+    if (!Number.isSafeInteger(start)) throw new Error("not a cursor this agent gave");
+  }
+  const end = start + size;
+  return { items: items.slice(start, end), next: end < items.length ? Buffer.from(`at:${end}`).toString("base64url") : null };
+}
 
 export class SessionStore {
   readonly dir: string;
@@ -44,16 +72,127 @@ export class SessionStore {
     this.dir = dir;
   }
 
+  /**
+   * At the agent's start: removes the sessions not written to in `keepDays` days (0 keeps them all), and tightens an
+   * existing folder to 0700 (making it does that only for a new one). Says how many it removed, and why it left the
+   * folder as it was, if it did.
+   */
+  prepare(keepDays: number, now = Date.now()): { removed: number; warning: string | null } {
+    let stat;
+    try {
+      stat = statSync(this.dir);
+    } catch {
+      return { removed: 0, warning: null };
+    }
+    return { removed: this.sweep(keepDays, now), warning: stat.mode & 0o077 ? this.tighten(stat.mode, stat.uid) : null };
+  }
+
+  /** Sets the folder to 0700, only when it's the agent's own: a folder of someone else's, a shared one or one with other files keeps its mode. */
+  private tighten(mode: number, uid: number): string | null {
+    const why =
+      uid !== process.getuid?.()
+        ? "it isn't yours"
+        : mode & 0o1000
+          ? "it's a shared folder (sticky)"
+          : readdirSync(this.dir).some((name) => !SESSION_FILE.test(name))
+            ? "it holds other files too"
+            : null;
+    if (why === null) {
+      chmodSync(this.dir, 0o700);
+      return null;
+    }
+    return `the sessions folder ${this.dir} is open to others (mode ${(mode & 0o777).toString(8)}), and was left so: ${why}. Each session's file is its owner's only.`;
+  }
+
+  /** Removes the session files (and half-written ones) not written to in `days` days. Never follows a link. */
+  private sweep(days: number, now: number): number {
+    if (days <= 0) return 0;
+    let removed = 0;
+    for (const name of readdirSync(this.dir)) {
+      const match = SESSION_FILE.exec(name);
+      if (!match) continue;
+      const path = join(this.dir, name);
+      try {
+        const stat = lstatSync(path);
+        if (!stat.isFile() || now - stat.mtimeMs <= days * 86_400_000) continue;
+        unlinkSync(path);
+        if (!match[2]) removed++;
+      } catch {
+        // gone already, or not ours to remove
+      }
+    }
+    return removed;
+  }
+
+  /** The sessions kept, the latest first, read from the head of each file. A file that isn't a session is passed over. */
+  list(): SessionSummary[] {
+    let names: string[];
+    try {
+      names = readdirSync(this.dir);
+    } catch {
+      return [];
+    }
+    const sessions: SessionSummary[] = [];
+    for (const name of names) {
+      const match = SESSION_FILE.exec(name);
+      if (!match || match[2]) continue;
+      const summary = this.summary(match[1]!);
+      if (summary) sessions.push(summary);
+    }
+    return sessions.sort((a, b) => b.updated.localeCompare(a.updated) || a.id.localeCompare(b.id));
+  }
+
+  /** What comes before the history in a session's file: JSON.stringify escapes every quote in a string, so the first `,"history":` is the key. */
+  private summary(id: string): SessionSummary | null {
+    let head: string;
+    try {
+      const fd = openSync(join(this.dir, `${id}.json`), "r");
+      try {
+        const buffer = Buffer.alloc(64 * 1024);
+        head = buffer.toString("utf8", 0, readSync(fd, buffer, 0, buffer.length, 0));
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      return null;
+    }
+    const end = head.indexOf(',"history":');
+    if (end === -1) return null;
+    let meta: Partial<StoredSession>;
+    try {
+      meta = JSON.parse(`${head.slice(0, end)}}`) as Partial<StoredSession>;
+    } catch {
+      return null;
+    }
+    if (meta.version !== 1 || meta.id !== id || typeof meta.cwd !== "string" || typeof meta.updated !== "string") return null;
+    return { id, cwd: meta.cwd, updated: meta.updated, ...(typeof meta.title === "string" && meta.title ? { title: meta.title } : {}) };
+  }
+
+  /** Removes a session's file. False when there was none by that id. */
+  delete(id: string): boolean {
+    if (!isSessionId(id)) return false;
+    try {
+      unlinkSync(join(this.dir, `${id}.json`));
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    }
+  }
+
   /** Writes the session whole: a new file, readable by its owner only, renamed over the old one. */
   save(session: StoredSession): void {
     if (!isSessionId(session.id)) throw new Error(`not a session id: ${session.id}`);
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const path = join(this.dir, `${session.id}.json`);
     const temp = `${path}.${process.pid}.tmp`;
+    // In this order, whatever the caller's: session/list reads what comes before the history.
+    const { version, id, cwd, mode, created, updated, title, history, updates } = session;
+    const ordered = { version, id, cwd, mode, created, updated, ...(title !== undefined ? { title } : {}), history, updates };
     const fd = openSync(temp, "w", 0o600);
     try {
       fchmodSync(fd, 0o600);
-      writeFileSync(fd, JSON.stringify(session));
+      writeFileSync(fd, JSON.stringify(ordered));
     } finally {
       closeSync(fd);
     }

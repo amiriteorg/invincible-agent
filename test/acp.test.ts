@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { after, before, describe, it } from "node:test";
@@ -335,6 +335,85 @@ describe("ACP", () => {
         await agent.request("session/new", { cwd: dir.path, mcpServers: [] });
         assert.match(await load(agent, id), /not found/i);
       });
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("lists kept sessions, the latest first and by folder, and deletes them, open or not", async () => {
+    const sessions = join(dir.path, "listed");
+    const [a, b] = [join(dir.path, "list-a"), join(dir.path, "list-b")];
+    mkdirSync(a);
+    mkdirSync(b);
+    const model = await startFakeModel("openai", [{ text: "Done one." }, { text: "Done two." }]);
+    const pause = (): Promise<void> => new Promise((r) => setTimeout(r, 20));
+    const env = { INVINCIBLE_AGENT_SESSIONS: sessions };
+    try {
+      let [first, second, third] = ["", "", ""];
+      await withAgent(model, { env }, async (agent, h) => {
+        assert.deepEqual((h.init.agentCapabilities as { sessionCapabilities?: unknown }).sessionCapabilities, { close: {}, list: {}, delete: {} });
+        first = (await agent.request("session/new", { cwd: a, mcpServers: [] })).sessionId;
+        await agent.request("session/prompt", { sessionId: first, prompt: [{ type: "text", text: "First   task,\nin two lines" }] });
+        await pause();
+        second = (await agent.request("session/new", { cwd: b, mcpServers: [] })).sessionId;
+        await pause();
+        third = (await agent.request("session/new", { cwd: a, mcpServers: [] })).sessionId;
+        await agent.request("session/prompt", { sessionId: third, prompt: [{ type: "text", text: "Second task" }] });
+        const all = await agent.request("session/list", {});
+        assert.deepEqual(
+          all.sessions.map((x) => [x.sessionId, x.cwd, x.title ?? null]),
+          [
+            [third, a, "Second task"],
+            [second, b, null],
+            [first, a, "First task, in two lines"],
+          ],
+        );
+        assert.ok(all.sessions.every((x) => !Number.isNaN(Date.parse(x.updatedAt ?? ""))));
+        assert.equal(all.nextCursor ?? null, null, "one page");
+        assert.deepEqual(
+          (await agent.request("session/list", { cwd: a })).sessions.map((x) => x.sessionId),
+          [third, first],
+        );
+        // An open session: closed, its file gone, and not written again.
+        await agent.request("session/delete", { sessionId: third });
+        assert.equal(existsSync(join(sessions, `${third}.json`)), false);
+        await assert.rejects(agent.request("session/prompt", { sessionId: third, prompt: [{ type: "text", text: "Still there?" }] }), /not found/i);
+        // Deleting what isn't there is no error for the client.
+        await agent.request("session/delete", { sessionId: randomUUID() });
+      });
+      assert.equal(existsSync(join(sessions, `${third}.json`)), false, "not written again when the agent ended");
+      await withAgent(model, { env }, async (agent) => {
+        await agent.request("session/delete", { sessionId: first });
+        assert.deepEqual(
+          (await agent.request("session/list", {})).sessions.map((x) => x.sessionId),
+          [second],
+        );
+      });
+      await withAgent(model, { env: { INVINCIBLE_AGENT_SESSIONS: "off" } }, async (agent, h) => {
+        assert.deepEqual((h.init.agentCapabilities as { sessionCapabilities?: unknown }).sessionCapabilities, { close: {} });
+        await assert.rejects(agent.request("session/list", {}), /not found/i);
+      });
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("removes the sessions not used in 30 days when it starts, and tightens their folder to 0700", async () => {
+    const sessions = join(dir.path, "aged");
+    mkdirSync(sessions);
+    chmodSync(sessions, 0o755);
+    const [old, recent] = [randomUUID(), randomUUID()];
+    for (const id of [old, recent]) writeFileSync(join(sessions, `${id}.json`), "{}", { mode: 0o600 });
+    const daysAgo = (days: number): number => (Date.now() - days * 86_400_000) / 1000;
+    utimesSync(join(sessions, `${old}.json`), daysAgo(31), daysAgo(31));
+    const model = await startFakeModel("openai", []);
+    try {
+      await withAgent(model, { env: { INVINCIBLE_AGENT_SESSIONS: sessions } }, async () => {});
+      assert.deepEqual(readdirSync(sessions), [`${recent}.json`]);
+      assert.equal(statSync(sessions).mode & 0o777, 0o700);
+      utimesSync(join(sessions, `${recent}.json`), daysAgo(400), daysAgo(400));
+      await withAgent(model, { env: { INVINCIBLE_AGENT_SESSIONS: sessions, INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS: "0" } }, async () => {});
+      assert.deepEqual(readdirSync(sessions), [`${recent}.json`], "0 keeps them all");
     } finally {
       await model.close();
     }

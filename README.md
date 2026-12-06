@@ -101,7 +101,8 @@ Tuning, by environment only: `INVINCIBLE_AGENT_BASH_TIMEOUT` (a command's defaul
 waits of one model call, 600 s), `INVINCIBLE_AGENT_RETRY_ATTEMPTS` (10), `INVINCIBLE_AGENT_RETRY_BASE` (the first
 backoff, 2 s), `INVINCIBLE_AGENT_STREAM_IDLE_TIMEOUT` (give up on a silent response, 300 s), and
 `INVINCIBLE_AGENT_PRICE="input,output[,cache_read[,cache_write]]"` (USD per million tokens, for the cost estimate).
-In ACP mode, `INVINCIBLE_AGENT_SESSIONS` is where sessions are kept for `session/load` (`off` for nowhere).
+In ACP mode, `INVINCIBLE_AGENT_SESSIONS` is where sessions are kept for `session/load` (`off` for nowhere), and
+`INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS` how long one not written to is kept (30 days; `0` forever).
 
 ## The contract
 
@@ -162,8 +163,8 @@ named twice, is a usage error (exit code 2) that never shows a value from the fi
 
 ## ACP
 
-`initialize`, `session/new`, `session/load`, `session/prompt` (several per session: the conversation carries on),
-`session/cancel`, `session/set_mode` and `session/close`. While a prompt runs the agent sends `session/update` with
+`initialize`, `session/new`, `session/load`, `session/list`, `session/delete`, `session/prompt` (several per session:
+the conversation carries on), `session/cancel`, `session/set_mode` and `session/close`. While a prompt runs the agent sends `session/update` with
 `agent_message_chunk` and `agent_thought_chunk` as the model streams, `tool_call` and `tool_call_update` (edits carry a
 diff), and `plan`. Modes: `auto` (the default) asks nothing; `accept-edits` asks before commands; `ask` asks before
 edits and commands, through `session/request_permission` (Allow, Allow all of that kind for the session, Reject). A
@@ -190,7 +191,15 @@ blocks are left out, since the model reading the history now may not be the one 
 its own folder only, and not while it is open. Each session is one file, written after every prompt, readable by its
 owner only (mode 0600, in a 0700 folder): it holds command output and file contents. The folder is
 `INVINCIBLE_AGENT_SESSIONS`, by default `$XDG_STATE_HOME/invincible-agent/sessions` (`~/.local/state/…`). With
-`INVINCIBLE_AGENT_SESSIONS=off` none are kept, and `session/load` isn't offered. Nothing deletes them yet.
+`INVINCIBLE_AGENT_SESSIONS=off` none are kept, and `session/load`, `session/list` and `session/delete` aren't
+offered.
+
+`session/list` gives the kept sessions, the latest first (by folder, when the client asks for one), titled with their
+first request, in pages of 100. `session/delete` removes one; an open one is closed first. When the agent starts it
+removes the sessions not written to in 30 days: `INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS` sets the days, and `0` keeps
+them forever. It also tightens an existing sessions folder to 0700 (creating one already does). It does that only
+when the folder is the agent's own: yours, not shared (a sticky folder like `/tmp`), and holding only session files.
+Otherwise it leaves the folder as it is, and says so on stderr.
 
 ## How it keeps going
 

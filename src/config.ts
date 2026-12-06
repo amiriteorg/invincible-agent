@@ -45,6 +45,8 @@ export interface AgentConfig {
   mcpServers: McpServerConfig[];
   /** Where ACP sessions are kept for session/load (INVINCIBLE_AGENT_SESSIONS), or null for none. */
   sessionsDir: string | null;
+  /** Kept sessions not written to in this many days are removed when ACP starts; 0 keeps them all. */
+  sessionsKeepDays: number;
 }
 
 export interface CliValues {
@@ -181,6 +183,12 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     throw new UsageError((error as Error).message);
   }
 
+  const keepRaw = env.INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS?.trim();
+  const sessionsKeepDays = keepRaw ? Number(keepRaw) : 30;
+  if (!Number.isInteger(sessionsKeepDays) || sessionsKeepDays < 0) {
+    throw new UsageError(`INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS must be a whole number of days (0 keeps sessions forever), not "${keepRaw}".`);
+  }
+
   const seconds = (name: string): number | undefined => positiveNumber(name, env[name]);
   const retry: RetryPolicy = {
     maxAttempts: positiveInt("INVINCIBLE_AGENT_RETRY_ATTEMPTS", env.INVINCIBLE_AGENT_RETRY_ATTEMPTS) ?? DEFAULT_RETRY.maxAttempts,
@@ -215,5 +223,6 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     passEnv,
     mcpServers,
     sessionsDir: sessionsDir(env),
+    sessionsKeepDays,
   };
 }
