@@ -2,7 +2,7 @@
  * The file and search tools against a real folder, through the registry as the loop calls them.
  */
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { defaultTools } from "../src/tools/index.ts";
@@ -119,6 +119,25 @@ describe("write and edit", () => {
     const r = await call("write", { path: "numbered.txt", content: "     1\talpha\n     2\tbeta\n" });
     assert.match(r.content, /line numbers, copied into the content, were taken out/);
     assert.equal(readFileSync(join(dir.path, "numbered.txt"), "utf8"), "alpha\nbeta\n");
+  });
+
+  it("keeps a TSV's first column: only read's own numbering is taken out", async () => {
+    const r = await call("write", { path: "data.tsv", content: "1\tAlice\n2\tBob\n3\tCarol\n" });
+    assert.equal(r.content, "Created data.tsv (3 lines, 22 bytes).");
+    assert.equal(readFileSync(join(dir.path, "data.tsv"), "utf8"), "1\tAlice\n2\tBob\n3\tCarol\n");
+  });
+
+  it("doesn't write through a dangling symlink to outside the working directory", async () => {
+    const outside = tempDir("ia-outside-");
+    try {
+      symlinkSync(join(outside.path, "not-yet.txt"), join(dir.path, "dangling"));
+      const r = await call("write", { path: "dangling", content: "x" });
+      assert.ok(r.isError);
+      assert.match(r.content, /outside the working directory/);
+      assert.equal(existsSync(join(outside.path, "not-yet.txt")), false);
+    } finally {
+      outside.cleanup();
+    }
   });
 
   it("asks permission and respects a refusal", async () => {

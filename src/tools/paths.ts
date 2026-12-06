@@ -1,25 +1,30 @@
-import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FileAccess, ToolContext } from "./types.ts";
 
-/** A path with its symlinks resolved as far as it exists (a file not yet written: its nearest existing folder). */
-export function realish(abs: string): string {
-  const rest: string[] = [];
-  let current = abs;
-  for (;;) {
+/**
+ * A path with every symlink in it resolved, as far as it exists: for a file not yet written, its nearest existing
+ * folder; a dangling symlink is followed to where it points (writing to it would create its target).
+ */
+export function realish(abs: string, depth = 0): string {
+  try {
+    return realpathSync(abs);
+  } catch {
+    // not all of it exists
+  }
+  if (depth < 40) {
     try {
-      const real = realpathSync(current);
-      return rest.length ? resolve(real, ...rest.reverse()) : real;
+      if (lstatSync(abs).isSymbolicLink()) return realish(resolve(dirname(abs), readlinkSync(abs)), depth + 1);
     } catch {
-      const parent = dirname(current);
-      if (parent === current) return abs;
-      rest.push(basename(current));
-      current = parent;
+      // not there at all
     }
   }
+  const parent = dirname(abs);
+  if (parent === abs) return abs;
+  return join(realish(parent, depth + 1), basename(abs));
 }
 
 export function isInside(root: string, abs: string): boolean {

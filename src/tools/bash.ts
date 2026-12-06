@@ -161,9 +161,11 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
           repairs.push("joined a command given as a list of arguments");
         }
       }
-      // Claude Code's Bash takes milliseconds: 120000 means two minutes, not 33 hours.
+      // Claude Code's Bash takes milliseconds: 120000 means two minutes, not 33 hours. Only a value that can
+      // only be milliseconds is read so (above the maximum in seconds, at least 10,000, whole seconds); 5400 is
+      // an hour and a half, lowered to the maximum.
       const t = typeof out.timeout === "string" ? Number(out.timeout) : out.timeout;
-      if (typeof t === "number" && t > maxTimeoutS && t <= maxTimeoutS * 1000) {
+      if (typeof t === "number" && t > maxTimeoutS && t >= 10_000 && t % 1000 === 0 && t <= maxTimeoutS * 1000) {
         out.timeout = Math.ceil(t / 1000);
         repairs.push(`read timeout ${t} as milliseconds (${out.timeout} s)`);
       }
@@ -179,6 +181,7 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
       if (!allowed) return fail("The user declined to run this command. Don't run it again; choose another approach or explain what you need.");
       if (args.run_in_background === true) {
         const job = ctx.shell.startBackground(command);
+        job.seq = ctx.state.seq;
         // A moment to catch a command that fails at once (not found, port in use).
         const first = await ctx.shell.readJob(job, 1500, ctx.signal);
         noteRun(ctx.state, command);
@@ -237,7 +240,8 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
       const left = secondsLeft(ctx);
       if (left !== null) waitS = Math.max(0, Math.min(waitS, Math.floor(left)));
       const read = await ctx.shell.readJob(job, waitS * 1000, ctx.signal);
-      noteRun(ctx.state, job.command);
+      // A job started before the latest change says nothing about it.
+      if ((job.seq ?? 0) > ctx.state.lastEditSeq) noteRun(ctx.state, job.command);
       const age = formatDuration(Date.now() - job.startedAt);
       const status = job.done
         ? `[${job.id} exited${job.exitCode !== null ? ` with code ${job.exitCode}` : ` (killed by ${job.signal})`}; started ${age} ago]`

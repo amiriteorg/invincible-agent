@@ -5,6 +5,8 @@ import { checkAccess, isDirectory, notFound, resolvePath, type ResolvedPath } fr
 import { fail, ok, type Tool, type ToolContext, type ToolResult } from "./types.ts";
 
 export const READ_LINES = 2000;
+/** A line number as read writes it: right-aligned in six columns, then a tab. */
+const READ_NUMBER = /^(?=[ \d]{6}\t| ?\d{7,}\t)( *)(\d+)\t/;
 const LINE_CHARS = 2000;
 const READ_CHARS = 60_000;
 const MAX_TEXT_BYTES = 20 * 1024 * 1024;
@@ -54,20 +56,23 @@ function listFolder(path: ResolvedPath): ToolResult {
   return ok(`${path.display} is a folder with ${plural(entries.length, "entry", "entries")}:\n${shown.join("\n")}${more}`);
 }
 
-/** Lines `read` numbered on every line of a file being written: the model pasted read's output. */
+/**
+ * Content that is `read`'s output pasted whole (every line numbered as read numbers it: right-aligned in six
+ * columns, consecutive), without the numbers; null otherwise. A TSV whose first column counts 1, 2, 3 is not that.
+ */
 function withoutReadNumbers(content: string): string | null {
   const lines = content.split("\n");
   const body = lines[lines.length - 1] === "" ? lines.slice(0, -1) : lines;
   if (body.length < 2) return null;
   let expect: number | null = null;
   for (const line of body) {
-    const m = /^ *(\d+)\t/.exec(line);
+    const m = READ_NUMBER.exec(line);
     if (!m) return null;
-    const n = Number(m[1]);
+    const n = Number(m[2]);
     if (expect !== null && n !== expect) return null;
     expect = n + 1;
   }
-  return lines.map((l) => l.replace(/^ *\d+\t/, "")).join("\n");
+  return lines.map((l) => l.replace(READ_NUMBER, "")).join("\n");
 }
 
 function noteEdit(ctx: ToolContext, display: string): void {

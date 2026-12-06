@@ -69,13 +69,16 @@ function manyPlaces(text: string, starts: number[], loosely: boolean): EditRefus
   );
 }
 
+/** A line number as read writes it: right-aligned in six columns, then a tab. */
+const READ_NUMBER = /^(?=[ \d]{6}\t| ?\d{7,}\t) *\d+\t/;
+
 /** `read`'s line numbers ("    12\t") copied in front of every line, taken out; null if they aren't there. */
 function withoutLineNumbers(s: string): string | null {
   const lines = s.split(/\r?\n/);
   const nonEmpty = lines.filter((l, i) => l !== "" || i < lines.length - 1);
-  if (!nonEmpty.length || !nonEmpty.every((l) => /^ *\d+\t/.test(l))) return null;
+  if (!nonEmpty.length || !nonEmpty.every((l) => READ_NUMBER.test(l))) return null;
   const nl = s.includes("\r\n") ? "\r\n" : "\n";
-  return lines.map((l) => l.replace(/^ *\d+\t/, "")).join(nl);
+  return lines.map((l) => l.replace(READ_NUMBER, "")).join(nl);
 }
 
 interface LineSpan {

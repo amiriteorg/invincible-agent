@@ -70,6 +70,8 @@ export interface BackgroundJob {
   shown: number;
   /** The log passed its limit and was emptied since it was last read. */
   logEmptied?: boolean;
+  /** The work-state counter when it started (to tell whether it ran after a change). */
+  seq?: number;
   child: ChildProcess;
   exited: Promise<void>;
 }

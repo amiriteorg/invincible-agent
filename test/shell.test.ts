@@ -186,4 +186,22 @@ describe("what counts as checking", () => {
     assert.equal(state.editedSinceRun.size, 0);
     assert.equal(readFileSync(join(dir.path, "sub", ".keep"), { flag: "a+" }).length, 0);
   });
+
+  it("doesn't count reading a job started before the change as checking it", async () => {
+    const tools = defaultTools();
+    const state = newWorkState();
+    const context: ToolContext = { root: dir.path, allowOutside: false, shell, files: localFiles, permissions: { ask: async () => true }, state, signal: new AbortController().signal, callId: "y" };
+    const step = async (name: string, args: Record<string, unknown>) => {
+      state.seq++;
+      const p = tools.prepare({ id: "y", name, arguments: JSON.stringify(args) });
+      assert.ok(p.ok, p.ok ? "" : p.error);
+      return p.tool.run(p.args, context);
+    };
+    const started = await step("bash", { command: "sleep 5", run_in_background: true });
+    const id = /job (bg\d+)/.exec(started.content)![1]!;
+    await step("write", { path: "after-job.py", content: "print(1)\n" });
+    await step("bash_output", { id });
+    assert.deepEqual([...state.editedSinceRun], ["after-job.py"], "the old job says nothing about the new change");
+    await step("bash_kill", { id });
+  });
 });

@@ -104,6 +104,9 @@ describe("the tool registry", () => {
     assert.deepEqual(okArgs(prepare("bash", { command: ["bash", "-lc", "cd src && ls"] })), { command: "cd src && ls" });
     assert.deepEqual(okArgs(prepare("bash", { command: ["ls", "-la", "my dir"] })), { command: "ls -la 'my dir'" });
     assert.deepEqual(okArgs(prepare("bash", { command: "make", timeout: 600000 })), { command: "make", timeout: 600 });
+    assert.deepEqual(okArgs(prepare("bash", { command: "make", timeout: 120000 })), { command: "make", timeout: 120 });
+    // Seconds above the maximum are seconds, clamped: not milliseconds.
+    assert.deepEqual(okArgs(prepare("bash", { command: "make", timeout: 5400 })), { command: "make", timeout: 3600 });
     assert.deepEqual(okArgs(prepare("bash", '"ls -la"')), { command: "ls -la" });
   });
 
