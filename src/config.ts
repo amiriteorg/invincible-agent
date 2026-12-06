@@ -7,6 +7,7 @@ import { dirname, resolve } from "node:path";
 import { readMcpConfigs, type McpServerConfig } from "./mcp/config.ts";
 import { modelInfo, type Price } from "./providers/models.ts";
 import { DEFAULT_RETRY, type RetryPolicy } from "./providers/retry.ts";
+import { sessionsDir } from "./sessions.ts";
 
 export class UsageError extends Error {}
 
@@ -42,6 +43,8 @@ export interface AgentConfig {
   passEnv: string[];
   /** MCP servers for a headless run (--mcp-config). */
   mcpServers: McpServerConfig[];
+  /** Where ACP sessions are kept for session/load (INVINCIBLE_AGENT_SESSIONS), or null for none. */
+  sessionsDir: string | null;
 }
 
 export interface CliValues {
@@ -211,5 +214,6 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     hiddenEnv,
     passEnv,
     mcpServers,
+    sessionsDir: sessionsDir(env),
   };
 }
