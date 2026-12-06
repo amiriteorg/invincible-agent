@@ -569,6 +569,8 @@ function gitDanger([sub, ...args]: readonly string[]): Destruction | null {
 
 /** Programs that wipe a disk or stop the machine: past the session's tree whatever their arguments. */
 const MACHINE = new Set(["shred", "wipefs", "fdisk", "sfdisk", "parted", "shutdown", "reboot", "halt", "poweroff"]);
+/** systemctl's commands that stop, restart or suspend the machine. */
+const POWER = new Set(["reboot", "soft-reboot", "poweroff", "halt", "kexec", "suspend", "hibernate", "hybrid-sleep", "suspend-then-hibernate"]);
 
 /** A device dd may write to: not /dev/null, a terminal or a standard stream. */
 const device = (path: string): boolean => path.startsWith("/dev/") && !/^\/dev\/(null|zero|tty\w*|std(in|out|err)|fd\/\d+)$/.test(path);
@@ -599,10 +601,12 @@ function findStarts(words: readonly ShellWord[]): ShellWord[] {
  * - a folder tree deleted (rm -r, find -delete): past the folder when a target may be outside it, or is the folder
  *   itself (rm -r), judged from every folder the line may be in by then (a `cd` along it is followed; one it can't
  *   judge, and a target with a variable or a substitution, count as outside);
+ * - a file outside the folder removed (rm) or written by dd: past it (a plain rm in the folder isn't destructive);
  * - uncommitted work discarded (git reset --hard, clean -f, checkout --, restore, stash drop) or a branch deleted:
  *   in the tree;
  * - a remote's history rewritten or deleted (push --force, push --delete), a disk written or wiped (dd to a device,
- *   mkfs, shred, …), the machine stopped: past it.
+ *   mkfs, shred, …), the machine stopped (shutdown, systemctl reboot or suspend, init 0 or 6): past it.
+ * Other writes outside the folder (mv, cp, a redirection) aren't judged here.
  */
 export function destructive(command: string, cwd: string, rootPath: string): Destruction | null {
   let root: string;
@@ -631,12 +635,25 @@ export function destructive(command: string, cwd: string, rootPath: string): Des
       const path = known ? (target.bare.startsWith("~") ? homedir() + target.text.slice(1) : target.text) : null;
       dirs = [...new Set([...dirs, ...dirs.map((dir) => (path === null || dir === null ? null : resolve(dir, path)))])];
       if (dirs.length > 64) dirs = [null];
-    } else if (name === "rm" && (hasFlag(args, "r") || hasFlag(args, "R", "--recursive"))) {
-      danger = { what: "rm -r", beyond: dynamic || !operandWords.every((t) => inTree(t, false)) };
+    } else if (name === "rm") {
+      const outside = dynamic || !operandWords.every((t) => inTree(t, false));
+      // A tree, in the folder or past it; a file, only past it (one in the folder is any command's to remove).
+      if (hasFlag(args, "r") || hasFlag(args, "R", "--recursive")) danger = { what: "rm -r", beyond: outside };
+      else if (outside) danger = { what: "rm", beyond: true };
     } else if (name === "find" && args.includes("-delete")) {
       danger = { what: "find -delete", beyond: dynamic || !findStarts(words.slice(1)).every((s) => inTree(s, true)) };
     } else if (name === "dd") {
-      danger = args.some((a) => a.startsWith("of=") && device(a.slice(3))) ? { what: "dd to a device", beyond: true } : null;
+      // Written to a device, or to a file outside the folder; /dev/null and the like are no harm.
+      const targets = words.slice(1).filter((w) => w.text.startsWith("of=")).map((w) => ({ text: w.text.slice(3), bare: w.bare.slice(3) }));
+      if (targets.some((t) => device(t.text))) danger = { what: "dd to a device", beyond: true };
+      else if (targets.some((t) => !t.text.startsWith("/dev/") && (dynamic || !inTree(t, false)))) danger = { what: "dd", beyond: true };
+    } else if (name === "systemctl") {
+      // Any of its words, so an option's value (-H host) doesn't hide it.
+      const verb = args.find((a) => POWER.has(a));
+      if (verb !== undefined) danger = { what: `systemctl ${verb}`, beyond: true };
+    } else if (name === "init" || name === "telinit") {
+      const level = args.find((a) => a === "0" || a === "6");
+      if (level !== undefined) danger = { what: `${name} ${level}`, beyond: true };
     } else if (name!.startsWith("mkfs") || MACHINE.has(name!)) {
       danger = { what: name!, beyond: true };
     } else if (name === "git") {

@@ -174,12 +174,36 @@ describe("shell commands graded for approval", () => {
         ["shred -u notes.txt", "shred"],
         ["shutdown -h now", "shutdown"],
         ["rm -rf build && git push -f", "git push --force"],
+        // A file outside the folder, removed or written: past it, though not a tree.
+        ["rm ~/.ssh/id_ed25519", "rm"],
+        ["rm /etc/x", "rm"],
+        ["rm -f ../notes.txt", "rm"],
+        ["rm -f $FILE", "rm"],
+        ["cd /tmp && rm x", "rm"],
+        ["dd if=a of=../b", "dd"],
+        ["dd if=a of=/tmp/b bs=1M", "dd"],
+        // The machine stopped by its service manager or run level.
+        ["systemctl reboot", "systemctl reboot"],
+        ["sudo systemctl --force poweroff", "systemctl poweroff"],
+        ["systemctl halt", "systemctl halt"],
+        ["systemctl kexec", "systemctl kexec"],
+        ["systemctl suspend", "systemctl suspend"],
+        ["systemctl hibernate", "systemctl hibernate"],
+        ["systemctl -H web1 reboot", "systemctl reboot"],
+        ["init 0", "init 0"],
+        ["sudo init 6", "init 6"],
+        ["telinit 0", "telinit 0"],
       ] as const) {
         assert.deepEqual(check(command), { what, beyond: true }, command);
       }
       for (const command of [
         "rm notes.txt",
         "rm -f a.o",
+        "rm build/out.bin build/sub",
+        "systemctl restart nginx",
+        "systemctl status",
+        "init",
+        "init 3",
         "git reset --soft HEAD~1",
         "git clean -n",
         "git checkout -b topic",

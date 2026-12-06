@@ -261,10 +261,13 @@ client can't be asked. `auto` asks only before those that reach past the session
 - `rm -r` or `find -delete` with a target outside the folder, or (`rm -r`) the folder itself, `~` or `/`, judged links
   followed and from every folder a `cd` along the line may leave it in; a target with a variable or a substitution
   counts as outside;
+- a file outside the folder removed or written: `rm` (a plain `rm` inside the folder isn't destructive), `dd of=`;
 - a disk written or wiped, or the machine stopped: `dd` to a device, `mkfs`, `shred`, `wipefs`, `fdisk`, `parted`,
-  `shutdown`, `reboot`.
+  `shutdown`, `reboot`, `systemctl reboot`, `poweroff`, `halt`, `kexec`, `suspend` or `hibernate`, `init 0` or `6`.
 
-In the folder, `auto` runs them without asking: `rm -r` and `find -delete` inside it, `git reset --hard`,
+Other writes outside the folder (`mv`, `cp`, a redirection) aren't counted as destructive.
+
+In the folder, `auto` runs destructive commands without asking: `rm -r` and `find -delete` inside it, `git reset --hard`,
 `git clean -f`, `git checkout --` or `.`, `git restore` of the files, `git stash drop` or `clear`, `git branch -D`.
 `accept-edits` and `ask` ask before all of them. They are found inside `sudo`, `xargs`, `sh -c`, `eval` and
 `find -exec` too. Each one run, asked about or not, leaves a line in the record: a `notice` of kind `destructive`,
