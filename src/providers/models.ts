@@ -13,6 +13,11 @@ export interface Price {
   cacheWrite?: number;
   /** Prices are this many times higher in peak hours (DeepSeek: weekdays 01:00-04:00 and 06:00-10:00 UTC). */
   peak?: { multiplier: number; hoursUtc: readonly (readonly [number, number])[]; weekdaysOnly: boolean };
+  /**
+   * A second rate card for a longer prompt, billed for the whole request (Claude Haiku 5.5: above 100K tokens). The
+   * prompt is everything sent in: input, cache reads and cache writes.
+   */
+  longPrompt?: { above: number; price: Price };
 }
 
 /** DeepSeek's peak hours, when its prices double (its pricing page, read 2026-12-06; holidays not counted). */
@@ -54,7 +59,9 @@ const TABLE: Row[] = [
   { match: /claude-sonnet-5-5/, contextWindow: 1_000_000, maxOutputTokens: 64_000, price: claude(2, 10, 0.1) },
   { match: /claude-sonnet-5\b/, contextWindow: 1_000_000, maxOutputTokens: 64_000, price: claude(2, 10, 0.2) },
   { match: /claude-sonnet-4-6/, contextWindow: 1_000_000, maxOutputTokens: 64_000, price: claude(3, 15, 0.3) },
-  { match: /claude-haiku-5-5/, contextWindow: 1_000_000, maxOutputTokens: 64_000, price: claude(0.1, 0.5, 0.01) },
+  // Two rate cards, by prompt length (its migration notes): $0.10 / $0.50 up to 100K tokens, $0.50 / $2.50 above;
+  // cache reads 0.1x and writes 1.25x the card's input.
+  { match: /claude-haiku-5-5/, contextWindow: 1_000_000, maxOutputTokens: 64_000, price: { ...claude(0.1, 0.5, 0.01), longPrompt: { above: 100_000, price: claude(0.5, 2.5, 0.05) } } },
   { match: /claude-haiku-4-5/, contextWindow: 200_000, maxOutputTokens: 64_000, price: claude(1, 5, 0.1) },
   { match: /claude/, contextWindow: 200_000, maxOutputTokens: 32_000 },
   // DeepSeek (its pricing page, read 2026-12-06): off-peak prices, doubled in peak hours; 1M context, 384K output.
@@ -103,11 +110,13 @@ export function costOf(
   at: Date = new Date(),
 ): number | null {
   if (!price) return null;
+  const prompt = usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens;
+  const card = price.longPrompt && prompt > price.longPrompt.above ? price.longPrompt.price : price;
   const perToken = (inPeak(price, at) ? price.peak!.multiplier : 1) / 1_000_000;
   return (
-    usage.inputTokens * price.input * perToken +
-    usage.cacheReadTokens * (price.cacheRead ?? price.input) * perToken +
-    usage.cacheWriteTokens * (price.cacheWrite ?? price.input) * perToken +
-    usage.outputTokens * price.output * perToken
+    usage.inputTokens * card.input * perToken +
+    usage.cacheReadTokens * (card.cacheRead ?? card.input) * perToken +
+    usage.cacheWriteTokens * (card.cacheWrite ?? card.input) * perToken +
+    usage.outputTokens * card.output * perToken
   );
 }

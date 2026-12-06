@@ -110,6 +110,8 @@ Tuning, by environment only: `INVINCIBLE_AGENT_BASH_TIMEOUT` (a command's defaul
 waits of one model call, 600 s), `INVINCIBLE_AGENT_RETRY_ATTEMPTS` (10), `INVINCIBLE_AGENT_RETRY_BASE` (the first
 backoff, 2 s), `INVINCIBLE_AGENT_STREAM_IDLE_TIMEOUT` (give up on a silent response, 300 s), and
 `INVINCIBLE_AGENT_PRICE="input,output[,cache_read[,cache_write]]"` (USD per million tokens, for the cost estimate).
+Without it, a known model's published price is used: DeepSeek's doubles in its peak hours, and Claude Haiku 5.5 bills a
+request whose prompt is over 100K tokens (cache reads and writes included) on its higher card, $0.50 / $2.50.
 In ACP mode, `INVINCIBLE_AGENT_SESSIONS` is where sessions are kept for `session/load` (`off` for nowhere), and
 `INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS` how long one not written to is kept (30 days; `0` forever).
 
