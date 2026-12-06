@@ -10,6 +10,7 @@ import { connectServers, serverEnv, sseNotice } from "./mcp/connect.ts";
 import { mcpTools } from "./mcp/tools.ts";
 import { FanOut, JsonLines, Pretty, Transcript, type EventSink } from "./agent/events.ts";
 import { AgentSession, usageTotals, type RunResult } from "./agent/session.ts";
+import { findInstructions } from "./agent/instructions.ts";
 import { createProvider } from "./providers/index.ts";
 import { emptyUsage } from "./providers/types.ts";
 import { defaultTools } from "./tools/index.ts";
@@ -83,6 +84,7 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
   const mcp = await startMcpServers(config, startedAt);
   const tools = mcp.connections.length ? new ToolRegistry([...builtIn.tools, ...mcpTools(mcp.connections, new Set(builtIn.names))]) : builtIn;
   const serverInstructions = Object.fromEntries(mcp.connections.filter((c) => c.instructions).map((c) => [c.name, c.instructions!]));
+  const instructions = config.instructions ? findInstructions(config.cwd) : { files: [], unread: [] };
   const session = new AgentSession({
     provider: createProvider(config),
     tools,
@@ -102,6 +104,7 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     finalCheck: config.finalCheck,
     images: config.images,
     ...(mcp.connections.length ? { serverInstructions } : {}),
+    instructions,
     sink,
   });
   sink.emit({ type: "system", prompt: session.system, tools: tools.specs() });
@@ -116,6 +119,7 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     timeout_s: config.timeoutS,
     context_window: config.contextWindow,
     reasoning: reasoningRecord(config.reasoning),
+    instructions: instructions.files.map((f) => (f.truncated ? `${f.path} (cut short)` : f.path)),
     task,
   });
   for (const notice of mcp.notices) sink.emit({ type: "notice", turn: 0, kind: "mcp", message: notice });
