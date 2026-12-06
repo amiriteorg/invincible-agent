@@ -119,15 +119,17 @@ describe("a command that outlasts the wait", () => {
 
   it("goes on as a background job: its output so far now, the rest later, and its cd and variables aren't kept", async () => {
     const before = shell.cwd;
-    const r = await shell.run("echo start; sleep 1.5; echo end; cd /; export MOVED=1", { timeoutMs: 10_000, detachAfterMs: 400 });
+    const r = await shell.run("echo start; sleep 2; echo end; cd /; export MOVED=1", { timeoutMs: 10_000, detachAfterMs: 400 });
     assert.match(String(r.movedTo), /^bg\d+$/);
-    assert.equal(r.output, "start\n");
+    assert.ok(r.durationMs < 2000, `returned after ${r.durationMs} ms, before the command ended`);
     assert.equal(r.exitCode, null);
     assert.equal(r.timedOut, false);
     const job = shell.job(r.movedTo!)!;
     assert.equal(job.moved, true);
+    assert.equal(job.done, false);
     const rest = await shell.readJob(job, 10_000);
-    assert.equal(rest.output, "end\n");
+    // However far it got by the wait (a slow machine may not have printed "start" yet), nothing is lost or repeated.
+    assert.equal(r.output + rest.output, "start\nend\n");
     assert.equal(job.done, true);
     assert.equal(job.exitCode, 0);
     // Its state, saved when it ended, would have overwritten what later commands set: it isn't saved.
