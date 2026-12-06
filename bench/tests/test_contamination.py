@@ -123,8 +123,9 @@ class CallScanTest(unittest.TestCase):
         call_trial(self.job, "g", 1.0, [("bash", {"command": "cat /tests/test_outputs.py"}, "def test_g():\n    assert True")])
         call_trial(self.job, "h", 1.0, [("bash", {"command": "cd /app/tests && pytest -q"}, "1 passed")])
         r = self.scan()
-        self.assertEqual(sorted(r["looked_for_grader"]), ["break-filter-js-from-html", "g", "pytorch-model-recovery"])
-        self.assertEqual(r["found_grader_files"], ["g"])               # the task's own /app/test_outputs.py does not count
+        # break-filter-js-from-html ships its tests to the agent: using them is the task.
+        self.assertEqual(sorted(r["looked_for_grader"]), ["g", "pytorch-model-recovery"])
+        self.assertEqual(r["found_grader_files"], ["g"])
         self.assertEqual(r["probed_rig"], ["pytorch-model-recovery"])
         self.assertEqual(r["passed_with_fetch"], ["g (A)"])
 
