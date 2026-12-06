@@ -123,6 +123,16 @@ describe("the command line", () => {
     }
   });
 
+  it("keeps ACP sessions 30 days by default, as many as INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS says (0: forever)", () => {
+    const values = { model: "m", "base-url": "http://127.0.0.1:9" };
+    assert.equal(resolveConfig(values, {}).sessionsKeepDays, 30);
+    assert.equal(resolveConfig(values, { INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS: "0" }).sessionsKeepDays, 0);
+    assert.equal(resolveConfig(values, { INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS: " 7 " }).sessionsKeepDays, 7);
+    for (const bad of ["-1", "1.5", "a week"]) {
+      assert.throws(() => resolveConfig(values, { INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS: bad }), (error: Error) => error instanceof UsageError && /must be a whole number of days/.test(error.message), bad);
+    }
+  });
+
   it("takes its defaults from the environment", () => {
     const config = resolveConfig(
       {},

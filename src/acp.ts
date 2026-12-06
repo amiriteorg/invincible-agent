@@ -17,7 +17,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
-import { dirname, isAbsolute } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
@@ -45,7 +45,7 @@ import { ToolRegistry } from "./tools/registry.ts";
 import type { McpConnection, McpServerSpec } from "./mcp/client.ts";
 import { connectServers, serverEnv, sseNotice } from "./mcp/connect.ts";
 import { mcpTools } from "./mcp/tools.ts";
-import { SessionStore, type StoredSession } from "./sessions.ts";
+import { page, SessionStore, type SessionSummary, type StoredSession } from "./sessions.ts";
 import { ShellSession } from "./tools/shell.ts";
 import type { FileAccess, Permission, PermissionGate } from "./tools/types.ts";
 import { formatDuration, preview } from "./util/text.ts";
@@ -81,7 +81,12 @@ interface AcpSession {
   /** What the client was sent (streamed text joined) and the user's prompts, kept for session/load. */
   record: SessionUpdate[];
   created: string;
+  /** Deleted (session/delete): never written again, though a prompt in flight ends after. */
+  deleted?: boolean;
 }
+
+/** Sessions in one page of session/list. */
+const LIST_PAGE = 100;
 
 /** The text of a streamed chunk of the agent's, to join with the next. */
 const chunkText = (u: SessionUpdate): string | null =>
@@ -164,12 +169,23 @@ export async function runAcp(config: AgentConfig): Promise<number> {
   const transcript = config.transcript ? new Transcript(config.transcript) : undefined;
 
   const store = config.sessionsDir ? new SessionStore(config.sessionsDir) : null;
+  if (store) {
+    try {
+      const { removed, warning } = store.prepare(config.sessionsKeepDays);
+      if (warning) process.stderr.write(`invincible-agent: ${warning}\n`);
+      if (removed) process.stderr.write(`invincible-agent: removed ${removed} kept session${removed === 1 ? "" : "s"} not used in ${config.sessionsKeepDays} days (INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS).\n`);
+    } catch (error) {
+      process.stderr.write(`invincible-agent: couldn't tidy the sessions folder ${store.dir}: ${(error as Error).message}\n`);
+    }
+  }
   let saveFailed = false;
   /** Saves the session for session/load. A failure is said once, on stderr; the session goes on. */
   const persist = (s: AcpSession): void => {
-    if (!store) return;
+    if (!store || s.deleted) return;
     try {
-      store.save({ version: 1, id: s.id, cwd: s.cwd, mode: s.mode, created: s.created, updated: new Date().toISOString(), history: s.agent.snapshot(), updates: s.record });
+      const history = s.agent.snapshot();
+      const title = history.requests[0] ? preview(history.requests[0], 100) : undefined;
+      store.save({ version: 1, id: s.id, cwd: s.cwd, mode: s.mode, created: s.created, updated: new Date().toISOString(), ...(title ? { title } : {}), history, updates: s.record });
     } catch (error) {
       if (!saveFailed) process.stderr.write(`invincible-agent: couldn't keep session ${s.id} for session/load: ${(error as Error).message}\n`);
       saveFailed = true;
@@ -380,7 +396,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
           loadSession: store !== null,
           promptCapabilities: { image: false, audio: false, embeddedContext: true },
           mcpCapabilities: { http: true, sse: false },
-          sessionCapabilities: { close: {} },
+          sessionCapabilities: { close: {}, ...(store ? { list: {}, delete: {} } : {}) },
         },
         agentInfo: { name: NAME, title: "Invincible-agent", version: VERSION },
         authMethods: [],
@@ -422,6 +438,41 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       for (const update of stored.updates) notify(s, update);
       await s.updates;
       return { modes: { currentModeId: s.mode, availableModes: MODES } };
+    })
+    .onRequest("session/list", ({ params }) => {
+      if (!store) throw RequestError.methodNotFound("session/list");
+      let cwd: string | null = null;
+      if (params.cwd) {
+        if (!isAbsolute(params.cwd)) throw RequestError.invalidParams({ cwd: params.cwd }, "cwd must be an absolute path");
+        cwd = existsSync(params.cwd) ? realpathSync(params.cwd) : resolve(params.cwd);
+      }
+      let listed: ReturnType<typeof page<SessionSummary>>;
+      try {
+        listed = page(
+          store.list().filter((x) => cwd === null || x.cwd === cwd),
+          params.cursor,
+          LIST_PAGE,
+        );
+      } catch (error) {
+        throw RequestError.invalidParams({ cursor: params.cursor }, (error as Error).message);
+      }
+      return {
+        sessions: listed.items.map((x) => ({ sessionId: x.id, cwd: x.cwd, updatedAt: x.updated, ...(x.title ? { title: x.title } : {}) })),
+        ...(listed.next ? { nextCursor: listed.next } : {}),
+      };
+    })
+    .onRequest("session/delete", async ({ params }) => {
+      if (!store) throw RequestError.methodNotFound("session/delete");
+      const s = sessions.get(params.sessionId);
+      if (s) {
+        // An open one is closed first, and never written again.
+        s.deleted = true;
+        s.controller?.abort();
+        sessions.delete(s.id);
+        await Promise.all([s.shell.dispose(), ...s.mcp.map((c) => c.close())]);
+      }
+      if (!store.delete(params.sessionId) && !s) throw RequestError.sessionNotFound(params.sessionId);
+      return {};
     })
     .onRequest("session/set_mode", ({ params }) => {
       const s = sessions.get(params.sessionId);
