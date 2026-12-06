@@ -66,7 +66,7 @@ class ScorecardTest(unittest.TestCase):
             self.assertEqual(r["agent_sec_median"], 600.0)
             self.assertIsNone(r["with_infra_reruns"])
             self.assertEqual((r["run_start_utc"][:10], r["rig_commit"]), ("2026-12-06", "abc123"))
-            self.assertEqual(card["meta"]["dataset_commit"], "69671fb")
+            self.assertEqual((card["meta"]["dataset"], card["meta"]["dataset_commit"]), (["terminal-bench@2.0"], ["69671fb"]))
             self.assertEqual(card["meta"]["generated_by"], "bench/invbench/scorecard.py")
             json.dumps(card)   # serialisable as is
 
