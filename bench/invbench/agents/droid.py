@@ -5,7 +5,7 @@ host, checked against its published SHA-256 and copied into each task container 
 Model: a BYOK "custom model" in ``~/.factory/settings.json`` that points at the resolved endpoint
 (``generic-chat-completion-api`` for OpenAI chat completions, ``anthropic`` for Anthropic messages)
 and reads its key from an environment variable, so the key is never written to a file.
-Run: ``droid exec --skip-permissions-unsafe -m custom:invbench -o stream-json``, telemetry, cloud
+Run: ``droid exec --skip-permissions-unsafe -m custom:invbench -o stream-json -f <task file>``, telemetry, cloud
 session sync and auto-update off. The adapter fails the trial if Droid reports any other model.
 
 Docs: https://docs.factory.ai/cli/byok/overview.md, https://docs.factory.ai/cli/droid-exec/overview.md
@@ -153,13 +153,15 @@ class Droid(BaseInstalledAgent):
             "NO_COLOR": "1",
         }
         logs = self.environment_logs_dir.as_posix()
+        # -f, not a positional prompt: an instruction that starts with "-" (pytorch-model-recovery
+        # does) is otherwise parsed as an option and droid exits before the task starts.
         await self.exec_as_agent(
             environment,
             command=(
                 f"unset {SCRUBBED_ENV}; "
-                f'prompt="$(cat {INSTRUCTION_PATH})"; rm -f {INSTRUCTION_PATH}; '
                 f"droid exec --skip-permissions-unsafe -m {MODEL_ID} -o stream-json "
-                f'"$prompt" > {logs}/{OUTPUT} 2> {logs}/droid.stderr.txt'
+                f"-f {INSTRUCTION_PATH} > {logs}/{OUTPUT} 2> {logs}/droid.stderr.txt; "
+                f"status=$?; rm -f {INSTRUCTION_PATH}; exit $status"
             ),
             env=env,
         )
