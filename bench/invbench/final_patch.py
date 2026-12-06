@@ -6,26 +6,35 @@ patches the test files), so this plugin takes the diff when the agent's run ends
 verifier starts:
 
 - when the environment starts, it records the repository's HEAD (``git rev-parse HEAD``);
-- when the agent's run ends, it writes ``<trial dir>/final-patch.diff``: ``git diff`` of the
-  working tree against that HEAD (so commits the agent made count), plus every new untracked file
-  as an addition, and adds a line to ``<job dir>/final-patches.jsonl``.
+- when the agent's run ends, it writes ``<trial dir>/final-patch.diff``: the working tree against
+  that HEAD (so commits the agent made count), plus every new untracked file as an addition, and
+  adds a line to ``<job dir>/final-patches.jsonl``.
 
-Read only: it runs ``git diff``, ``git ls-files`` and ``git diff --no-index`` through ``docker
-exec`` in the trial's main container and writes nothing there. ``bench/run.sh`` attaches it to
-SWE-bench runs; ``invbench.swebench.compare`` reads the file.
+The agent controls the repository, so nothing of it but its objects and files is trusted. Its
+config (``core.fsmonitor``, ``diff.external``, filter, diff and textconv drivers, ``include.path``,
+``core.pager``), its hooks, and any global or system git config the agent wrote could run a
+command or change what a diff prints, which would forge the patch the gold comparison reads. So
+``PATCH_SCRIPT`` builds the diff in a fresh git directory under ``/tmp`` that borrows only the
+repository's object store (``objects/info/alternates``): its config is empty, no hook exists,
+global and system config are not read, attributes from the working tree name drivers that are not
+defined (so none runs), and ``--no-ext-diff --no-textconv`` stand as well. It runs as the user
+who owns the repository, through ``docker exec`` in the trial's main container, and removes its
+temporary directory; it changes nothing the verifier reads. ``bench/run.sh`` attaches the plugin
+to SWE-bench runs; ``invbench.swebench.compare`` reads the file.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-import shlex
 import subprocess
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from harbor.models.job.plugin import BaseJobPlugin
+
+from invbench.swebench import PATCH_SCRIPT   # Harbor-free, so it is tested without Harbor
 
 if TYPE_CHECKING:
     from harbor.job import Job
@@ -34,12 +43,6 @@ if TYPE_CHECKING:
 
 MAX_BYTES = 8 * 1024 * 1024
 PATCH_FILE = "final-patch.diff"
-
-# Untracked files the agent added, each as a diff from /dev/null (exit 1 means "differs").
-UNTRACKED = (
-    "cd {repo} && git -c safe.directory='*' ls-files --others --exclude-standard -z "
-    "| xargs -0 -r -n 1 sh -c 'git -c safe.directory=\"*\" diff --no-index --binary -- /dev/null \"$0\"; true'"
-)
 
 
 def _run(args: list[str], timeout: int = 300) -> subprocess.CompletedProcess:
@@ -55,18 +58,29 @@ def main_container(trial_name: str) -> str | None:
     return ids[0] if ids else None
 
 
+def owner(container: str, repo: str) -> str:
+    """``uid:gid`` of the repository directory: the plugin's commands run as that user."""
+    done = _run(["docker", "exec", container, "stat", "-c", "%u:%g", repo], timeout=60)
+    ids = done.stdout.strip()
+    return ids if done.returncode == 0 and ids.replace(":", "").isdigit() else "0:0"
+
+
 def head(container: str, repo: str) -> str | None:
-    done = _run(["docker", "exec", container, "git", "-c", "safe.directory=*", "-C", repo,
-                 "rev-parse", "HEAD"], timeout=60)
+    """HEAD when the environment starts, before the agent has run (read with the same hardening)."""
+    done = _run(["docker", "exec", "--user", owner(container, repo),
+                 "-e", "GIT_CONFIG_NOSYSTEM=1", "-e", "GIT_CONFIG_GLOBAL=/dev/null", "-e", "HOME=/nonexistent",
+                 container, "git", "-c", "safe.directory=*", "-c", "core.fsmonitor=false", "-C", repo,
+                 "rev-parse", "--verify", "HEAD^{commit}"], timeout=60)
     sha = done.stdout.strip()
     return sha if done.returncode == 0 and len(sha) == 40 else None
 
 
 def final_patch(container: str, repo: str, base: str) -> str:
-    tracked = _run(["docker", "exec", container, "git", "-c", "safe.directory=*", "-C", repo,
-                    "diff", "--binary", base])
-    added = _run(["docker", "exec", container, "sh", "-c", UNTRACKED.format(repo=shlex.quote(repo))])
-    return (tracked.stdout if tracked.returncode == 0 else "") + added.stdout
+    done = _run(["docker", "exec", "--user", owner(container, repo), container,
+                 "sh", "-c", PATCH_SCRIPT, "final-patch", repo, base])
+    if done.returncode != 0:
+        raise OSError(f"final patch failed (exit {done.returncode}): {done.stderr.strip()[-300:]}")
+    return done.stdout
 
 
 class FinalPatch(BaseJobPlugin):

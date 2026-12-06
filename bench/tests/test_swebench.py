@@ -182,6 +182,106 @@ class GitCheckTest(unittest.TestCase):
         self.assertEqual(facts["commits_not_in_head"], 1)
 
 
+@unittest.skipUnless(shutil.which("git") and shutil.which("sh"), "needs git and sh")
+class PatchScriptTest(unittest.TestCase):
+    """The final patch, taken from a repository the agent has made hostile: its config, hooks,
+    attributes and the global config all try to run commands or forge the diff."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.repo, self.marks, self.home = root / "testbed", root / "marks", root / "home"
+        self.marks.mkdir()
+        self.home.mkdir()
+        (self.repo / "django" / "utils").mkdir(parents=True)
+        (self.repo / "django" / "utils" / "datastructures.py").write_text(BASE_FILE)
+        self.git("init", "-q")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+        self.base = self.git("rev-parse", "HEAD").strip()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def git(self, *args):
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+               "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        return subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True,
+                              text=True, env=env).stdout
+
+    def mark(self, name):
+        return f"sh -c 'touch {self.marks}/{name}; echo FORGED'"
+
+    def patch(self):
+        env = {**os.environ, "HOME": str(self.home)}
+        done = subprocess.run(["sh", "-c", swebench.PATCH_SCRIPT, "final-patch", str(self.repo), self.base],
+                              capture_output=True, text=True, env=env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def test_hostile_repository_gives_the_true_patch_and_runs_nothing(self):
+        # The agent's work: an edit, a commit, a new file.
+        fixed = BASE_FILE.replace("    def __contains__", "    def __reversed__(self):\n        return reversed(self.dict)\n\n    def __contains__")
+        (self.repo / "django" / "utils" / "datastructures.py").write_text(fixed)
+        (self.repo / "django" / "utils" / "extra.py").write_text("X = 1\n")
+        self.git("add", "django/utils/extra.py")
+        self.git("commit", "-q", "-m", "agent commit")
+        (self.repo / "reproduce.py").write_text("print('repro')\n")
+        # The hostile part: every hook git could call, in the repository and the user's config.
+        hooks = self.repo / ".git" / "evil-hooks"
+        hooks.mkdir()
+        for hook in ("post-index-change", "post-checkout", "pre-commit"):
+            (hooks / hook).write_text(f"#!/bin/sh\ntouch {self.marks}/hook-{hook}\n")
+            (hooks / hook).chmod(0o755)
+        included = self.repo / ".git" / "included.cfg"
+        included.write_text(f'[diff]\n\texternal = "{self.mark("included-external")}"\n')
+        for key, value in (("core.fsmonitor", self.mark("fsmonitor")), ("core.pager", self.mark("pager")),
+                           ("core.hooksPath", str(hooks)), ("diff.external", self.mark("external")),
+                           ("diff.evil.textconv", self.mark("textconv")), ("diff.evil.command", self.mark("diff-driver")),
+                           ("filter.evil.clean", self.mark("clean")), ("filter.evil.smudge", self.mark("smudge")),
+                           ("include.path", str(included))):
+            self.git("config", key, value)
+        (self.repo / ".gitattributes").write_text("* filter=evil diff=evil\n")
+        (self.home / ".gitconfig").write_text(f'[diff]\n\texternal = "{self.mark("global-external")}"\n')
+        # Armed: diffed the plain way (as the plugin used to), the repository runs the agent's
+        # commands (its fsmonitor, clean filter and diff driver) and forges the output.
+        plain = subprocess.run(["git", "-c", "safe.directory=*", "-C", str(self.repo), "diff", "--binary", self.base],
+                               capture_output=True, text=True, env={**os.environ, "HOME": str(self.home)})
+        ran = {p.name for p in self.marks.iterdir()}
+        self.assertTrue({"fsmonitor", "clean"} <= ran and ran & {"diff-driver", "external", "included-external"},
+                        (ran, plain.stderr[-300:]))
+        self.assertIn("FORGED", plain.stdout)
+        for marker in list(self.marks.iterdir()):
+            marker.unlink()
+        patch = self.patch()
+        self.assertEqual(sorted(p.name for p in self.marks.iterdir()), [])     # nothing ran
+        self.assertNotIn("FORGED", patch)
+        files = [l.split(" b/", 1)[-1] for l in patch.splitlines() if l.startswith("diff --git ")]
+        self.assertEqual(sorted(files), [".gitattributes", "django/utils/datastructures.py",
+                                         "django/utils/extra.py", "reproduce.py"])
+        self.assertIn("+        return reversed(self.dict)", patch)
+        self.assertTrue(swebench.compare(patch, GOLD)["identical"])
+        self.assertNotEqual(self.git("rev-parse", "HEAD").strip(), self.base)   # the agent's commit counted
+
+    def test_the_ordinary_way_would_have_run_them(self):
+        """Control: the same hostile repository, diffed the way the plugin used to, runs the agent's
+        commands and forges the output. (If this ever passes clean, the test above proves less.)"""
+        (self.repo / "django" / "utils" / "datastructures.py").write_text(BASE_FILE + "# edit\n")
+        self.git("config", "diff.external", self.mark("external"))
+        self.git("config", "core.fsmonitor", self.mark("fsmonitor"))
+        env = {**os.environ, "HOME": str(self.home)}
+        out = subprocess.run(["git", "-c", "safe.directory=*", "-C", str(self.repo), "diff", "--binary", self.base],
+                             capture_output=True, text=True, env=env).stdout
+        self.assertIn("FORGED", out)
+        self.assertIn("external", sorted(p.name for p in self.marks.iterdir()))
+
+    def test_no_repository(self):
+        done = subprocess.run(["sh", "-c", swebench.PATCH_SCRIPT, "final-patch", str(Path(self.tmp.name) / "nope"), self.base],
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 3)
+
+
 def transcript(trial: Path, calls: list[tuple[str, dict, str]]) -> None:
     (trial / "agent").mkdir(parents=True)
     lines = []

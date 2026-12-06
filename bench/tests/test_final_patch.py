@@ -74,10 +74,28 @@ class FinalPatchTest(unittest.TestCase):
                 asyncio.run(job.hooks["agent_end"][0](event))
             self.assertFalse((job_dir / "t__abc" / "final-patch.diff").exists())
 
-    def test_untracked_files_listed_with_their_diffs(self):
-        script = final_patch.UNTRACKED.format(repo="/testbed")
-        self.assertIn("ls-files --others --exclude-standard -z", script)
-        self.assertIn("diff --no-index --binary -- /dev/null", script)
+    def test_runs_the_hardened_script_as_the_repository_owner(self):
+        calls = []
+
+        def run(args, timeout=300):
+            calls.append(args)
+            out = "1000:1000\n" if "stat" in args else PATCH
+            return SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+        with mock.patch.object(final_patch, "_run", side_effect=run):
+            self.assertEqual(final_patch.final_patch("cid", "/testbed", "a" * 40), PATCH)
+        exec_call = calls[-1]
+        self.assertEqual(exec_call[:5], ["docker", "exec", "--user", "1000:1000", "cid"])
+        self.assertEqual(exec_call[5:8], ["sh", "-c", final_patch.PATCH_SCRIPT])
+        self.assertEqual(exec_call[-2:], ["/testbed", "a" * 40])
+        for flag in ("--no-ext-diff", "--no-textconv", "core.fsmonitor=false", "core.hooksPath=/dev/null",
+                     "diff.external=", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "--template="):
+            self.assertIn(flag, final_patch.PATCH_SCRIPT)
+
+    def test_a_failed_diff_is_an_error_not_an_empty_patch(self):
+        with mock.patch.object(final_patch, "_run", return_value=SimpleNamespace(returncode=3, stdout="", stderr="bad")):
+            with self.assertRaises(OSError):
+                final_patch.final_patch("cid", "/testbed", "a" * 40)
 
 
 if __name__ == "__main__":

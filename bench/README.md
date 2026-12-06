@@ -452,7 +452,11 @@ INVBENCH_NONINTERACTIVE=1 bench/compare.sh deepseek/deepseek-flash --tasks 100 -
   network, puts it in the re-run line.
 - **Final patches:** `invbench.final_patch` saves what each agent changed in `/testbed` (its diff
   against the starting commit, commits and new files included) just before the verifier runs, as
-  `final-patch.diff` in the trial's folder.
+  `final-patch.diff` in the trial's folder. The agent controls that repository, so the diff never
+  reads its config, hooks or drivers (an `fsmonitor`, an external diff, a filter or textconv
+  driver would otherwise run its command and could forge the patch): it is taken through a fresh
+  git directory that borrows only the repository's objects, with global and system config off,
+  as the user who owns the repository.
 - **Harnesses:** all seven are Harbor agents that install into the task container, which is
   Ubuntu 22.04 with the project's environment in conda (`testbed`), 1 CPU and 4 GB, and 50 minutes
   for the agent. The instruction is the issue's text only, the same for every harness; finding
@@ -492,7 +496,10 @@ can find it, as agents found Terminal-Bench's tests. Three layers:
 
    `filter.sh test` checks 34 refusals and 15 things that must keep working, the verifier's own
    downloads first. Not blocked, and left to the scan: Debian/Ubuntu packages through apt (harness
-   installs use apt), and pages that quote the fix under another name.
+   installs use apt), and pages that quote the fix under another name. The block works by
+   hostname, as Terminal-Bench's does: an agent can still reach GitHub by its IP address (`curl
+   -k --resolve`) or through a mirror the filter does not list. The scan below is the backstop
+   for those: the fix's own lines in anything fetched, and the final patch against gold.
 3. **The scan** (`python -m invbench.swebench_scan`, and every SWE-bench summary): every tool call
    with its result, as for Terminal-Bench. It flags links to the task's project repository or one
    of the same name, its tracker, its package's later releases (`pip download`/`install`,

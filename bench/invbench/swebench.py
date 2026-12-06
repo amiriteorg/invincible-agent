@@ -221,6 +221,42 @@ def lines_found(text: str, lines: list[str]) -> list[str]:
     return [line for line in lines if line in flat]
 
 
+# --------------------------------------------------------------------------- final patches
+
+# The final patch (invbench.final_patch): sh -c PATCH_SCRIPT _ <repository> <base commit> prints
+# the diff. POSIX sh and git only (the task images are Ubuntu with git 2.34). It never reads the
+# repository's config, hooks or drivers: a fresh git directory borrows the repository's objects.
+PATCH_SCRIPT = r"""
+set -u
+repo=$1 base=$2
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+      GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_EXTERNAL_DIFF GIT_DIFF_OPTS GIT_EXEC_PATH
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent \
+       GIT_ATTR_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 GIT_PAGER=cat PAGER=cat
+cd "$repo" || exit 3
+[ -d "$repo/.git/objects" ] || exit 3
+g=$(mktemp -d /tmp/.final-patch.XXXXXX) || exit 3
+trap 'rm -rf "$g"' EXIT
+git init -q --bare --template= "$g" || exit 3
+printf '%s\n' "$repo/.git/objects" > "$g/objects/info/alternates"
+safe() {
+  git --git-dir="$g" -c core.fsmonitor=false -c core.hooksPath=/dev/null -c diff.external= \
+      -c core.pager=cat -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null \
+      -c core.untrackedCache=false -c diff.noprefix=false -c diff.mnemonicPrefix=false "$@"
+}
+safe --work-tree="$repo" read-tree "$base" || exit 3
+safe --work-tree="$repo" diff --no-ext-diff --no-textconv --no-color --binary "$base" -- || exit 3
+# New files, each as a diff from /dev/null (exit 1 only means "they differ").
+safe --work-tree="$repo" ls-files --others --exclude-standard -z \
+  | xargs -0 -n 1 sh -c '[ -n "${1:-}" ] || exit 0
+      git --git-dir="$0" -c core.fsmonitor=false -c core.hooksPath=/dev/null -c diff.external= \
+          -c core.pager=cat -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null \
+          diff --no-index --no-ext-diff --no-textconv --no-color --binary -- /dev/null "$1"
+      exit 0' "$g"
+exit 0
+"""
+
+
 # --------------------------------------------------------------------------- images
 
 
