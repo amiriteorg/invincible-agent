@@ -58,7 +58,7 @@ describe("headless runs", () => {
       assert.equal(first.headers.authorization, "Bearer sk-test-not-a-real-key-0123456789");
       assert.deepEqual(
         (first.body.tools as { function: { name: string } }[]).map((t) => t.function.name),
-        ["bash", "read", "edit", "write", "glob", "grep", "plan", "bash_output", "bash_kill"],
+        ["bash", "read", "edit", "write", "glob", "grep", "plan", "bash_output", "bash_kill", "terminal_start", "terminal_send", "terminal_close"],
       );
       assert.match(lastToolResult(model.requests[1]!), /\[turn 1 of 200\]/);
       // The key never reaches stdout or stderr.
@@ -501,6 +501,51 @@ describe("headless runs", () => {
     try {
       const run = await runCli(["-p", "Show the keys.", "--cwd", work, "--json", "--pass-env", "ANTHROPIC_API_KEY", ...modelArgs(model.url)], { env });
       expectExit(run, 0, model);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("drives an interactive program through the terminal tools, Terminus-style key lists included", async () => {
+    const work = join(dir.path, "terminal");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    writeFileSync(
+      join(work, "setup.sh"),
+      [
+        '[ -t 0 ] || { echo "setup.sh needs a terminal"; exit 9; }',
+        "read -r -p 'Username: ' user",
+        "read -r -s -p 'Password: ' pass; echo",
+        "read -r -p 'Save? [y/N] ' ok",
+        '[ "$user:$pass:$ok" = "admin:s3cret:y" ] && echo "{\\"user\\": \\"$user\\"}" > config.json && echo saved',
+      ].join("\n"),
+    );
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "terminal_start", arguments: { command: "bash setup.sh", rows: 10, cols: 60 } }] },
+      (req) => {
+        assert.match(lastToolResult(req), /^\[term1 · bash setup\.sh · running · 10×60/);
+        assert.match(lastToolResult(req), /^Username:/m);
+        return { toolCalls: [{ name: "terminal_send", arguments: { id: "term1", input: "admin\n", wait_for: "Password:" } }] };
+      },
+      { toolCalls: [{ name: "terminal_send", arguments: { id: "term1", input: "s3cret<Enter>", wait_for: "Save\\?" } }] },
+      (req) => {
+        assert.doesNotMatch(lastToolResult(req), /s3cret/);
+        // As Terminus sends it: tmux key names in a list, a session, a duration.
+        return { toolCalls: [{ name: "send_keys", arguments: { session: "term1", keys: ["y", "Enter"], duration: 3 } }] };
+      },
+      (req) => {
+        assert.match(lastToolResult(req), /exited with code 0/);
+        assert.match(lastToolResult(req), /^saved$/m);
+        return { text: "setup.sh is done: config.json saved." };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "Run setup.sh and answer it: user admin, password s3cret, and save.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
+      assert.equal(readFileSync(join(work, "config.json"), "utf8"), '{"user": "admin"}\n');
+      const c = counters(run.events);
+      assert.equal(c.names_repaired, 1, "send_keys");
+      assert.equal(c.args_repaired, 1, "session, keys, duration");
+      assert.equal(c.tool_errors, 0);
     } finally {
       await model.close();
     }

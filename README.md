@@ -23,6 +23,8 @@ over the Agent Client Protocol, like any other agent.
 - Models over OpenAI-compatible and Anthropic-compatible APIs.
 - Tools:
   - a persistent shell that survives long-running processes and timeouts;
+  - an interactive terminal (a real pseudo-terminal) for REPLs, full-screen programs and anything that asks on its
+    terminal;
   - read, edit, write and search;
   - a plan it keeps up to date.
 
@@ -170,6 +172,27 @@ What it does about the ways open models fail, each counted in `counters`:
 - **The shell:** each command runs in its own process group with its output in a file, so a timeout kills everything
   it started while the shell's state (directory, variables, functions, aliases) carries on; no command can wait on
   input, a pager or an editor; a command that floods its output is stopped before it fills the disk.
+
+## Interactive programs
+
+Some programs need a terminal: a REPL, an editor or other full-screen program, ssh or an installer that asks for a
+password or a confirmation, a VM's console. bash can't run them (its commands have no terminal and no input), so the
+agent has three more tools:
+
+- `terminal_start {command, rows, cols}` starts the program in a real pseudo-terminal (40×120 by default), in bash's
+  directory and with bash's exported variables, and returns an id (`term1`) and the screen.
+- `terminal_send {id, input, wait_for, wait_seconds}` types `input` and returns the screen once the output settles,
+  or as soon as `wait_for` appears (the text as written, or a regular expression; after keystrokes, only what they
+  produced counts, not a prompt already on the screen), or after `wait_seconds`. A newline is Enter; other keys go
+  in angle brackets: `<Enter>`, `<Tab>`, `<Esc>`, `<Up>`, `<C-c>`, `<M-x>`, `<F5>` … A tmux send-keys list
+  (`["ls", "Enter"]`, as Terminus sends) works too. With no input it just looks again.
+- `terminal_close {id}` stops it and everything in it. Terminals close when the run ends (a service that must stay
+  up belongs in `bash` with `run_in_background`).
+
+What it returns is the screen as a person would see it: a small VT100/xterm emulator turns the program's output into
+text (cursor moves, erasing, scroll regions, the alternate screen, line drawing), with the lines that scrolled off
+since the last look. The pseudo-terminal comes from what the system already has, with no native module: util-linux
+`script` (every Debian and Ubuntu image has it), BSD `script` on macOS, or python3's `pty` module.
 
 ## Develop
 

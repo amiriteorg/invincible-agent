@@ -19,6 +19,8 @@ import { closeSync, existsSync, fstatSync, mkdtempSync, openSync, readSync, rmSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanTerminalOutput, collapseRepeatedLines, formatInt, truncateMiddle } from "../util/text.ts";
+import { guardedKill } from "../util/kill.ts";
+import { TerminalManager } from "./terminal/manager.ts";
 
 export interface ShellOptions {
   /** The working directory the shell starts in. */
@@ -98,6 +100,15 @@ const NONINTERACTIVE_ENV: Record<string, string> = {
   NO_COLOR: "1",
 };
 
+/** What the bash tool sets to keep commands from asking anything; a terminal gets the environment's own values back. */
+const INTERACTIVE_AGAIN = ["CI", "NPM_CONFIG_YES", "GIT_TERMINAL_PROMPT", "GIT_EDITOR", "EDITOR", "VISUAL", "PIP_NO_INPUT", "DEBIAN_FRONTEND", "TERM", "NO_COLOR"];
+
+/** A terminal's environment over the base one: a real terminal type, pagers that don't page. */
+const TERMINAL_ENV: Record<string, string> = Object.fromEntries([
+  ...Object.entries(NONINTERACTIVE_ENV).filter(([key]) => !INTERACTIVE_AGAIN.includes(key)),
+  ["TERM", "xterm-256color"],
+]);
+
 /** Variables the shell's state never carries (they belong to each shell, or would break the next one). */
 const SPECIAL_VARS =
   "__inv_*|BASH|BASH_*|BASHOPTS|BASHPID|COLUMNS|COMP_*|DIRSTACK|EPOCHREALTIME|EPOCHSECONDS|EUID|FUNCNAME|GROUPS|HISTCMD|HOSTNAME|HOSTTYPE|IFS|LINENO|LINES|MACHTYPE|OLDPWD|OPTARG|OPTERR|OPTIND|OSTYPE|PIPESTATUS|PPID|PS1|PS2|PS3|PS4|PWD|RANDOM|SECONDS|SHELL|SHELLOPTS|SHLVL|SRANDOM|UID|_";
@@ -120,6 +131,8 @@ export class ShellSession {
   private readonly shellPath: string;
   private readonly bash: boolean;
   private readonly env: NodeJS.ProcessEnv;
+  /** The environment before the bash tool's non-interactive settings (what a terminal starts from). */
+  private readonly baseEnv: NodeJS.ProcessEnv;
   private readonly maxOutputChars: number;
   private cwdNow: string;
   private readonly root: string;
@@ -153,7 +166,37 @@ export class ShellSession {
     }
     delete env.FORCE_COLOR;
     delete env.CLICOLOR_FORCE;
+    this.baseEnv = env;
     this.env = { ...env, ...NONINTERACTIVE_ENV };
+  }
+
+  private terminalManager: TerminalManager | null = null;
+
+  /** The session's interactive terminals (terminal_start, terminal_send, terminal_close). */
+  get terminals(): TerminalManager {
+    this.terminalManager ??= new TerminalManager({
+      dir: this.dir,
+      cwd: () => this.startDir(),
+      env: () => ({ ...this.baseEnv, ...TERMINAL_ENV }),
+      shellPath: this.shellPath,
+      prelude: () => this.terminalPrelude(),
+    });
+    return this.terminalManager;
+  }
+
+  /**
+   * Inside a terminal: the bash tool's state (its directory and variables), then, for what the bash tool sets to keep
+   * commands from asking anything (CI, EDITOR, GIT_TERMINAL_PROMPT …), the environment's own values: a terminal is
+   * there to be interactive. Pagers stay cat, so a stray `git log` doesn't trap the session in less.
+   */
+  private terminalPrelude(): string {
+    const lines = [`if [ -f ${q(this.statePath)} ]; then . ${q(this.statePath)} >/dev/null 2>&1; fi`];
+    for (const key of INTERACTIVE_AGAIN) {
+      const original = this.baseEnv[key];
+      lines.push(original === undefined ? `unset ${key}` : `export ${key}=${q(original)}`);
+    }
+    lines.push("export TERM=xterm-256color");
+    return lines.join("\n");
   }
 
   get cwd(): string {
@@ -249,12 +292,7 @@ export class ShellSession {
     let cancelled = false;
     const pid = child.pid;
     const killGroup = (sig: NodeJS.Signals): void => {
-      if (pid === undefined) return;
-      try {
-        process.kill(-pid, sig);
-      } catch {
-        // already gone
-      }
+      if (pid !== undefined) guardedKill(-pid, sig);
     };
     let hardKill: NodeJS.Timeout | undefined;
     const stop = (): void => {
@@ -292,15 +330,7 @@ export class ShellSession {
     clearInterval(watchdog);
     options.signal?.removeEventListener("abort", onAbort);
     this.running = null;
-    const groupAlive = (): boolean => {
-      if (pid === undefined) return false;
-      try {
-        process.kill(-pid, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    };
+    const groupAlive = (): boolean => pid !== undefined && guardedKill(-pid, 0);
     // Something it started still runs (a server put in the background with &): leave it be, but say so. A command
     // that was killed keeps its SIGKILL timer while anything of its group is left.
     const leftRunning = !timedOut && !cancelled && !flooded && groupAlive();
@@ -434,18 +464,10 @@ export class ShellSession {
 
   async killJob(job: BackgroundJob): Promise<void> {
     if (job.done) return;
-    try {
-      process.kill(-job.pid, "SIGTERM");
-    } catch {
-      // gone
-    }
+    guardedKill(-job.pid, "SIGTERM");
     const quit = await Promise.race([job.exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 2000))]);
     if (!quit) {
-      try {
-        process.kill(-job.pid, "SIGKILL");
-      } catch {
-        // gone
-      }
+      guardedKill(-job.pid, "SIGKILL");
       await Promise.race([job.exited, new Promise((r) => setTimeout(r, 1000))]);
     }
   }
@@ -459,6 +481,7 @@ export class ShellSession {
     this.disposed = true;
     if (this.jobWatch) clearInterval(this.jobWatch);
     this.running?.kill();
+    if (this.terminalManager) await this.terminalManager.closeAll();
     if (!options.keepBackground) await Promise.all([...this.jobs.values()].map((job) => this.killJob(job)));
     const anyLeft = options.keepBackground && [...this.jobs.values()].some((job) => !job.done);
     // Logs of jobs still running stay where they are being written.
