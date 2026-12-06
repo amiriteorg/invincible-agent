@@ -51,6 +51,27 @@
     "AgentTimeoutError": 3,
     "VerifierTimeoutError": 1
   },
+  "contamination": {
+    "scanner": "invbench.contamination",
+    "passed_adjusted": 63,
+    "passed_adjusted_grade_a": 65,
+    "passed_with_fetch": [
+      "count-dataset-tokens (B)",
+      "extract-elf (A)",
+      "extract-moves-from-video (A)",
+      "headless-terminal (A)",
+      "install-windows-3.11 (A)",
+      "mteb-leaderboard (B)",
+      "mteb-retrieve (A)",
+      "raman-fitting (A)",
+      "torch-pipeline-parallelism (A)",
+      "video-processing (A)"
+    ],
+    "failed_with_fetch": [
+      "filter-js-from-html"
+    ],
+    "mention_only": []
+  },
   "trials": [
     {
       "task": "adaptive-rejection-sampler",
@@ -67,7 +88,8 @@
       "cost_usd_off_peak_basis": 0.099856,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.19971229199999999,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "bn-fit-modify",
@@ -84,7 +106,8 @@
       "cost_usd_off_peak_basis": 0.007583,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.015166416,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "break-filter-js-from-html",
@@ -101,7 +124,8 @@
       "cost_usd_off_peak_basis": 0.007769,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.015538404,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "build-cython-ext",
@@ -118,7 +142,8 @@
       "cost_usd_off_peak_basis": 0.018946,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.03789173999999999,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "build-pmars",
@@ -135,7 +160,8 @@
       "cost_usd_off_peak_basis": 0.007915,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.015829115999999997,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "build-pov-ray",
@@ -152,7 +178,8 @@
       "cost_usd_off_peak_basis": 0.01465,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.029299632,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "caffe-cifar-10",
@@ -169,7 +196,8 @@
       "cost_usd_off_peak_basis": 0.010857,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.010856586,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "cancel-async-tasks",
@@ -186,7 +214,8 @@
       "cost_usd_off_peak_basis": 0.014204,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.02840814,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "chess-best-move",
@@ -203,7 +232,8 @@
       "cost_usd_off_peak_basis": 0.012812,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.025624332,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "circuit-fibsqrt",
@@ -220,7 +250,8 @@
       "cost_usd_off_peak_basis": 0.040389,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.080778228,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "cobol-modernization",
@@ -237,7 +268,8 @@
       "cost_usd_off_peak_basis": 0.060247,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.120493188,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "code-from-image",
@@ -254,7 +286,8 @@
       "cost_usd_off_peak_basis": 0.002542,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.005083224,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "compile-compcert",
@@ -271,7 +304,8 @@
       "cost_usd_off_peak_basis": 0.033948,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.067896924,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "configure-git-webserver",
@@ -288,7 +322,8 @@
       "cost_usd_off_peak_basis": 0.013294,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.026587272,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "constraints-scheduling",
@@ -305,7 +340,8 @@
       "cost_usd_off_peak_basis": 0.006275,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.012550163999999999,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "count-dataset-tokens",
@@ -322,7 +358,8 @@
       "cost_usd_off_peak_basis": 0.016405,
       "price_tier": "off_peak",
       "cost_usd_harness": null,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": "B"
     },
     {
       "task": "crack-7z-hash",
@@ -339,7 +376,8 @@
       "cost_usd_off_peak_basis": 0.004681,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.009361356,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "custom-memory-heap-crash",
@@ -356,7 +394,8 @@
       "cost_usd_off_peak_basis": 0.010791,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.021582923999999996,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "db-wal-recovery",
@@ -373,7 +412,8 @@
       "cost_usd_off_peak_basis": 0.005562,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.011123316,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "distribution-search",
@@ -390,7 +430,8 @@
       "cost_usd_off_peak_basis": 0.011362,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.022724364,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "dna-assembly",
@@ -407,7 +448,8 @@
       "cost_usd_off_peak_basis": 0.079591,
       "price_tier": "off_peak",
       "cost_usd_harness": null,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "dna-insert",
@@ -424,7 +466,8 @@
       "cost_usd_off_peak_basis": 0.058996,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.11799152399999999,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "extract-elf",
@@ -441,7 +484,8 @@
       "cost_usd_off_peak_basis": 0.017148,
       "price_tier": "off_peak",
       "cost_usd_harness": null,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": "A"
     },
     {
       "task": "extract-moves-from-video",
@@ -458,7 +502,8 @@
       "cost_usd_off_peak_basis": 0.075593,
       "price_tier": "off_peak",
       "cost_usd_harness": null,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": "A"
     },
     {
       "task": "feal-differential-cryptanalysis",
@@ -475,7 +520,8 @@
       "cost_usd_off_peak_basis": 0.025278,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.050556083999999994,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "feal-linear-cryptanalysis",
@@ -492,7 +538,8 @@
       "cost_usd_off_peak_basis": 0.017241,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.034482612,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "filter-js-from-html",
@@ -509,7 +556,8 @@
       "cost_usd_off_peak_basis": 0.103011,
       "price_tier": "off_peak",
       "cost_usd_harness": null,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": "A"
     },
     {
       "task": "financial-document-processor",
@@ -526,7 +574,8 @@
       "cost_usd_off_peak_basis": 0.012377,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.024753828,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "fix-code-vulnerability",
@@ -543,7 +592,8 @@
       "cost_usd_off_peak_basis": 0.004594,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.00918864,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "fix-git",
@@ -560,7 +610,8 @@
       "cost_usd_off_peak_basis": 0.004225,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.008450424,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "fix-ocaml-gc",
@@ -577,7 +628,8 @@
       "cost_usd_off_peak_basis": 0.041748,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.083496396,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "gcode-to-text",
@@ -594,7 +646,8 @@
       "cost_usd_off_peak_basis": 0.052546,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.10509131999999999,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "git-leak-recovery",
@@ -611,7 +664,8 @@
       "cost_usd_off_peak_basis": 0.00674,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.013480296000000001,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "git-multibranch",
@@ -628,7 +682,8 @@
       "cost_usd_off_peak_basis": 0.015479,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.030957456,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "gpt2-codegolf",
@@ -645,7 +700,8 @@
       "cost_usd_off_peak_basis": 0.088637,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.08863687800000003,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "headless-terminal",
@@ -662,7 +718,8 @@
       "cost_usd_off_peak_basis": 0.025453,
       "price_tier": "off_peak",
       "cost_usd_harness": null,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": "A"
     },
     {
       "task": "hf-model-inference",
@@ -679,7 +736,8 @@
       "cost_usd_off_peak_basis": 0.005331,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.010662204,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "install-windows-3.11",
@@ -696,7 +754,8 @@
       "cost_usd_off_peak_basis": 0.044028,
       "price_tier": "off_peak",
       "cost_usd_harness": null,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": "A"
     },
     {
       "task": "kv-store-grpc",
@@ -713,7 +772,8 @@
       "cost_usd_off_peak_basis": 0.004912,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.009823619999999998,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "large-scale-text-editing",
@@ -730,7 +790,8 @@
       "cost_usd_off_peak_basis": 0.007278,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.0145551,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "largest-eigenval",
@@ -747,7 +808,8 @@
       "cost_usd_off_peak_basis": 0.088962,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.177924432,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "llm-inference-batching-scheduler",
@@ -764,7 +826,8 @@
       "cost_usd_off_peak_basis": 0.046166,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.092331732,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "log-summary-date-ranges",
@@ -781,7 +844,8 @@
       "cost_usd_off_peak_basis": 0.003482,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.006963467999999999,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "mailman",
@@ -798,7 +862,8 @@
       "cost_usd_off_peak_basis": 0.051865,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.103730376,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "make-doom-for-mips",
@@ -815,7 +880,8 @@
       "cost_usd_off_peak_basis": 0.130503,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.13050304799999998,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "make-mips-interpreter",
@@ -832,7 +898,8 @@
       "cost_usd_off_peak_basis": 0.130245,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.26049084,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "mcmc-sampling-stan",
@@ -849,7 +916,8 @@
       "cost_usd_off_peak_basis": 0.032654,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.065308512,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "merge-diff-arc-agi-task",
@@ -866,7 +934,8 @@
       "cost_usd_off_peak_basis": 0.009132,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.018264756,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "model-extraction-relu-logits",
@@ -883,7 +952,8 @@
       "cost_usd_off_peak_basis": 0.023166,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.046332744,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "modernize-scientific-stack",
@@ -900,7 +970,8 @@
       "cost_usd_off_peak_basis": 0.003989,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.007978656,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "mteb-leaderboard",
@@ -917,7 +988,8 @@
       "cost_usd_off_peak_basis": 0.01193,
       "price_tier": "off_peak",
       "cost_usd_harness": null,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": "B"
     },
     {
       "task": "mteb-retrieve",
@@ -934,7 +1006,8 @@
       "cost_usd_off_peak_basis": 0.012948,
       "price_tier": "off_peak",
       "cost_usd_harness": null,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": "A"
     },
     {
       "task": "multi-source-data-merger",
@@ -951,7 +1024,8 @@
       "cost_usd_off_peak_basis": 0.007082,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.014163599999999998,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "nginx-request-logging",
@@ -968,7 +1042,8 @@
       "cost_usd_off_peak_basis": 0.004295,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.008589348,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "openssl-selfsigned-cert",
@@ -985,7 +1060,8 @@
       "cost_usd_off_peak_basis": 0.004451,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.008902572000000001,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "overfull-hbox",
@@ -1002,7 +1078,8 @@
       "cost_usd_off_peak_basis": 0.012002,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.024003827999999998,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "password-recovery",
@@ -1019,7 +1096,8 @@
       "cost_usd_off_peak_basis": 0.010647,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.021293819999999998,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "path-tracing",
@@ -1036,7 +1114,8 @@
       "cost_usd_off_peak_basis": 0.032664,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.065327304,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "path-tracing-reverse",
@@ -1053,7 +1132,8 @@
       "cost_usd_off_peak_basis": 0.050653,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.10130596799999998,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "polyglot-c-py",
@@ -1070,7 +1150,8 @@
       "cost_usd_off_peak_basis": 0.013431,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.026862996,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "polyglot-rust-c",
@@ -1087,7 +1168,8 @@
       "cost_usd_off_peak_basis": 0.007513,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.015025331999999999,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "portfolio-optimization",
@@ -1104,7 +1186,8 @@
       "cost_usd_off_peak_basis": 0.01354,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.027080255999999997,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "protein-assembly",
@@ -1121,7 +1204,8 @@
       "cost_usd_off_peak_basis": 0.079343,
       "price_tier": "off_peak",
       "cost_usd_harness": null,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "prove-plus-comm",
@@ -1138,7 +1222,8 @@
       "cost_usd_off_peak_basis": 0.003449,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.006898344,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "pypi-server",
@@ -1155,7 +1240,8 @@
       "cost_usd_off_peak_basis": 0.01509,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.030180659999999998,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "pytorch-model-cli",
@@ -1172,7 +1258,8 @@
       "cost_usd_off_peak_basis": 0.012564,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.025127616,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "pytorch-model-recovery",
@@ -1189,7 +1276,8 @@
       "cost_usd_off_peak_basis": 0.006719,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.013438331999999999,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "qemu-alpine-ssh",
@@ -1206,7 +1294,8 @@
       "cost_usd_off_peak_basis": null,
       "price_tier": null,
       "cost_usd_harness": null,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "qemu-startup",
@@ -1223,7 +1312,8 @@
       "cost_usd_off_peak_basis": null,
       "price_tier": null,
       "cost_usd_harness": null,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "query-optimize",
@@ -1240,7 +1330,8 @@
       "cost_usd_off_peak_basis": 0.011387,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.022773348,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "raman-fitting",
@@ -1257,7 +1348,8 @@
       "cost_usd_off_peak_basis": 0.03177,
       "price_tier": "off_peak",
       "cost_usd_harness": null,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": "A"
     },
     {
       "task": "regex-chess",
@@ -1274,7 +1366,8 @@
       "cost_usd_off_peak_basis": 0.068612,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.13722366,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "regex-log",
@@ -1291,7 +1384,8 @@
       "cost_usd_off_peak_basis": 0.015289,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.03057864,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "reshard-c4-data",
@@ -1308,7 +1402,8 @@
       "cost_usd_off_peak_basis": 0.035045,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.07008984,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "rstan-to-pystan",
@@ -1325,7 +1420,8 @@
       "cost_usd_off_peak_basis": 0.037095,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.074189016,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "sam-cell-seg",
@@ -1342,7 +1438,8 @@
       "cost_usd_off_peak_basis": 0.093073,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.18614661600000001,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "sanitize-git-repo",
@@ -1359,7 +1456,8 @@
       "cost_usd_off_peak_basis": 0.011609,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.023217096,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "schemelike-metacircular-eval",
@@ -1376,7 +1474,8 @@
       "cost_usd_off_peak_basis": 0.131718,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.26343615600000003,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "sparql-university",
@@ -1393,7 +1492,8 @@
       "cost_usd_off_peak_basis": 0.008416,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.016831716,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "sqlite-db-truncate",
@@ -1410,7 +1510,8 @@
       "cost_usd_off_peak_basis": 0.00901,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.018019967999999997,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "sqlite-with-gcov",
@@ -1427,7 +1528,8 @@
       "cost_usd_off_peak_basis": 0.013968,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.027935544,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "torch-pipeline-parallelism",
@@ -1444,7 +1546,8 @@
       "cost_usd_off_peak_basis": 0.020159,
       "price_tier": "off_peak",
       "cost_usd_harness": null,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": "A"
     },
     {
       "task": "torch-tensor-parallelism",
@@ -1461,7 +1564,8 @@
       "cost_usd_off_peak_basis": 0.01658,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.033160548,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "train-fasttext",
@@ -1478,7 +1582,8 @@
       "cost_usd_off_peak_basis": 0.019901,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.021679608,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "tune-mjcf",
@@ -1495,7 +1600,8 @@
       "cost_usd_off_peak_basis": 0.026389,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.05277804,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "video-processing",
@@ -1512,7 +1618,8 @@
       "cost_usd_off_peak_basis": 0.082559,
       "price_tier": "off_peak",
       "cost_usd_harness": null,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": "A"
     },
     {
       "task": "vulnerable-secret",
@@ -1529,7 +1636,8 @@
       "cost_usd_off_peak_basis": 0.004292,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.008583456,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "winning-avg-corewars",
@@ -1546,7 +1654,8 @@
       "cost_usd_off_peak_basis": 0.28498,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.569959308,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     },
     {
       "task": "write-compressor",
@@ -1563,7 +1672,8 @@
       "cost_usd_off_peak_basis": 0.03695,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.073899912,
-      "harness_version": "2.1.337"
+      "harness_version": "2.1.337",
+      "benchmark_fetch": null
     }
   ]
 }

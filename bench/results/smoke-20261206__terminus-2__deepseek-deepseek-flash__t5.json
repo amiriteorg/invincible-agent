@@ -33,6 +33,7 @@
   },
   "cost_usd": {
     "computed": 0.1581,
+    "off_peak_basis": 0.1581,
     "trials_priced": 5,
     "price_basis": "bench/prices.json list prices by UTC time of each trial's agent run",
     "harness_reported": 0.1581,
@@ -46,6 +47,14 @@
     "agent_sec_median": 125.1
   },
   "errors": {},
+  "contamination": {
+    "scanner": "invbench.contamination",
+    "passed_adjusted": 4,
+    "passed_adjusted_grade_a": 4,
+    "passed_with_fetch": [],
+    "failed_with_fetch": [],
+    "mention_only": []
+  },
   "trials": [
     {
       "task": "crack-7z-hash",
@@ -59,9 +68,11 @@
       "n_cache_tokens": 147072,
       "n_output_tokens": 10875,
       "cost_usd_computed": 0.008932,
+      "cost_usd_off_peak_basis": 0.008932,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.008932116,
-      "harness_version": "2.0.0"
+      "harness_version": "2.0.0",
+      "benchmark_fetch": null
     },
     {
       "task": "fix-git",
@@ -75,9 +86,11 @@
       "n_cache_tokens": 26880,
       "n_output_tokens": 5640,
       "cost_usd_computed": 0.004623,
+      "cost_usd_off_peak_basis": 0.004623,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.00462294,
-      "harness_version": "2.0.0"
+      "harness_version": "2.0.0",
+      "benchmark_fetch": null
     },
     {
       "task": "pytorch-model-cli",
@@ -91,9 +104,11 @@
       "n_cache_tokens": 130688,
       "n_output_tokens": 21015,
       "cost_usd_computed": 0.016802,
+      "cost_usd_off_peak_basis": 0.016802,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.016801764,
-      "harness_version": "2.0.0"
+      "harness_version": "2.0.0",
+      "benchmark_fetch": null
     },
     {
       "task": "pytorch-model-recovery",
@@ -107,9 +122,11 @@
       "n_cache_tokens": 91904,
       "n_output_tokens": 23496,
       "cost_usd_computed": 0.016819,
+      "cost_usd_off_peak_basis": 0.016819,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.016819362,
-      "harness_version": "2.0.0"
+      "harness_version": "2.0.0",
+      "benchmark_fetch": null
     },
     {
       "task": "torch-pipeline-parallelism",
@@ -123,9 +140,11 @@
       "n_cache_tokens": 71936,
       "n_output_tokens": 181317,
       "cost_usd_computed": 0.110964,
+      "cost_usd_off_peak_basis": 0.110964,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.110963508,
-      "harness_version": "2.0.0"
+      "harness_version": "2.0.0",
+      "benchmark_fetch": null
     }
   ]
 }

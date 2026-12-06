@@ -50,6 +50,21 @@
     "AgentTimeoutError": 7,
     "NonZeroAgentExitCodeError": 2
   },
+  "contamination": {
+    "scanner": "invbench.contamination",
+    "passed_adjusted": 67,
+    "passed_adjusted_grade_a": 67,
+    "passed_with_fetch": [
+      "count-dataset-tokens (A)",
+      "dna-insert (A)",
+      "extract-elf (A)",
+      "mteb-retrieve (A)",
+      "raman-fitting (A)",
+      "torch-pipeline-parallelism (A)"
+    ],
+    "failed_with_fetch": [],
+    "mention_only": []
+  },
   "trials": [
     {
       "task": "adaptive-rejection-sampler",
@@ -66,7 +81,8 @@
       "cost_usd_off_peak_basis": 0.069907,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.06990747000000001,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "bn-fit-modify",
@@ -83,7 +99,8 @@
       "cost_usd_off_peak_basis": 0.016209,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.016208964,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "break-filter-js-from-html",
@@ -100,7 +117,8 @@
       "cost_usd_off_peak_basis": 0.00386,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.0038599859999999997,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "build-cython-ext",
@@ -117,7 +135,8 @@
       "cost_usd_off_peak_basis": 0.019166,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.019166382,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "build-pmars",
@@ -134,7 +153,8 @@
       "cost_usd_off_peak_basis": 0.008192,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.008191907999999998,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "build-pov-ray",
@@ -151,7 +171,8 @@
       "cost_usd_off_peak_basis": 0.020002,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.020001665999999998,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "caffe-cifar-10",
@@ -168,7 +189,8 @@
       "cost_usd_off_peak_basis": 0.028234,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.028234103999999993,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "cancel-async-tasks",
@@ -185,7 +207,8 @@
       "cost_usd_off_peak_basis": 0.025273,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.025273229999999997,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "chess-best-move",
@@ -202,7 +225,8 @@
       "cost_usd_off_peak_basis": 0.036515,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.03651519599999999,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "circuit-fibsqrt",
@@ -219,7 +243,8 @@
       "cost_usd_off_peak_basis": 0.042388,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.042387822,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "cobol-modernization",
@@ -236,7 +261,8 @@
       "cost_usd_off_peak_basis": 0.029367,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.029366951999999995,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "code-from-image",
@@ -253,7 +279,8 @@
       "cost_usd_off_peak_basis": 0.02543,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.025430051999999998,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "compile-compcert",
@@ -270,7 +297,8 @@
       "cost_usd_off_peak_basis": 0.026944,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.026944421999999996,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "configure-git-webserver",
@@ -287,7 +315,8 @@
       "cost_usd_off_peak_basis": 0.021528,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.021527904,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "constraints-scheduling",
@@ -304,7 +333,8 @@
       "cost_usd_off_peak_basis": 0.003986,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.003986381999999999,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "count-dataset-tokens",
@@ -321,7 +351,8 @@
       "cost_usd_off_peak_basis": 0.05298,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.05297990399999997,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": "A"
     },
     {
       "task": "crack-7z-hash",
@@ -338,7 +369,8 @@
       "cost_usd_off_peak_basis": 0.003259,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.003259434,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "custom-memory-heap-crash",
@@ -355,7 +387,8 @@
       "cost_usd_off_peak_basis": 0.012939,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.012938760000000002,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "db-wal-recovery",
@@ -372,7 +405,8 @@
       "cost_usd_off_peak_basis": 0.005618,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.005618166,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "distribution-search",
@@ -389,7 +423,8 @@
       "cost_usd_off_peak_basis": 0.007261,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.007261277999999999,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "dna-assembly",
@@ -406,7 +441,8 @@
       "cost_usd_off_peak_basis": 0.062445,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.062445018000000005,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "dna-insert",
@@ -423,7 +459,8 @@
       "cost_usd_off_peak_basis": 0.077669,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.07766877,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": "A"
     },
     {
       "task": "extract-elf",
@@ -440,7 +477,8 @@
       "cost_usd_off_peak_basis": 0.024056,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.024056334,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": "A"
     },
     {
       "task": "extract-moves-from-video",
@@ -457,7 +495,8 @@
       "cost_usd_off_peak_basis": 0.019712,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.019712016,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "feal-differential-cryptanalysis",
@@ -474,7 +513,8 @@
       "cost_usd_off_peak_basis": 0.017096,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.017096022,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "feal-linear-cryptanalysis",
@@ -491,7 +531,8 @@
       "cost_usd_off_peak_basis": 0.018236,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.018236118000000006,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "filter-js-from-html",
@@ -508,7 +549,8 @@
       "cost_usd_off_peak_basis": 0.117194,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.117193902,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "financial-document-processor",
@@ -525,7 +567,8 @@
       "cost_usd_off_peak_basis": 0.010602,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.010602395999999998,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "fix-code-vulnerability",
@@ -542,7 +585,8 @@
       "cost_usd_off_peak_basis": 0.007201,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.007200534000000001,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "fix-git",
@@ -559,7 +603,8 @@
       "cost_usd_off_peak_basis": 0.004201,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.004201488,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "fix-ocaml-gc",
@@ -576,7 +621,8 @@
       "cost_usd_off_peak_basis": 0.023752,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.023751948,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "gcode-to-text",
@@ -593,7 +639,8 @@
       "cost_usd_off_peak_basis": 0.036561,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.03656094600000001,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "git-leak-recovery",
@@ -610,7 +657,8 @@
       "cost_usd_off_peak_basis": 0.004408,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.004407732,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "git-multibranch",
@@ -627,7 +675,8 @@
       "cost_usd_off_peak_basis": 0.016885,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.016884923999999992,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "gpt2-codegolf",
@@ -644,7 +693,8 @@
       "cost_usd_off_peak_basis": 0.055226,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.05522599199999999,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "headless-terminal",
@@ -661,7 +711,8 @@
       "cost_usd_off_peak_basis": 0.045875,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.045874512,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "hf-model-inference",
@@ -678,7 +729,8 @@
       "cost_usd_off_peak_basis": 0.002787,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.0027868619999999998,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "install-windows-3.11",
@@ -695,7 +747,8 @@
       "cost_usd_off_peak_basis": 0.088488,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.08848822800000002,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "kv-store-grpc",
@@ -712,7 +765,8 @@
       "cost_usd_off_peak_basis": 0.003722,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.0037221539999999997,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "large-scale-text-editing",
@@ -729,7 +783,8 @@
       "cost_usd_off_peak_basis": 0.007105,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.00710466,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "largest-eigenval",
@@ -746,7 +801,8 @@
       "cost_usd_off_peak_basis": 0.057167,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.05716707,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "llm-inference-batching-scheduler",
@@ -763,7 +819,8 @@
       "cost_usd_off_peak_basis": 0.045639,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.045639257999999995,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "log-summary-date-ranges",
@@ -780,7 +837,8 @@
       "cost_usd_off_peak_basis": 0.001806,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.0018059159999999996,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "mailman",
@@ -797,7 +855,8 @@
       "cost_usd_off_peak_basis": 0.028298,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.028297511999999993,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "make-doom-for-mips",
@@ -814,7 +873,8 @@
       "cost_usd_off_peak_basis": 0.108103,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.10810328999999999,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "make-mips-interpreter",
@@ -831,7 +891,8 @@
       "cost_usd_off_peak_basis": 0.129621,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.12962149200000006,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "mcmc-sampling-stan",
@@ -848,7 +909,8 @@
       "cost_usd_off_peak_basis": 0.013178,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.01317849,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "merge-diff-arc-agi-task",
@@ -865,7 +927,8 @@
       "cost_usd_off_peak_basis": 0.011632,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.011631851999999998,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "model-extraction-relu-logits",
@@ -882,7 +945,8 @@
       "cost_usd_off_peak_basis": 0.038424,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.038424191999999996,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "modernize-scientific-stack",
@@ -899,7 +963,8 @@
       "cost_usd_off_peak_basis": 0.002519,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.0025194599999999994,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "mteb-leaderboard",
@@ -916,7 +981,8 @@
       "cost_usd_off_peak_basis": 0.060413,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.06041291400000001,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "mteb-retrieve",
@@ -933,7 +999,8 @@
       "cost_usd_off_peak_basis": 0.008096,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.008096141999999999,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": "A"
     },
     {
       "task": "multi-source-data-merger",
@@ -950,7 +1017,8 @@
       "cost_usd_off_peak_basis": 0.004597,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.004597398,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "nginx-request-logging",
@@ -967,7 +1035,8 @@
       "cost_usd_off_peak_basis": 0.00285,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.0028501259999999997,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "openssl-selfsigned-cert",
@@ -984,7 +1053,8 @@
       "cost_usd_off_peak_basis": 0.003243,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.003242676,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "overfull-hbox",
@@ -1001,7 +1071,8 @@
       "cost_usd_off_peak_basis": 0.010548,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.010547736,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "password-recovery",
@@ -1018,7 +1089,8 @@
       "cost_usd_off_peak_basis": 0.009486,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.009485796,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "path-tracing",
@@ -1035,7 +1107,8 @@
       "cost_usd_off_peak_basis": 0.13291,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.13290989999999997,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "path-tracing-reverse",
@@ -1052,7 +1125,8 @@
       "cost_usd_off_peak_basis": 0.09421,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.094209606,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "polyglot-c-py",
@@ -1069,7 +1143,8 @@
       "cost_usd_off_peak_basis": 0.015305,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.015304878000000001,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "polyglot-rust-c",
@@ -1086,7 +1161,8 @@
       "cost_usd_off_peak_basis": 0.013982,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.013982298,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "portfolio-optimization",
@@ -1103,7 +1179,8 @@
       "cost_usd_off_peak_basis": 0.006912,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.006911646,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "protein-assembly",
@@ -1120,7 +1197,8 @@
       "cost_usd_off_peak_basis": 0.06101,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.061009596000000006,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "prove-plus-comm",
@@ -1137,7 +1215,8 @@
       "cost_usd_off_peak_basis": 0.002129,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.002129346,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "pypi-server",
@@ -1154,7 +1233,8 @@
       "cost_usd_off_peak_basis": 0.002697,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.00269679,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "pytorch-model-cli",
@@ -1171,7 +1251,8 @@
       "cost_usd_off_peak_basis": 0.007212,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.007211615999999998,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "pytorch-model-recovery",
@@ -1188,7 +1269,8 @@
       "cost_usd_off_peak_basis": 0.04822,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.04821964800000001,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "qemu-alpine-ssh",
@@ -1205,7 +1287,8 @@
       "cost_usd_off_peak_basis": null,
       "price_tier": null,
       "cost_usd_harness": null,
-      "harness_version": "unknown"
+      "harness_version": "unknown",
+      "benchmark_fetch": null
     },
     {
       "task": "qemu-startup",
@@ -1222,7 +1305,8 @@
       "cost_usd_off_peak_basis": null,
       "price_tier": null,
       "cost_usd_harness": null,
-      "harness_version": "unknown"
+      "harness_version": "unknown",
+      "benchmark_fetch": null
     },
     {
       "task": "query-optimize",
@@ -1239,7 +1323,8 @@
       "cost_usd_off_peak_basis": 0.029257,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.0292575,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "raman-fitting",
@@ -1256,7 +1341,8 @@
       "cost_usd_off_peak_basis": 0.05654,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.05653992599999999,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": "A"
     },
     {
       "task": "regex-chess",
@@ -1273,7 +1359,8 @@
       "cost_usd_off_peak_basis": 0.106595,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.10659544800000004,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "regex-log",
@@ -1290,7 +1377,8 @@
       "cost_usd_off_peak_basis": 0.028021,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.028021445999999995,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "reshard-c4-data",
@@ -1307,7 +1395,8 @@
       "cost_usd_off_peak_basis": 0.042395,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.04239486599999999,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "rstan-to-pystan",
@@ -1324,7 +1413,8 @@
       "cost_usd_off_peak_basis": 0.021641,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.021641159999999993,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "sam-cell-seg",
@@ -1341,7 +1431,8 @@
       "cost_usd_off_peak_basis": 0.12885,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.12885012,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "sanitize-git-repo",
@@ -1358,7 +1449,8 @@
       "cost_usd_off_peak_basis": 0.035058,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.035058324,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "schemelike-metacircular-eval",
@@ -1375,7 +1467,8 @@
       "cost_usd_off_peak_basis": 0.100903,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.10090311599999999,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "sparql-university",
@@ -1392,7 +1485,8 @@
       "cost_usd_off_peak_basis": 0.010298,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.010297566000000001,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "sqlite-db-truncate",
@@ -1409,7 +1503,8 @@
       "cost_usd_off_peak_basis": 0.012733,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.012732786,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "sqlite-with-gcov",
@@ -1426,7 +1521,8 @@
       "cost_usd_off_peak_basis": 0.005918,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.005917554,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "torch-pipeline-parallelism",
@@ -1443,7 +1539,8 @@
       "cost_usd_off_peak_basis": 0.042218,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.042218495999999994,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": "A"
     },
     {
       "task": "torch-tensor-parallelism",
@@ -1460,7 +1557,8 @@
       "cost_usd_off_peak_basis": 0.013974,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.013973693999999997,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "train-fasttext",
@@ -1477,7 +1575,8 @@
       "cost_usd_off_peak_basis": 0.007552,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.007551677999999999,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "tune-mjcf",
@@ -1494,7 +1593,8 @@
       "cost_usd_off_peak_basis": 0.007825,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.007825074,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "video-processing",
@@ -1511,7 +1611,8 @@
       "cost_usd_off_peak_basis": 0.100358,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.100357902,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "vulnerable-secret",
@@ -1528,7 +1629,8 @@
       "cost_usd_off_peak_basis": 0.002524,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.002524014,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "winning-avg-corewars",
@@ -1545,7 +1647,8 @@
       "cost_usd_off_peak_basis": 0.045378,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.045377897999999986,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     },
     {
       "task": "write-compressor",
@@ -1562,7 +1665,8 @@
       "cost_usd_off_peak_basis": 0.028962,
       "price_tier": "off_peak",
       "cost_usd_harness": 0.028962023999999996,
-      "harness_version": "0.1.0 (git 8262d1a2914b)"
+      "harness_version": "0.1.0 (git 8262d1a2914b)",
+      "benchmark_fetch": null
     }
   ]
 }

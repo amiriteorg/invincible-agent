@@ -142,7 +142,9 @@ working tree committed here; each record's `rig_commit` shows Ultra's checkout b
 | Wall time, one task at a time | 26 min | 15 min | 20 min | 14 min | 22 min | 28 min | 16 min |
 
 Five tasks separate nothing; they show every harness reaching the same model and finishing
-tasks, and what each spends. Droid's first run (`smoke-20261206__droid…`, 2/5) hit an adapter bug, since
+tasks, and what each spends. A later contamination scan found that four of them (claude-code,
+goose, droid, invincible-agent) passed torch-pipeline-parallelism after fetching that task's tests
+from the benchmark's repository; `results/index.md` shows the adjusted counts. Droid's first run (`smoke-20261206__droid…`, 2/5) hit an adapter bug, since
 fixed: an instruction starting with `-` was parsed as a Droid option. The rerun
 (`smoke-20261206b__droid…`) is the one in the table.
 
