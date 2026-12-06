@@ -403,22 +403,103 @@ How the rig runs it:
 First run, `fix-git`, `deepseek-flash`, agent 0.1.0 at `efcc90a`: passed in 9 turns, 54,797 input
 tokens (47,744 cached), 1,881 output, $0.0023; its own cost figure equals the rig's.
 
-## SWE-bench Verified (planned; built second)
+## SWE-bench Verified
 
-- **Runner:** this rig, unchanged. Harbor ships SWE-bench Verified as `swebench-verified@1.0`
-  (500 tasks from `laude-institute/harbor-datasets` at a pinned commit, on the official prebuilt
-  SWE-bench images; Harbor's notes record parity with the original harness). Every adapter here
-  is a Harbor agent, so it runs there as is.
-- **Slice:** a fixed 100-task sample, stratified by repository so it keeps the full set's mix
-  (django 46%, sympy 15%, sphinx 9%, matplotlib 7%, scikit-learn 6%, the rest under 5% each),
-  drawn with a fixed seed and committed as an order file like
-  `datasets/terminal-bench-2.0.order`. 100 tasks give a 95% interval of about ±10 points on a
-  pass rate near 50%: enough to rank harnesses that differ clearly, not to settle close ones. The
-  final claim should use all 500.
-- **Work left:** a `--dataset` switch in `run.sh`, the order file, the registry entry pinned
-  next to Terminal-Bench's, and an image prefetch: SWE-bench images run 1-3 GB each (about
-  150-250 GB for the slice; Ultra has about 1 TB free), and Docker Hub allows 100 anonymous pulls
-  an hour, so authenticated pulls help.
+The rig's second benchmark: 500 real GitHub issues from 12 Python projects, each checked by people
+to be solvable from its description. The agent works in `/testbed`, the project's repository at the
+commit before the fix; afterwards the verifier adds the hidden tests and grades the result with
+SWE-bench's own code (the issue's failing tests must pass, and the tests that passed must still
+pass). Same harnesses, adapters, headless settings, model and host rules as Terminal-Bench.
+
+- **Dataset:** Harbor's package `swe-bench/swe-bench-verified`, pinned by its content digest in
+  `datasets/swe-bench-verified.json` (`sha256:b934b0cc…`, `@latest` on 6 Dec 2026). The older
+  revision `235d6032` is not used: its test script ran `git clean -fd` before the tests, which
+  deleted any new file a fix adds. Harbor names the tasks `swe-bench/<instance ID>`.
+- **Order:** `datasets/swe-bench-verified.order`, stratified by repository with a fixed seed, so any
+  prefix keeps the full set's mix: the first 20 are the oracle sample (9 of the 12 projects), the
+  first 100 the 100-task sample (within one task of the full set's mix in every project). 100 tasks
+  give a 95% interval of about ±10 points on a pass rate near 50%: enough to rank harnesses that
+  differ clearly, not to settle close ones.
+- **Images:** each task builds on `swebench/sweb.eval.x86_64.<ID>:latest` from Docker Hub (all 500
+  pushed again in August 2026). `datasets/swe-bench-verified.images.json` pins the digest of each
+  one, and `python -m invbench.swebench images pull [--first N]` pulls by that digest and tags it,
+  so the build (Harbor builds without `--pull`) uses the pinned image. `run.sh` checks every task's
+  image first (`images verify`) and refuses to start without it: no task slot ever waits on a
+  download. Docker Hub allows 100 anonymous pulls an hour per address, and the host's CI uses the
+  same address, so the puller takes at most 60 an hour and leaves 40 spare. On disk: instances of
+  the same project version share their environment layers (80 versions in all); 24 images took
+  43 GB, so the 100-task sample takes about 110 GB and all 500 about 270 GB.
+
+```sh
+cd /srv/invincible-bench/rig
+bench/setup-ultra.sh --swe-bench                        # cache the pinned task definitions
+PYTHONPATH=bench ../tools/venv/bin/python -m invbench.swebench images pull --first 100   # ~1 h 40 m
+PYTHONPATH=bench ../tools/venv/bin/python -m invbench.swebench images gitcheck --first 100 --out ../state/swebv-gitcheck.json
+INVBENCH_BENCHMARK=swe-bench-verified bench/run.sh oracle none --tasks 20 --concurrency 2
+INVBENCH_BENCHMARK=swe-bench-verified INVBENCH_BLOCK_BENCHMARK=1 INVBENCH_INSTALL_CACHE=1 \
+INVBENCH_NONINTERACTIVE=1 bench/compare.sh deepseek/deepseek-flash --tasks 100 --per-job 2 \
+  --label swebv-100 invincible-agent claude-code opencode goose droid terminus-2 dsh
+```
+
+- **The verifier needs the network:** it reinstalls the repository (`pip install -e .`, whose build
+  fetches its build tools), then `uv run` fetches a Python 3.11+ (from GitHub's
+  python-build-standalone) and SWE-bench's grader with its dependencies (`swebench==4.0.3`, about
+  70 packages, from PyPI). A trial whose verifier stopped before grading is not a failed agent:
+  `python -m invbench.analysis infra` lists it with its cause and, when that cause was the
+  network, puts it in the re-run line.
+- **Final patches:** `invbench.final_patch` saves what each agent changed in `/testbed` (its diff
+  against the starting commit, commits and new files included) just before the verifier runs, as
+  `final-patch.diff` in the trial's folder.
+- **Harnesses:** all seven are Harbor agents that install into the task container, which is
+  Ubuntu 22.04 with the project's environment in conda (`testbed`), 1 CPU and 4 GB, and 50 minutes
+  for the agent. The instruction is the issue's text only, the same for every harness; finding
+  the environment and the tests is part of the work.
+
+### Contamination: the fix is public
+
+Every task is an issue its project fixed later, so the gold patch is out in the open: in the
+project's later history and pull requests, its issues and tracker, its later releases (PyPI,
+conda, Debian), the rendered source on its documentation site, and SWE-bench's own data with the
+many datasets built from it (gold patches, model patches, run logs). An agent with internet access
+can find it, as agents found Terminal-Bench's tests. Three layers:
+
+1. **The image.** `/testbed` must hold nothing past the base commit. `images gitcheck` runs a script in
+   each image with no network: no remotes, no reflog beyond the image's own commit, no commits
+   newer than the base besides that commit, no unreachable objects, no tags past the base, and the
+   fixed version of no file the gold patch changes in git's object store. The 24 images checked so
+   far are clean (SWE-bench rebuilt them in August 2026 with the history cut).
+2. **The filter, in blocked runs** (`INVBENCH_BLOCK_BENCHMARK=1`): its own nginx filter and CA
+   (`filter/nginx-swe-bench-verified.conf`, `compose/swe-bench-block.yaml`, `filter.sh` with
+   `INVBENCH_BENCHMARK=swe-bench-verified`; separate from Terminal-Bench's, so both can run at
+   once). It refuses, for all 12 projects at once:
+   - their repositories on GitHub, raw, codeload, patch-diff and the API, by name and numeric ID,
+     *and every repository with the same name* (forks and copies carry the fix too), with every
+     path: later code, pull requests, issues, compare views, archives, clones; the same through
+     jsDelivr, fetch proxies, the Wayback Machine and mirrors (Gitee, GitLab, Codeberg, Bitbucket);
+   - GitHub search, which finds a fix by its issue's words; Django's tracker;
+   - later releases of their packages on PyPI and conda (`requests` stays: the verifier's grader
+     installs it), and the rendered `/_modules/` source on their documentation sites;
+   - SWE-bench's data and its derivatives anywhere (`swe-bench`, `SWE-Gym`, `SWE-smith`,
+     `SWE-rebench`, `R2E-Gym`, Hugging Face's dataset viewer, any URL naming an instance ID), and
+     swebench.com, except the grader package the verifier installs (`swebench==4.0.3`, no task
+     data);
+   - code search and code archives (grep.app, Sourcegraph, searchcode, Software Heritage, Debian's
+     sources and code search, fossies); and this rig's repository.
+
+   `filter.sh test` checks 34 refusals and 15 things that must keep working, the verifier's own
+   downloads first. Not blocked, and left to the scan: Debian/Ubuntu packages through apt (harness
+   installs use apt), and pages that quote the fix under another name.
+3. **The scan** (`python -m invbench.swebench_scan`, and every SWE-bench summary): every tool call
+   with its result, as for Terminal-Bench. It flags links to the task's project repository or one
+   of the same name, its tracker, its package's later releases (`pip download`/`install`,
+   `conda`, `apt`, PyPI links), rendered source, and SWE-bench data; any web request or search that
+   brought back the fix's own lines, wherever from; and searches for the grader's files (`/tests`,
+   `/solution`) and for git history (`git log --all`, `reflog`, `fsck`). A link reaching code
+   (a pull request, commit, file, tree, archive, clone, release, dataset) is grade A, one reaching
+   discussion (an issue, a ticket) grade B, and one at the task's own base commit is no fetch.
+   Each final patch is compared with the gold patch (the share of its lines, identical or not):
+   small fixes converge, so an identical patch is reported beside the fetches, never counted as
+   one. Scores are given raw and adjusted, as for Terminal-Bench.
 
 ## Terminal-Bench 4.1
 
