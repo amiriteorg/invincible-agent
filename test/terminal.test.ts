@@ -48,6 +48,17 @@ async function start(args: Record<string, unknown>): Promise<{ id: string; resul
   return { id: /^\[(term\d+)/.exec(result.content)![1]!, result };
 }
 
+/**
+ * Looks at a terminal again, a second at a time, until its program has exited (within `ms`). terminal_send without
+ * wait_for returns once the output pauses, which a loaded machine can reach before the program has ended.
+ */
+async function untilExited(id: string, ms = 15_000): Promise<ToolResult> {
+  const until = Date.now() + ms;
+  let r = await call("terminal_send", { id, wait_seconds: 1 });
+  while (!/ · exited with code /.test(r.content) && Date.now() < until) r = await call("terminal_send", { id, wait_seconds: 1 });
+  return r;
+}
+
 before(() => {
   dir = tempDir();
   shell = new ShellSession({ cwd: dir.path });
@@ -62,7 +73,8 @@ describe("terminal tools", { skip: noPty }, () => {
     const { id, result } = await start({ command: "python3 -q", rows: 12, cols: 60 });
     assert.match(result.content, /^\[term\d+ · python3 -q · running · 12×60/);
     assert.match(result.content, />>> ?$/m);
-    const answer = await call("terminal_send", { id, input: "6*7\n", wait_for: "^42$" });
+    // wait_for returns as soon as its text appears: the prompt after the answer comes a moment later, so wait for both.
+    const answer = await call("terminal_send", { id, input: "6*7\n", wait_for: "^42\\n>>>" });
     assert.match(answer.content, /^>>> 6\*7\n42\n>>>/m);
     await call("terminal_send", { id, input: "import time; time.sleep(60)\n", wait_seconds: 0.5 });
     const interrupted = await call("terminal_send", { id, input: "<C-c>", wait_for: "KeyboardInterrupt" });
@@ -89,7 +101,7 @@ describe("terminal tools", { skip: noPty }, () => {
     const done = await call("terminal_send", { id, input: "y\n", wait_for: "saved for admin" });
     assert.match(done.content, /saved for admin/);
     assert.equal(readFileSync(join(dir.path, "saved.txt"), "utf8"), "saved\n");
-    const after = await call("terminal_send", { id, wait_seconds: 2 });
+    const after = await untilExited(id);
     assert.match(after.content, /exited with code 0/);
   });
 
@@ -116,9 +128,10 @@ describe("terminal tools", { skip: noPty }, () => {
     assert.equal(lines[0], `┌${"─".repeat(38)}┐`, "the border is drawn as box characters");
     assert.equal(lines[3], "│   > Option A                         │");
     assert.match(result.content, /full-screen/);
-    const moved = await call("terminal_send", { id, input: "<Down><Down>", wait_seconds: 1 });
+    const moved = await call("terminal_send", { id, input: "<Down><Down>", wait_for: "> Option C" });
     assert.match(moved.content, /│   > Option C/);
     await call("terminal_send", { id, input: "<Enter>", wait_seconds: 2 });
+    assert.match((await untilExited(id)).content, /exited with code 0/, "the menu wrote its choice and ended");
     assert.equal(readFileSync(join(dir.path, "choice.txt"), "utf8"), "Option C\n");
   });
 
@@ -126,9 +139,10 @@ describe("terminal tools", { skip: noPty }, () => {
     writeFileSync(join(dir.path, "notes.txt"), "alpha foo\nbeta foo\n");
     const { id, result } = await start({ command: "vim -u NONE -N notes.txt", rows: 12, cols: 60 });
     assert.match(result.content, /^alpha foo\nbeta foo$/m);
-    const replaced = await call("terminal_send", { id, input: ":%s/foo/bar/g<Enter>", wait_for: "alpha bar" });
-    assert.match(replaced.content, /^beta bar$/m);
-    const quit = await call("terminal_send", { id, input: ":wq<Enter>", wait_seconds: 3 });
+    const replaced = await call("terminal_send", { id, input: ":%s/foo/bar/g<Enter>", wait_for: "^alpha bar\\nbeta bar$" });
+    assert.match(replaced.content, /^alpha bar\nbeta bar$/m);
+    await call("terminal_send", { id, input: ":wq<Enter>", wait_seconds: 3 });
+    const quit = await untilExited(id);
     assert.match(quit.content, /exited with code 0/);
     assert.equal(readFileSync(join(dir.path, "notes.txt"), "utf8"), "alpha bar\nbeta bar\n");
   });
