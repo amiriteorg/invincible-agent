@@ -190,40 +190,38 @@ pulled are listed in `/srv/invincible-bench/state/images.txt`; remove them with
 
 ## Invincible-agent CLI contract
 
-The adapter is written against this contract, which the agent is being built to:
+The adapter is written against this contract, which the agent implements (`main`, since PR #1):
 
 ```sh
 invincible-agent -p "<task>" --model <id> --provider openai|anthropic \
   --base-url <url> --api-key-env <ENV_NAME> --json
 ```
 
-- exits 0 when it believes it is done;
-- installed from the repository with npm, Node >= 22.
+- exits 0 when it believes it is done (1: gave up or failed; 2: usage error);
+- installed from the repository with npm, Node >= 22 (`engines`: >= 22.18).
 
-What the adapter assumes beyond that, to be confirmed by the agent's authors:
+How the rig runs it:
 
-- `npm pack` at the repository root yields an installable package whose `bin` is
-  `invincible-agent` (build in `prepare` or `prepack`); `run.sh --agent-ref <ref>` builds it once
-  per commit in a `node:22-bookworm` container and the adapter installs it with `npm install -g`;
-- `invincible-agent --version` prints the version (the run also records the git commit);
-- the task runs in the current working directory; the key is in the variable named by
-  `--api-key-env` (the rig uses `INVBENCH_MODEL_API_KEY`);
-- `-p` takes the whole task text as its value even when it starts with `-`: Terminal-Bench's
-  `pytorch-model-recovery` instruction begins "- You are given". Commander's required-value
-  options handle that; Node's `util.parseArgs` (strict) and minimist do not. (Droid's positional
-  prompt tripped on exactly this; its adapter now uses `droid exec -f <file>`.)
-- `--json` writes JSON lines to stdout. The rig reads token usage from a final
-  `{"type": "result", "usage": {...}}` line, or else sums every `usage` object it finds; it reads
-  OpenAI names (`prompt_tokens`, `completion_tokens`, `prompt_tokens_details.cached_tokens`,
-  `prompt_cache_hit_tokens`) or Anthropic names (`input_tokens`, `output_tokens`,
-  `cache_read_input_tokens`), and an optional top-level `cost_usd`.
+- `run.sh invincible-agent <model> --agent-ref <ref>` (default `main`) checks the ref
+  out once, runs `npm ci` and `npm pack` in a `node:22-bookworm` container (`prepare` builds
+  `dist/`), and the adapter `npm install -g`s that tarball on Node 22 in each task container.
+  `--agent-package <tgz>` runs a tarball built elsewhere. The run records the git commit.
+- The task goes in on stdin, `-p -`, which the CLI supports. Passed as `-p "<task>"` it can fail:
+  the CLI parses arguments with Node's strict `util.parseArgs`, which rejects a value starting
+  with `-` ("Option '-p' argument is ambiguous"), and Terminal-Bench's `pytorch-model-recovery`
+  instruction begins "- You are given". (Droid's positional prompt tripped on the same task.)
+- `--allow-outside`: headless runs otherwise keep the file tools inside the working directory,
+  and every other harness here runs with full permissions in the throwaway task container; many
+  tasks write outside `/app`. The adapter kwarg `allow_outside=false` turns it off.
+- The key is in `INVBENCH_MODEL_API_KEY`, named by `--api-key-env`; the CLI hides it from the
+  agent's shell.
+- `--json` output is kept as `agent/invincible-agent.jsonl`. Tokens and cost come from the `final`
+  line (`usage`: `input_tokens` uncached, `cache_read_tokens`, `cache_write_tokens`,
+  `output_tokens` including reasoning; `cost_usd`), or, for a run cut off before it, from the
+  per-call `usage` lines summed.
 
-Status: the agent cannot be built yet: `core` is not on GitHub and `main` has no
-`package.json`, so `bench/run.sh invincible-agent ...` stops and says so. The adapter is ready: with
-a stub CLI that checks this contract (`--agent-package <stub.tgz>`), it installed the package on
-Node 22 in a task container, read `--version`, passed every flag above with the key present, and
-read the usage line. `bench/run.sh invincible-agent deepseek/deepseek-flash --agent-ref core` runs
-it once `core` is pushed with a `package.json`.
+First run, `fix-git`, `deepseek-flash`, agent 0.1.0 at `efcc90a`: passed in 9 turns, 54,797 input
+tokens (47,744 cached), 1,881 output, $0.0023; its own cost figure equals the rig's.
 
 ## SWE-bench Verified (planned; built second)
 
