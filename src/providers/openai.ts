@@ -19,7 +19,7 @@ type OpenAIMessage =
       reasoning_content?: string;
       tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[];
     }
-  | { role: "tool"; tool_call_id: string; content: string };
+  | { role: "tool"; tool_call_id: string; content: string | ({ type: "text"; text: string } | { type: "image_url"; image_url: { url: string } })[] };
 
 /**
  * The reasoning an assistant turn is sent back with: on every turn that came with reasoning_content, tool calls or
@@ -36,7 +36,14 @@ export function toOpenAIMessages(system: string, messages: readonly ChatMessage[
   const out: OpenAIMessage[] = [{ role: "system", content: system }];
   for (const m of messages) {
     if (m.role === "user") out.push({ role: "user", content: m.content });
-    else if (m.role === "tool") out.push({ role: "tool", tool_call_id: m.toolCallId, content: m.content || "(no output)" });
+    else if (m.role === "tool") {
+      const text = m.content || "(no output)";
+      // Images go in the tool message itself, as parts after its text (DeepSeek and OpenAI take them there).
+      const content = m.images?.length
+        ? [{ type: "text" as const, text }, ...m.images.map((image) => ({ type: "image_url" as const, image_url: { url: `data:${image.mediaType};base64,${image.data}` } }))]
+        : text;
+      out.push({ role: "tool", tool_call_id: m.toolCallId, content });
+    }
     else {
       const calls = m.toolCalls ?? [];
       const reasoning = replayedReasoning(m);

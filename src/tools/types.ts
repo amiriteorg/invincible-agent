@@ -1,5 +1,6 @@
 import type { JsonSchema } from "../util/schema.ts";
 import type { ShellSession } from "./shell.ts";
+import type { ImageBlock } from "../providers/types.ts";
 
 /** How ACP shows a tool call. */
 export type ToolKind = "read" | "edit" | "search" | "execute" | "think" | "other";
@@ -59,6 +60,8 @@ export interface ToolContext {
   callId: string;
   /** When the run must end (epoch ms), if it has a time limit: a command's timeout never runs past it. */
   deadline?: number;
+  /** The model takes images: the read tool shows it an image file. */
+  images?: boolean;
   /** The plan changed (ACP shows it). */
   onPlan?(items: PlanItem[]): void;
 }
@@ -66,6 +69,8 @@ export interface ToolContext {
 export interface ToolResult {
   /** What the model is told. */
   content: string;
+  /** Images the model is shown after the content (the read tool's, for a model that takes images). */
+  images?: ImageBlock[];
   isError: boolean;
   /** For ACP and the transcript. */
   exitCode?: number;

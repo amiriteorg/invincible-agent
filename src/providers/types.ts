@@ -27,7 +27,16 @@ export type ChatMessage =
       /** Thinking blocks (Anthropic Messages): sent back unchanged. */
       thinking?: ThinkingBlock[];
     }
-  | { role: "tool"; toolCallId: string; name: string; content: string; isError?: boolean };
+  | { role: "tool"; toolCallId: string; name: string; content: string; isError?: boolean; images?: ImageBlock[] };
+
+/** An image a tool showed (the read tool, for a model that takes images): sent after the result's text. */
+export interface ImageBlock {
+  mediaType: "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+  /** The file, base64. */
+  data: string;
+  width: number;
+  height: number;
+}
 
 export interface Usage {
   /** Input tokens not read from a cache. */

@@ -6,6 +6,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { lastToolResult, openAIMessages, startFakeModel, type FakeTurn, type RecordedRequest, type Script } from "./helpers/fake-model.ts";
+import { png } from "./helpers/images.ts";
 import { startHttpMcp, STDIO_FIXTURE } from "./helpers/mcp.ts";
 import { expectExit, modelArgs, runCli, tempDir, testEnv } from "./helpers/run.ts";
 
@@ -484,6 +485,32 @@ describe("headless runs", () => {
       const bad = await runCli(["-p", "x", "--cwd", work, ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_FINAL_CHECK: "maybe" }) });
       assert.equal(bad.code, 2);
       assert.match(bad.stderr, /INVINCIBLE_AGENT_FINAL_CHECK must be on or off, not "maybe"/);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("shows the model an image it reads, inside the tool result, and keeps it out of the event log", async () => {
+    const work = join(dir.path, "image");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const file = png(24, 12);
+    writeFileSync(join(work, "shot.png"), file);
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "read", arguments: { path: "shot.png" } }] },
+      (req) => {
+        const result = openAIMessages(req).find((m) => m.role === "tool")!;
+        assert.deepEqual(result.content, [
+          { type: "text", text: `shot.png: a 24×12 PNG image (${file.length} bytes), shown below.\n\n[turn 1 of 200]` },
+          { type: "image_url", image_url: { url: `data:image/png;base64,${file.toString("base64")}` } },
+        ]);
+        return { text: "It is a red rectangle." };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "What is in shot.png?", "--cwd", work, "--json", ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_IMAGES: "on" }) });
+      expectExit(run, 0, model);
+      assert.equal(final(run.events).summary, "It is a red rectangle.");
+      assert.doesNotMatch(run.stdout, new RegExp(file.toString("base64").slice(0, 40).replace(/[+/]/g, "\\$&")), "no base64 in the events");
     } finally {
       await model.close();
     }

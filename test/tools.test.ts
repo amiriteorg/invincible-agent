@@ -9,6 +9,7 @@ import { defaultTools } from "../src/tools/index.ts";
 import { localFiles } from "../src/tools/paths.ts";
 import { ShellSession } from "../src/tools/shell.ts";
 import { newWorkState, type PermissionGate, type ToolContext, type ToolResult } from "../src/tools/types.ts";
+import { png, pngHeader } from "./helpers/images.ts";
 import { tempDir } from "./helpers/run.ts";
 
 const registry = defaultTools();
@@ -70,6 +71,28 @@ describe("read", () => {
     const missing = await call("read", { path: "src/mian.ts" });
     assert.ok(missing.isError);
     assert.match(missing.content, /No such file or folder: src\/mian\.ts\. src has: lib, main\.ts\./);
+  });
+
+  it("shows an image to a model that takes images, says what it is to one that doesn't, and asks for a smaller copy of a huge one", async () => {
+    const file = png(32, 16);
+    writeFileSync(join(dir.path, "shot.png"), file);
+    const shown = await call("read", { path: "shot.png" }, context({ images: true }));
+    assert.equal(shown.isError, false);
+    assert.equal(shown.content, `shot.png: a 32×16 PNG image (${file.length} bytes), shown below.`);
+    assert.equal(shown.images?.length, 1);
+    const [image] = shown.images!;
+    assert.deepEqual([image!.mediaType, image!.width, image!.height], ["image/png", 32, 16]);
+    assert.deepEqual(Buffer.from(image!.data, "base64"), file);
+    const blind = await call("read", { path: "shot.png" });
+    assert.ok(blind.isError);
+    assert.equal(blind.images, undefined);
+    assert.match(blind.content, /^shot\.png is a 32×16 PNG image \(\d+ bytes\), and this model isn't shown images: look at it with a command/);
+    writeFileSync(join(dir.path, "huge.png"), Buffer.concat([pngHeader(4000, 3000), Buffer.alloc(4_000_000)]));
+    const huge = await call("read", { path: "huge.png" }, context({ images: true }));
+    assert.ok(huge.isError);
+    assert.match(huge.content, /^huge\.png is a 4000×3000 PNG image of 4,000,033 bytes, too large to show: make a smaller copy/);
+    writeFileSync(join(dir.path, "wide.png"), Buffer.concat([pngHeader(9000, 20), Buffer.alloc(100)]));
+    assert.match((await call("read", { path: "wide.png" }, context({ images: true }))).content, /9000×20 PNG image .*too large to show/);
   });
 
   it("stays inside the working directory, symlinks included", async () => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isGarbled, keepFrom, pruneToolResults, renderTranscript, TokenEstimator } from "../src/agent/context.ts";
+import { dropOldImages, historyChars, isGarbled, keepFrom, messageChars, pruneToolResults, renderTranscript, TokenEstimator } from "../src/agent/context.ts";
 import type { ChatMessage } from "../src/providers/types.ts";
 import { cleanTerminalOutput, collapseRepeatedLines, formatDuration, truncateMiddle } from "../src/util/text.ts";
 import { globToRegExp } from "../src/util/glob.ts";
@@ -91,5 +91,34 @@ describe("durations", () => {
     assert.equal(formatDuration(59_600), "59.6 s");
     assert.equal(formatDuration(999.7), "1.0 s");
     assert.equal(formatDuration(250), "250 ms");
+  });
+});
+
+describe("images in the history", () => {
+  const image = (n: number) => ({ mediaType: "image/png" as const, data: "A".repeat(400_000 + n), width: 1000, height: 1000 });
+  const shown = (n: number): ChatMessage => ({ role: "tool", toolCallId: String(n), name: "read", content: `img${n}.png: a 1000×1000 PNG image`, images: [image(n)] });
+
+  it("count as the tokens a model bills for them, not as their base64", () => {
+    const m = shown(1);
+    // 1000×1000 is 1,334 tokens at 750 pixels a token, about 4,450 characters at the starting 0.3 tokens a character.
+    assert.ok(messageChars(m) > 4000 && messageChars(m) < 6000, String(messageChars(m)));
+    assert.ok(historyChars([m, m]) < 12_000);
+  });
+
+  it("are kept for the latest few only, older ones dropped with a note to read the file again", () => {
+    const messages: ChatMessage[] = [{ role: "user", content: "task" }, shown(1), shown(2), shown(3), shown(4)];
+    assert.equal(dropOldImages(messages, 3), 1);
+    const kept = messages.filter((m) => m.role === "tool" && m.images?.length).map((m) => (m as { toolCallId: string }).toolCallId);
+    assert.deepEqual(kept, ["2", "3", "4"]);
+    assert.match(String(messages[1]!.content), /^img1\.png: a 1000×1000 PNG image\n\[the image was dropped from the conversation to save context; read the file again to see it\]$/);
+    assert.equal(dropOldImages(messages, 3), 0, "nothing more to drop");
+  });
+
+  it("go when old results are pruned, and show in the summarizer's transcript as a note", () => {
+    const messages: ChatMessage[] = [{ role: "user", content: "task" }, shown(1), { role: "tool", toolCallId: "x", name: "bash", content: "ok" }];
+    pruneToolResults(messages, 1);
+    assert.equal((messages[1] as { images?: unknown[] }).images, undefined);
+    assert.match(String(messages[1]!.content), /dropped/);
+    assert.match(renderTranscript([shown(2)], 10_000), /RESULT of read:\nimg2\.png: a 1000×1000 PNG image\n\[1 image\]/);
   });
 });
