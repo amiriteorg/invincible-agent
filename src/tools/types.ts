@@ -1,0 +1,95 @@
+import type { JsonSchema } from "../util/schema.ts";
+import type { ShellSession } from "./shell.ts";
+
+/** How ACP shows a tool call. */
+export type ToolKind = "read" | "edit" | "search" | "execute" | "think" | "other";
+
+export type PlanStatus = "pending" | "in_progress" | "completed";
+
+export interface PlanItem {
+  text: string;
+  status: PlanStatus;
+}
+
+/** What the loop knows of the work so far, kept by the tools: the plan, and what changed and what ran since. */
+export interface WorkState {
+  plan: PlanItem[];
+  /** A counter bumped by each tool call: when the last file change and the last run of something happened. */
+  seq: number;
+  lastEditSeq: number;
+  lastRunSeq: number;
+  /** Files changed with the file tools since the last run (relative to the working directory where possible). */
+  editedSinceRun: Set<string>;
+  /** Files changed with the file tools in the whole run. */
+  edited: Set<string>;
+}
+
+export function newWorkState(): WorkState {
+  return { plan: [], seq: 0, lastEditSeq: 0, lastRunSeq: 0, editedSinceRun: new Set(), edited: new Set() };
+}
+
+/** Reads and writes text files: the local disk, or the ACP client's buffers when it offers them. */
+export interface FileAccess {
+  readonly viaClient: boolean;
+  readText(abs: string): Promise<string>;
+  writeText(abs: string, content: string): Promise<void>;
+}
+
+export type Permission = "edit" | "command" | "outside";
+
+/** Asks whether an action may go ahead (ACP's session/request_permission); headless runs allow everything. */
+export interface PermissionGate {
+  /**
+   * `title` names the action for a person; `detail` is the call's input. Resolves true to go ahead. `extra` is
+   * what the client may show (a diff).
+   */
+  ask(kind: Permission, request: { toolCallId: string; title: string; toolKind: ToolKind; rawInput: unknown; diff?: { path: string; oldText: string | null; newText: string } }): Promise<boolean>;
+}
+
+export interface ToolContext {
+  /** The working directory, absolute and real (symlinks resolved). */
+  root: string;
+  allowOutside: boolean;
+  shell: ShellSession;
+  files: FileAccess;
+  permissions: PermissionGate;
+  state: WorkState;
+  signal: AbortSignal;
+  /** The call being run, for permission requests. */
+  callId: string;
+  /** When the run must end (epoch ms), if it has a time limit: a command's timeout never runs past it. */
+  deadline?: number;
+  /** The plan changed (ACP shows it). */
+  onPlan?(items: PlanItem[]): void;
+}
+
+export interface ToolResult {
+  /** What the model is told. */
+  content: string;
+  isError: boolean;
+  /** For ACP and the transcript. */
+  exitCode?: number;
+  diff?: { path: string; oldText: string | null; newText: string };
+  locations?: { path: string; line?: number }[];
+}
+
+export interface Tool {
+  name: string;
+  description: string;
+  parameters: JsonSchema;
+  /** Safe to run beside other read-only calls of the same turn. */
+  readOnly: boolean;
+  kind: ToolKind;
+  /** Other names a model may call it by. */
+  aliases?: readonly string[];
+  /** Other names a model may give a parameter (lower case, without `_` or `-`), mapped to the real one. */
+  argAliases?: Readonly<Record<string, string>>;
+  /** Tool-specific clean-up of the arguments before they are validated (repairs are said in `repairs`). */
+  normalize?(args: Record<string, unknown>, repairs: string[]): Record<string, unknown>;
+  /** A short title for a person ("Read src/a.ts", "Run npm test"). */
+  title(args: Record<string, unknown>): string;
+  run(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult>;
+}
+
+export const ok = (content: string, extra: Partial<ToolResult> = {}): ToolResult => ({ content, isError: false, ...extra });
+export const fail = (content: string, extra: Partial<ToolResult> = {}): ToolResult => ({ content, isError: true, ...extra });

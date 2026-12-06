@@ -1,0 +1,270 @@
+import { formatDuration, preview } from "../util/text.ts";
+import { MAX_COMMAND_OUTPUT, type CommandResult } from "./shell.ts";
+import { fail, ok, type Tool, type ToolContext, type WorkState } from "./types.ts";
+
+export interface BashToolOptions {
+  /** Seconds a command may run when the call doesn't say (default 120). */
+  defaultTimeoutS?: number;
+  /** The most a call may ask for (default 3600). */
+  maxTimeoutS?: number;
+}
+
+/** Commands that only look at things: running only these doesn't count as checking the work. */
+const LOOK_ONLY = new Set(
+  "ls cat head tail less more pwd echo printf wc grep egrep fgrep rg ag find fd tree file stat which type whereis du df cd true date env printenv id whoami uname hostname ps sort uniq cut tr nl diff cmp xxd od hexdump jq basename dirname realpath readlink column awk".split(
+    " ",
+  ),
+);
+const GIT_LOOK = new Set("status diff log show branch remote ls-files blame rev-parse describe".split(" "));
+
+/** Whether a command only inspects (ls, cat, grep, git status …) rather than running or building something. */
+export function looksOnly(command: string): boolean {
+  const segments = command.split(/&&|\|\||[;|\n]/).map((s) => s.trim()).filter(Boolean);
+  if (!segments.length) return true;
+  return segments.every((segment) => {
+    const words = segment.split(/\s+/).filter((w) => !/^\w+=/.test(w) && w !== "sudo" && w !== "command" && w !== "builtin");
+    const first = (words[0] ?? "").replace(/^\(+/, "");
+    if (!first) return true;
+    if (first === "git") return GIT_LOOK.has(words[1] ?? "");
+    if (first === "sed") return words.includes("-n") && !words.some((w) => w.startsWith("-i"));
+    return LOOK_ONLY.has(first);
+  });
+}
+
+/** Files whose content is code: only running something checks a change to one. */
+const CODE = /\.(?:py|pyx|js|mjs|cjs|ts|tsx|jsx|go|rs|c|cc|cpp|cxx|h|hh|hpp|java|kt|kts|scala|rb|php|cs|fs|swift|m|mm|sh|bash|zsh|pl|pm|lua|r|jl|ex|exs|erl|hs|ml|clj|dart|zig|nim|sql|vue|svelte|mk|cmake|gradle)$|(?:^|\/)(?:Makefile|Dockerfile|CMakeLists\.txt|Rakefile|Gemfile)$/i;
+
+/**
+ * A command ran. Something that runs (a test, a build, the program) checks every change so far. A command that only
+ * looks (cat, grep, diff) checks the changed files it names, if they aren't code: a data or text file shown back is
+ * checked, a source file only by running something.
+ */
+function noteRun(state: WorkState, command: string): void {
+  if (!looksOnly(command)) {
+    state.lastRunSeq = state.seq;
+    state.editedSinceRun.clear();
+    return;
+  }
+  for (const file of [...state.editedSinceRun]) {
+    const name = file.split("/").pop() ?? file;
+    if (!CODE.test(file) && (command.includes(file) || command.includes(name))) state.editedSinceRun.delete(file);
+  }
+  if (!state.editedSinceRun.size) state.lastRunSeq = state.seq;
+}
+
+/** A command given as an argument list (["bash", "-lc", "…"], ["ls", "-la"]) as one command line. */
+function commandFromArray(parts: unknown[]): string | null {
+  if (!parts.length || !parts.every((p) => typeof p === "string")) return null;
+  const words = parts as string[];
+  if (words.length >= 3 && /^(?:\/\S*\/)?(?:ba|z|da)?sh$/.test(words[0]!) && /^-\w*c\w*$/.test(words[1]!)) return words.slice(2).join(" ");
+  return words.map((w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replaceAll("'", "'\\''")}'`)).join(" ");
+}
+
+function format(result: CommandResult, ctx: ToolContext, timeoutS: number, maxTimeoutS: number): string {
+  const lines: string[] = [result.output.trimEnd() || "(no output)"];
+  if (result.timedOut) {
+    lines.push(
+      `[timed out after ${timeoutS} s: the command and every process it started were killed. If it needs longer, pass a larger timeout (up to ${maxTimeoutS} s); if it never ends on its own (a server, a watcher, an interactive program), start it with run_in_background and check it with bash_output.]`,
+    );
+  } else if (result.flooded) {
+    lines.push(`[the command wrote more than ${MAX_COMMAND_OUTPUT / 1024 / 1024} MB of output and was killed: send its output to a file and look at it with head, tail or grep]`);
+  } else if (result.cancelled) lines.push("[cancelled: the command was killed]");
+  else if (result.exitCode === null) lines.push(`[killed by ${result.signal ?? "a signal"}]`);
+  else lines.push(`[exit code ${result.exitCode}${result.durationMs >= 10_000 ? `, ${formatDuration(result.durationMs)}` : ""}]`);
+  if (result.leftRunning) lines.push(`[processes this command started are still running; their output goes to ${result.logPath}]`);
+  if (result.cwd !== ctx.root) lines.push(`[cwd: ${result.cwd}]`);
+  return lines.join("\n");
+}
+
+export function bashTools(options: BashToolOptions = {}): Tool[] {
+  const defaultTimeoutS = options.defaultTimeoutS ?? 120;
+  const maxTimeoutS = Math.max(defaultTimeoutS, options.maxTimeoutS ?? 3600);
+
+  /** Seconds left before the run's deadline, less a margin (to report back and finish), or null without one. */
+  const secondsLeft = (ctx: ToolContext): number | null => {
+    if (!ctx.deadline) return null;
+    const left = (ctx.deadline - Date.now()) / 1000;
+    return left - Math.min(5, left * 0.1);
+  };
+
+  const bash: Tool = {
+    name: "bash",
+    description: [
+      "Run a shell command in the working directory and get its output (stdout and stderr together) and exit code.",
+      "The shell keeps its state between calls: the current directory, variables, functions and aliases persist (cd once, then use relative paths).",
+      "Commands are non-interactive: stdin is empty and there is no terminal, so never start editors, pagers or prompts; use flags such as -y, --no-pager, git commit -m.",
+      `A command is killed, with everything it started, after timeout seconds (default ${defaultTimeoutS}).`,
+      "Start servers, watchers and other long-running processes with run_in_background: true, then check them with bash_output and stop them with bash_kill.",
+      "Long output keeps its head and tail; filter it (grep, tail, head) when you need a specific part.",
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        command: { type: "string", description: "The command to run (bash syntax)." },
+        timeout: { type: "integer", minimum: 1, maximum: maxTimeoutS, description: `Seconds before it is killed (default ${defaultTimeoutS}, at most ${maxTimeoutS}).` },
+        run_in_background: { type: "boolean", description: "Start it and return at once with a job id, for servers and other long-running processes." },
+      },
+      required: ["command"],
+      additionalProperties: false,
+    },
+    readOnly: false,
+    kind: "execute",
+    aliases: [
+      "shell",
+      "sh",
+      "run",
+      "runcommand",
+      "runshellcommand",
+      "runterminalcmd",
+      "execute",
+      "executecommand",
+      "executebash",
+      "exec",
+      "terminal",
+      "cmd",
+      "command",
+      "bashtool",
+      "runbash",
+      "shellexec",
+      "localshell",
+      "containerexec",
+      "executeshell",
+      "runcmd",
+    ],
+    argAliases: {
+      cmd: "command",
+      script: "command",
+      code: "command",
+      shellcommand: "command",
+      commandline: "command",
+      commands: "command",
+      bashcommand: "command",
+      input: "command",
+      timeoutseconds: "timeout",
+      timeoutsecs: "timeout",
+      timeoutsec: "timeout",
+      timeouts: "timeout",
+      timeoutms: "timeout",
+      background: "run_in_background",
+      runbackground: "run_in_background",
+      isbackground: "run_in_background",
+      inbackground: "run_in_background",
+      async: "run_in_background",
+      detach: "run_in_background",
+    },
+    normalize(args, repairs) {
+      const out = { ...args };
+      if (Array.isArray(out.command)) {
+        const joined = commandFromArray(out.command);
+        if (joined !== null) {
+          out.command = joined;
+          repairs.push("joined a command given as a list of arguments");
+        }
+      }
+      // Claude Code's Bash takes milliseconds: 120000 means two minutes, not 33 hours.
+      const t = typeof out.timeout === "string" ? Number(out.timeout) : out.timeout;
+      if (typeof t === "number" && t > maxTimeoutS && t <= maxTimeoutS * 1000) {
+        out.timeout = Math.ceil(t / 1000);
+        repairs.push(`read timeout ${t} as milliseconds (${out.timeout} s)`);
+      }
+      delete out.restart;
+      delete out.description;
+      return out;
+    },
+    title: (args) => `Run ${preview(String(args.command ?? ""), 80)}`,
+    async run(args, ctx) {
+      const command = String(args.command);
+      if (!command.trim()) return fail("The command is empty.");
+      const allowed = await ctx.permissions.ask("command", { toolCallId: ctx.callId, title: `Run ${preview(command, 200)}`, toolKind: "execute", rawInput: args });
+      if (!allowed) return fail("The user declined to run this command. Don't run it again; choose another approach or explain what you need.");
+      if (args.run_in_background === true) {
+        const job = ctx.shell.startBackground(command);
+        // A moment to catch a command that fails at once (not found, port in use).
+        const first = await ctx.shell.readJob(job, 1500, ctx.signal);
+        noteRun(ctx.state, command);
+        const status = job.done ? `It already exited with code ${job.exitCode ?? job.signal}.` : "It is running.";
+        return ok(
+          [
+            `Started job ${job.id} (pid ${job.pid}). ${status} Read its new output with bash_output {"id": "${job.id}"} (wait_seconds waits for more), stop it with bash_kill {"id": "${job.id}"}.`,
+            first.output.trim() ? `Output so far:\n${first.output.trimEnd()}` : "No output yet.",
+          ].join("\n"),
+        );
+      }
+      let timeoutS = typeof args.timeout === "number" ? args.timeout : defaultTimeoutS;
+      const left = secondsLeft(ctx);
+      if (left !== null) {
+        if (left <= 0) return fail("There is no time left in this run to start a command. Finish now with a summary of what was done.");
+        timeoutS = Math.max(1, Math.min(timeoutS, Math.floor(left)));
+      }
+      const result = await ctx.shell.run(command, { timeoutMs: timeoutS * 1000, signal: ctx.signal });
+      noteRun(ctx.state, command);
+      const failed = result.timedOut || result.cancelled || result.flooded || result.exitCode !== 0;
+      const content = format(result, ctx, timeoutS, maxTimeoutS);
+      return failed ? fail(content, result.exitCode !== null ? { exitCode: result.exitCode } : {}) : ok(content, { exitCode: 0 });
+    },
+  };
+
+  const idParam = { type: "string" as const, description: "The job id that bash returned for a run_in_background command (bg1, bg2 …)." };
+  const idAliases = { bashid: "id", shellid: "id", jobid: "id", processid: "id", taskid: "id", job: "id", pid: "id", backgroundid: "id" };
+
+  const unknownJob = (id: string, ctx: ToolContext): string => {
+    const jobs = ctx.shell.jobList;
+    return `There is no background job "${id}". ${jobs.length ? `Jobs: ${jobs.map((j) => `${j.id} (${j.done ? "exited" : "running"}: ${preview(j.command, 60)})`).join("; ")}.` : "No job has been started with run_in_background."}`;
+  };
+
+  const bashOutput: Tool = {
+    name: "bash_output",
+    description:
+      "Read the new output of a background job started with bash run_in_background, and whether it is still running or how it exited. wait_seconds waits until it exits or that many seconds pass (use it instead of sleep).",
+    parameters: {
+      type: "object",
+      properties: {
+        id: idParam,
+        wait_seconds: { type: "integer", minimum: 0, maximum: 600, description: "Wait up to this many seconds for the job to finish first (default 0)." },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+    readOnly: true,
+    kind: "execute",
+    aliases: ["bashoutput", "getoutput", "readoutput", "checkoutput", "joboutput", "backgroundoutput", "getjoboutput", "shelloutput"],
+    argAliases: { ...idAliases, wait: "wait_seconds", waitsecs: "wait_seconds", block: "wait_seconds", timeout: "wait_seconds", waittime: "wait_seconds" },
+    title: (args) => `Output of ${String(args.id ?? "?")}`,
+    async run(args, ctx) {
+      const job = ctx.shell.job(String(args.id));
+      if (!job) return fail(unknownJob(String(args.id), ctx));
+      let waitS = typeof args.wait_seconds === "number" ? args.wait_seconds : 0;
+      const left = secondsLeft(ctx);
+      if (left !== null) waitS = Math.max(0, Math.min(waitS, Math.floor(left)));
+      const read = await ctx.shell.readJob(job, waitS * 1000, ctx.signal);
+      noteRun(ctx.state, job.command);
+      const age = formatDuration(Date.now() - job.startedAt);
+      const status = job.done
+        ? `[${job.id} exited${job.exitCode !== null ? ` with code ${job.exitCode}` : ` (killed by ${job.signal})`}; started ${age} ago]`
+        : `[${job.id} is still running, for ${age} now]`;
+      return ok(`${read.output.trimEnd() || "(no new output)"}\n${status}`);
+    },
+  };
+
+  const bashKill: Tool = {
+    name: "bash_kill",
+    description: "Stop a background job started with bash run_in_background, and every process it started.",
+    parameters: { type: "object", properties: { id: idParam }, required: ["id"], additionalProperties: false },
+    readOnly: false,
+    kind: "execute",
+    aliases: ["killshell", "killbash", "kill", "stop", "killprocess", "stopprocess", "killjob", "stopjob", "killbackground"],
+    argAliases: idAliases,
+    title: (args) => `Stop ${String(args.id ?? "?")}`,
+    async run(args, ctx) {
+      const job = ctx.shell.job(String(args.id));
+      if (!job) return fail(unknownJob(String(args.id), ctx));
+      const wasDone = job.done;
+      await ctx.shell.killJob(job);
+      const read = await ctx.shell.readJob(job, 0);
+      const tail = read.output.trimEnd();
+      return ok(`${wasDone ? `${job.id} had already exited (code ${job.exitCode ?? job.signal}).` : `Stopped ${job.id}.`}${tail ? `\nIts last output:\n${tail}` : ""}`);
+    },
+  };
+
+  return [bash, bashOutput, bashKill];
+}
