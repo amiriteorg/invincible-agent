@@ -4,8 +4,9 @@
 #
 #   bench/setup-ultra.sh [--prefetch-images] [--relock]
 #
-#   --prefetch-images  pull every Terminal-Bench 2.0 task image now, one at a time, while no CI job
-#                      runs (Docker Hub allows 100 anonymous pulls an hour; there are 89 images)
+#   --prefetch-images  pull every Terminal-Bench 2.0 task image now (48 GB, ~115 GB on disk), one
+#                      every 2 minutes, never while CI runs or Docker Hub's hourly anonymous pull
+#                      quota (shared with the host's CI) is low; ~3 hours for all 89
 #   --relock           re-resolve bench/requirements.lock from bench/requirements.in (maintainers)
 #
 # Everything lives under BENCH_ROOT (default /srv/invincible-bench, root-owned, mode 700):
@@ -87,18 +88,42 @@ n_tasks=$(find "$HOME/.cache/harbor/tasks" -mindepth 2 -maxdepth 2 -type d | wc 
 log "$n_tasks task definitions cached under $HOME/.cache/harbor/tasks"
 
 # Task images (optional) -----------------------------------------------------------------------
+# Docker Hub allows 100 anonymous pulls an hour per IP, and the host's CI pulls from the same IP. So
+# pulls are spaced out (INVBENCH_PULL_INTERVAL seconds, default 120), wait while CI runs, and wait
+# while fewer than INVBENCH_PULL_HEADROOM pulls (default 40) are left in the hour.
+hub_pulls_left() {   # remaining anonymous pulls this hour; HEAD requests do not count as pulls
+  local token
+  token=$(curl -fsS --max-time 20 \
+    "https://auth.docker.io/token?service=registry.docker.io&scope=repository:ratelimitpreview/test:pull" \
+    | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["token"])') || return 1
+  curl -fsSI --max-time 20 -H "Authorization: Bearer $token" \
+    https://registry-1.docker.io/v2/ratelimitpreview/test/manifests/latest \
+    | tr -d '\r' | awk -F'[ ;]' 'tolower($1) == "ratelimit-remaining:" { print $2 }'
+}
 if (( PREFETCH )); then
+  interval=${INVBENCH_PULL_INTERVAL:-120} headroom=${INVBENCH_PULL_HEADROOM:-40}
+  max=${INVBENCH_PREFETCH_MAX:-0}   # stop after this many pulls (0: no limit), for trying it out
   mapfile -t images < <(grep -rhoE '^docker_image *= *"[^"]+"' "$HOME/.cache/harbor/tasks" \
     | sed -E 's/.*"([^"]+)"/\1/' | sort -u)
-  log "prefetching ${#images[@]} task images"
+  missing=()
   for image in "${images[@]}"; do
-    if docker image inspect "$image" >/dev/null 2>&1; then continue; fi
+    docker image inspect "$image" >/dev/null 2>&1 || missing+=("$image")
+  done
+  log "${#images[@]} task images, ${#missing[@]} to pull (one per ${interval}s, keeping $headroom Hub pulls spare)"
+  pulled=0
+  for image in "${missing[@]}"; do
+    (( max == 0 || pulled < max )) || { log "stopping after $pulled pulls (INVBENCH_PREFETCH_MAX)"; break; }
     while pgrep -x Runner.Worker >/dev/null; do
       log "CI job running; pausing image pulls for 60s"; sleep 60
     done
+    while left=$(hub_pulls_left) && [[ $left =~ ^[0-9]+$ ]] && (( left < headroom )); do
+      log "only $left Docker Hub pulls left this hour; waiting 5 min"; sleep 300
+    done
     "${LOWPRI[@]}" docker pull --quiet "$image" >/dev/null
     grep -qxF "$image" "$BENCH_ROOT/state/images.txt" 2>/dev/null || echo "$image" >>"$BENCH_ROOT/state/images.txt"
-    log "pulled $image"
+    pulled=$((pulled + 1))
+    log "pulled $image ($pulled of ${#missing[@]})"
+    if (( pulled < ${#missing[@]} )); then sleep "$interval"; fi
   done
 fi
 
