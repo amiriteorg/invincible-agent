@@ -141,6 +141,19 @@ describe("terminal tools", { skip: noPty }, () => {
     await call("bash", { command: "cd .." });
   });
 
+  it("keeps hidden keys out of the terminal too", async () => {
+    process.env.IA_TERMINAL_SECRET = "terminal-secret-0123456789";
+    const hiding = new ShellSession({ cwd: dir.path, hideEnv: ["IA_TERMINAL_SECRET"], hideValues: ["terminal-secret-0123456789"] });
+    try {
+      const session = await hiding.terminals.start('echo "[${IA_TERMINAL_SECRET:-}]"; env | grep -c terminal-secret; sleep 0.2', 10, 60);
+      await session.waitFor({ maxMs: 5000, settleMs: 500 });
+      assert.match(session.screen.text(), /^\[\]\n0$/m);
+    } finally {
+      delete process.env.IA_TERMINAL_SECRET;
+      await hiding.dispose();
+    }
+  });
+
   it("reports how a program exited, and takes no input after", async () => {
     const { id, result } = await start({ command: "echo bye; exit 3" });
     assert.match(result.content, /exited with code 3/);
