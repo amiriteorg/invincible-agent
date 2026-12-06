@@ -298,7 +298,6 @@ export class PtySession {
         guardedKill(-pid, signal);
         guardedKill(pid, signal);
       };
-      const exitedWithin = (ms: number): Promise<boolean> => Promise.race([this.exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), ms))]);
       // Everything started in the terminal, background jobs in their own process groups included (a shell passes
       // a hangup on to its jobs only sometimes), listed from the verified leader while it is there.
       const leader = inner();
@@ -306,10 +305,24 @@ export class PtySession {
       if (leader && !members) {
         this.closeNote ??= `${this.id}'s processes couldn't be confirmed as a session of their own, so only its program and the terminal's helper were stopped`;
       }
+      let listed: number[] = [];
       const signalAll = (signal: NodeJS.Signals): void => {
-        kill(leader !== null ? inner() : null, signal);
-        // Listed again each time: a process that ended (and whose pid went to another) is no longer among them.
-        for (const pid of members?.() ?? []) guardedKill(pid, signal);
+        // Listed before the leader is signalled, while every member still has the terminal (outside Linux they are
+        // found by it, and lose it when the leader exits), and listed again each time: one that ended, its pid
+        // perhaps another's now, is no longer among them.
+        listed = members?.() ?? [];
+        // The leader, while the helper is there: once it has exited, so has the leader.
+        if (leader !== null && !this.done) kill(inner(), signal);
+        for (const pid of listed) guardedKill(pid, signal);
+      };
+      /** Whether, within `ms`, the helper has exited and every member listed last is gone. */
+      const stoppedWithin = async (ms: number): Promise<boolean> => {
+        const until = Date.now() + ms;
+        for (;;) {
+          if (this.done && listed.every((pid) => !guardedKill(pid, 0))) return true;
+          if (Date.now() >= until) return false;
+          await new Promise((r) => setTimeout(r, 25));
+        }
       };
       // A hangup first, as when a terminal window closes; only then does the input close (a shell that read
       // end-of-file first would exit without hanging up its jobs).
@@ -319,13 +332,15 @@ export class PtySession {
       } catch {
         // closed
       }
-      if (!(await exitedWithin(300))) {
+      // Then whatever outlived the hangup (the helper, a job that ignores it) is terminated, and at last killed. The
+      // helper's group only while the helper is there: once it has exited, its pid may be another's.
+      if (!(await stoppedWithin(300))) {
         signalAll("SIGTERM");
-        kill(helper, "SIGTERM");
-        if (!(await exitedWithin(700))) {
+        if (!this.done) kill(helper, "SIGTERM");
+        if (!(await stoppedWithin(700))) {
           signalAll("SIGKILL");
-          kill(helper, "SIGKILL");
-          await exitedWithin(1000);
+          if (!this.done) kill(helper, "SIGKILL");
+          await stoppedWithin(1000);
         }
       }
     }
