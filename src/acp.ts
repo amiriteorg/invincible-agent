@@ -12,7 +12,9 @@
  * - the client's file system (fs/read_text_file, fs/write_text_file) when it offers it, so edits go through its
  *   buffers;
  * - the MCP servers session/new names (stdio and HTTP; not the older SSE transport): their tools join the session's
- *   as mcp__<server>__<tool>, and their instructions join the system prompt.
+ *   as mcp__<server>__<tool>, and their instructions join the system prompt;
+ * - slash commands, offered with available_commands_update: /compact (the conversation summarized now), /init (an
+ *   AGENTS.md written for the repository) and /review (the changes reviewed).
  *
  * Nothing but the protocol is ever written to stdout: commands write to files, notes go to stderr.
  */
@@ -28,6 +30,7 @@ import {
   PROTOCOL_VERSION,
   RequestError,
   type AgentContext,
+  type AvailableCommand,
   type ClientCapabilities,
   type ContentBlock,
   type McpServer,
@@ -42,6 +45,7 @@ import { configForModel, type AgentConfig, type PermissionMode } from "./config.
 import { Transcript, type AgentEvent, type EventSink } from "./agent/events.ts";
 import { AgentSession } from "./agent/session.ts";
 import { findInstructions } from "./agent/instructions.ts";
+import { initRequest, reviewRequest } from "./agent/prompt.ts";
 import { createProvider } from "./providers/index.ts";
 import { defaultTools } from "./tools/index.ts";
 import { localFiles } from "./tools/paths.ts";
@@ -52,7 +56,7 @@ import { mcpTools } from "./mcp/tools.ts";
 import { keptUsage, page, SessionStore, type RequestUsage, type SessionSummary, type SessionUsage, type StoredSession } from "./sessions.ts";
 import { ShellSession } from "./tools/shell.ts";
 import type { FileAccess, Permission, PermissionGate } from "./tools/types.ts";
-import { formatDuration, formatInt, preview } from "./util/text.ts";
+import { formatDuration, formatInt, plural, preview } from "./util/text.ts";
 import { imageInfo } from "./util/images.ts";
 import { MAX_IMAGE_BYTES, MAX_IMAGE_SIDE } from "./tools/files.ts";
 import type { ImageBlock } from "./providers/types.ts";
@@ -63,6 +67,42 @@ const MODES: SessionModeState["availableModes"] = [
   { id: "accept-edits", name: "Accept edits", description: "Edits run without asking; commands ask first." },
   { id: "ask", name: "Ask", description: "Edits and commands ask first." },
 ];
+
+/**
+ * The slash commands offered to the client. A prompt that starts with one runs it, the rest of its first text being
+ * the command's input (slashCommand): /init and /review give the model a request written out in full; /compact
+ * compacts the conversation, with no request.
+ */
+const COMMANDS: AvailableCommand[] = [
+  {
+    name: "compact",
+    description: "Summarize the conversation so far, keeping the last reply, to free the context window.",
+    input: { hint: "what the summary should keep (optional)" },
+  },
+  {
+    name: "init",
+    description: "Write an AGENTS.md for this repository: its layout, commands and conventions, for agents to read.",
+    input: { hint: "what else it should cover (optional)" },
+  },
+  {
+    name: "review",
+    description: "Review the changes not committed yet (or the branch's commits) for bugs, without changing anything.",
+    input: { hint: "what to review instead (optional): a commit, a branch, files" },
+  },
+];
+
+/** The requests /init and /review give the model, from the command's input. */
+const COMMAND_REQUESTS: Record<string, (input: string) => string> = { init: initRequest, review: reviewRequest };
+
+/** The slash command a prompt starts with ("/review the last commit"), and the rest of its first text: its input. */
+export function slashCommand(blocks: readonly ContentBlock[]): { name: string; input: string } | null {
+  const first = blocks[0];
+  if (first?.type !== "text") return null;
+  const match = /^\s*\/([a-z]+)(\s[\s\S]*)?$/i.exec(first.text);
+  const name = match?.[1]!.toLowerCase();
+  if (!name || !COMMANDS.some((c) => c.name === name)) return null;
+  return { name, input: (match![2] ?? "").trim() };
+}
 
 /** An event marked with its session, for a transcript shared by several. */
 const tagged = (event: AgentEvent, session: string): AgentEvent => Object.assign({ session }, event);
@@ -275,6 +315,42 @@ export async function runAcp(config: AgentConfig): Promise<number> {
     currentValue: s.model,
     options: config.models.map((m) => ({ value: m, name: m })),
   });
+
+  const commandsUpdate: SessionUpdate = { sessionUpdate: "available_commands_update", availableCommands: COMMANDS };
+
+  /** /compact: the conversation compacted now; the reply says what it came to. */
+  const compactNow = async (s: AcpSession, focus: string): Promise<{ stopReason: StopReason }> => {
+    const controller = new AbortController();
+    s.controller = controller;
+    try {
+      let done: Awaited<ReturnType<AgentSession["compact"]>> = null;
+      let reply: string;
+      let kind = "compaction";
+      try {
+        done = await s.agent.compact(controller.signal, focus);
+        if (done) {
+          reply = `Compacted: ${plural(done.summarized, "earlier message")} ${done.summarized === 1 ? "is" : "are"} summarized, and the context is about ${formatInt(done.after)} tokens (it was about ${formatInt(done.before)}).`;
+        } else {
+          reply = "Nothing to compact yet: there is one request and its reply, or less.";
+          kind = "compaction_skipped";
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return { stopReason: "cancelled" };
+        reply = `Couldn't compact the conversation, which is as it was: ${(error as Error).message}`;
+        kind = "compaction_failed";
+      }
+      // The context as it is now, estimated, until the next model request gives it.
+      if (done) s.usage = { ...s.usage, used: done.after };
+      transcript?.emit(tagged({ type: "notice", turn: 0, kind, message: reply }, s.id));
+      send(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } });
+      if (done) notify(s, usageUpdate(s.usage, s.contextWindow));
+      await s.updates;
+      return { stopReason: "end_turn" };
+    } finally {
+      s.controller = null;
+      persist(s);
+    }
+  };
 
   const bridge = (s: AcpSession): EventSink => ({
     emit(event: AgentEvent) {
@@ -533,6 +609,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
     s.client = client;
     if (replay) for (const update of stored.updates) notify(s, update);
     if (s.usage.used > 0) notify(s, usageUpdate(s.usage, s.contextWindow));
+    notify(s, commandsUpdate);
     await s.updates;
     return { modes: { currentModeId: s.mode, availableModes: MODES }, configOptions: [modelOption(s)] };
   };
@@ -553,12 +630,15 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       };
     })
     .onRequest("authenticate", () => ({}))
-    .onRequest("session/new", async ({ params }) => {
+    .onRequest("session/new", async ({ params, client }) => {
       const cwd = folder(params.cwd);
       const meta = (params._meta ?? {}) as Record<string, unknown>;
       const asked = meta.mode ?? meta.permissionMode;
       const s = await open(randomUUID(), cwd, isMode(asked) ? asked : config.mode, params.mcpServers ?? []);
+      s.client = client;
       persist(s);
+      // Its commands once the client knows its id: just after this answer, which goes out first.
+      setImmediate(() => notify(s, commandsUpdate));
       return { sessionId: s.id, modes: { currentModeId: s.mode, availableModes: MODES }, configOptions: [modelOption(s)] };
     })
     .onRequest("session/load", async ({ params, client }) => reopen("session/load", params, client))
@@ -646,7 +726,14 @@ export async function runAcp(config: AgentConfig): Promise<number> {
         send(s, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: `${s.notices.map((n) => `[${n}]`).join("\n")}\n` } });
         s.notices = [];
       }
-      const { text: request, images } = promptParts(params.prompt, s.images);
+      const command = slashCommand(params.prompt);
+      if (command?.name === "compact") {
+        for (const block of params.prompt) remember(s, { sessionUpdate: "user_message_chunk", content: block });
+        return compactNow(s, command.input);
+      }
+      // /init and /review: the client is shown what the user typed, and the model is given the request in full.
+      const blocks = command ? [{ type: "text" as const, text: COMMAND_REQUESTS[command.name]!(command.input) }, ...params.prompt.slice(1)] : params.prompt;
+      const { text: request, images } = promptParts(blocks, s.images);
       if (!request && !images.length) return { stopReason: "end_turn" };
       for (const block of params.prompt) remember(s, { sessionUpdate: "user_message_chunk", content: block });
       const controller = new AbortController();

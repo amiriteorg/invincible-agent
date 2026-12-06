@@ -14,7 +14,8 @@ import { lastToolResult, openAIMessages, startFakeModel, type FakeModel, type Re
 import { png } from "./helpers/images.ts";
 import { startHttpMcp, STDIO_FIXTURE } from "./helpers/mcp.ts";
 import { CLI, modelArgs, ROOT, tempDir, testEnv } from "./helpers/run.ts";
-import { promptParts } from "../src/acp.ts";
+import { promptParts, slashCommand } from "../src/acp.ts";
+import { SUMMARY_SYSTEM } from "../src/agent/prompt.ts";
 
 interface Harness {
   /** What initialize answered. */
@@ -292,11 +293,11 @@ describe("ACP", () => {
         const loaded = await agent.request("session/load", { sessionId: id, cwd: work, mcpServers: [] });
         assert.equal(loaded.modes?.currentModeId, "accept-edits", "the session's mode is kept");
         // Shown again, before the answer: the prompt, the reply, the tool calls and their results, the last reply, and
-        // where the usage stands.
+        // where the usage stands; then the session's commands.
         const replay = h.updates.map((n) => n.update as unknown as Record<string, unknown>);
         assert.deepEqual(
           replay.map((u) => u.sessionUpdate),
-          ["user_message_chunk", "agent_message_chunk", "tool_call", "tool_call_update", "tool_call", "tool_call_update", "agent_message_chunk", "usage_update"],
+          ["user_message_chunk", "agent_message_chunk", "tool_call", "tool_call_update", "tool_call", "tool_call_update", "agent_message_chunk", "usage_update", "available_commands_update"],
         );
         assert.equal(replay[7]!.used, 1050, "the last request's prompt and reply");
         assert.deepEqual(replay[0]!.content, { type: "text", text: "Write a.txt saying hello." });
@@ -448,8 +449,8 @@ describe("ACP", () => {
         assert.equal(resumed.configOptions?.[0]?.currentValue, "fake-model", "and its model, as a config option");
         assert.deepEqual(
           h.updates.map((n) => (n.update as unknown as Record<string, unknown>).sessionUpdate),
-          ["usage_update"],
-          "none of the conversation is shown again, only where its usage stands",
+          ["usage_update", "available_commands_update"],
+          "none of the conversation is shown again: only where its usage stands, and the session's commands",
         );
         assert.equal((await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: "What did you do?" }] })).stopReason, "end_turn", h.stderr());
         if (second.errors.length) throw second.errors[0];
@@ -678,6 +679,104 @@ describe("ACP", () => {
         assert.equal(result.stopReason, "end_turn", h.stderr());
       });
       if (model.errors.length) throw model.errors[0];
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("takes a prompt for a slash command only when its first text starts with one of the commands' names", () => {
+    const text = (t: string) => [{ type: "text" as const, text: t }];
+    assert.deepEqual(slashCommand(text("/compact")), { name: "compact", input: "" });
+    assert.deepEqual(slashCommand(text("  /Review  the last\ncommit ")), { name: "review", input: "the last\ncommit" });
+    assert.deepEqual(slashCommand([...text("/init"), { type: "resource_link", uri: "file:///a.md", name: "a.md" }]), { name: "init", input: "" });
+    for (const other of ["/reviews", "/review/x", "/usr/bin/env is missing", "please /review", "/ review", ""]) assert.equal(slashCommand(text(other)), null, other);
+    assert.equal(slashCommand([{ type: "resource_link", uri: "file:///a.md", name: "a.md" }, ...text("/review")]), null, "only at the prompt's start");
+  });
+
+  it("offers /compact, /init and /review: /init and /review ask the model in full, /compact summarizes the conversation", async () => {
+    const work = join(dir.path, "commands");
+    mkdirSync(work);
+    const userText = (req: RecordedRequest): string[] =>
+      openAIMessages(req)
+        .filter((m) => m.role === "user")
+        .map((m) => String(m.content));
+    const model = await startFakeModel("openai", [
+      (req) => {
+        const [request] = userText(req);
+        assert.match(request!, /^Review /, "the review's request, written out");
+        assert.match(request!, /the last commit/, "with what the user said to review");
+        assert.match(request!, /Don't change any files/);
+        return { text: "One bug, in a.ts." };
+      },
+      (req) => {
+        assert.equal(userText(req).at(-1), "/initialize the database", "not one of the commands: sent as it is");
+        return { text: "Initialized." };
+      },
+      // The first /compact: its summary fails.
+      { status: 400, body: JSON.stringify({ error: { message: "summary refused (fake)" } }) },
+      (req) => {
+        assert.equal(req.body.tools, undefined, "the summary's request has no tools");
+        const [system, user] = openAIMessages(req);
+        assert.equal(system!.content, SUMMARY_SYSTEM);
+        assert.match(String(user!.content), /One bug, in a\.ts\./, "what came before the last reply is summarized");
+        assert.doesNotMatch(String(user!.content), /Initialized\./, "the last reply isn't: it is kept");
+        assert.match(String(user!.content), /keep the file names/, "and the summary keeps what the user asked");
+        return { text: "SUMMARY: a review found one bug, in a.ts.", usage: { input: 90_000, output: 100 } };
+      },
+      (req) => {
+        const messages = openAIMessages(req).filter((m) => m.role !== "system");
+        assert.deepEqual(
+          messages.map((m) => m.role),
+          ["user", "assistant", "user"],
+          "the summary, the last reply, and the new request: the roles still alternate",
+        );
+        assert.match(String(messages[0]!.content), /^\[The conversation so far was compacted at the user's request\.\][\s\S]*SUMMARY: a review found one bug/);
+        assert.equal(messages[1]!.content, "Initialized.");
+        assert.equal(messages[2]!.content, "What next?");
+        return { text: "Fix the bug." };
+      },
+    ]);
+    try {
+      await withAgent(model, {}, async (agent, h) => {
+        const { sessionId } = await agent.request("session/new", { cwd: work, mcpServers: [] });
+        // Offered once the client has the session's id: just after the answer.
+        for (const until = Date.now() + 5000; !updatesOf(h, "available_commands_update").length && Date.now() < until; ) await new Promise((r) => setTimeout(r, 20));
+        const offered = h.updates.filter((n) => n.update.sessionUpdate === "available_commands_update");
+        assert.equal(offered.length, 1, "offered once");
+        assert.equal(offered[0]!.sessionId, sessionId);
+        const commands = (offered[0]!.update as { availableCommands: { name: string; description: string; input?: { hint: string } | null }[] }).availableCommands;
+        assert.deepEqual(
+          commands.map((c) => c.name),
+          ["compact", "init", "review"],
+        );
+        assert.ok(
+          commands.every((c) => c.description.length > 20 && (c.input?.hint.length ?? 0) > 5),
+          "each one described, and its input hinted",
+        );
+        const prompt = async (text: string): Promise<string> => {
+          const shown = updatesOf(h, "agent_message_chunk").length;
+          const result = await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
+          assert.equal(result.stopReason, "end_turn", h.stderr());
+          return updatesOf(h, "agent_message_chunk")
+            .slice(shown)
+            .map((u) => (u.content as { text: string }).text)
+            .join("");
+        };
+        assert.match(await prompt("/compact"), /^Nothing to compact yet/);
+        assert.equal(model.requests.length, 0, "and the model isn't asked");
+        assert.equal(await prompt("/review the last commit"), "One bug, in a.ts.");
+        assert.equal(await prompt("/initialize the database"), "Initialized.");
+        assert.match(await prompt("/compact"), /^Couldn't compact the conversation, which is as it was: .*summary refused \(fake\)/);
+        const usageBefore = updatesOf(h, "usage_update").length;
+        assert.match(await prompt("  /compact keep the file names"), /^Compacted: 3 earlier messages are summarized/, "the same three: the failed one changed nothing");
+        const usage = updatesOf(h, "usage_update").slice(usageBefore);
+        assert.equal(usage.length, 2, "the summary's request, then the context as it is now");
+        assert.equal(usage[0]!.used, 90_100);
+        assert.equal((usage[0]!._meta as Record<string, { input_tokens: number }>)["invincible-agent/request"]!.input_tokens, 90_000, "the summary's request, priced and reported as any other");
+        assert.ok(!usage[1]!._meta && Number(usage[1]!.used) > 0 && Number(usage[1]!.used) < 90_100, `the compacted context: ${usage[1]!.used}`);
+        assert.equal(await prompt("What next?"), "Fix the bug.");
+        if (model.errors.length) throw model.errors[0];
+      });
     } finally {
       await model.close();
     }

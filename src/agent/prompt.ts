@@ -121,7 +121,8 @@ Fix whatever doesn't hold and check it again. When everything holds, give your f
 export const SUMMARY_SYSTEM =
   "You summarize the work of an AI coding agent so that it can continue with a fresh context. You are precise and factual, and you keep every detail the agent needs to continue: exact names, paths, commands, errors.";
 
-export function summaryRequest(transcript: string): string {
+/** The summarizer's request; `focus` is what the user asked it to keep, when they asked for the compaction (/compact). */
+export function summaryRequest(transcript: string, focus = ""): string {
   return `Here is the transcript of an AI coding agent's work so far:
 
 <transcript>
@@ -136,5 +137,36 @@ Write a summary that lets the agent continue the task without the transcript. In
 5. The commands that matter and their results; the latest errors or test failures, quoted exactly.
 6. Decisions made, and approaches that failed (so they are not repeated).
 7. The immediate next step.
-Write plain text, at most 1,500 words. Don't call tools.`;
+${focus ? `The user asked for this summary, and for it to keep above all: ${focus}\n` : ""}Write plain text, at most 1,500 words. Don't call tools.`;
+}
+
+/** /init's request: an AGENTS.md for the repository, from what the agent finds in it; `input` is what the user added. */
+export function initRequest(input: string): string {
+  return `Write an AGENTS.md file at the root of this repository (in the working directory, if it isn't in one): the instructions an AI coding agent reads before it works here.
+
+Look at the repository first: its layout, its build and test configuration, its CI, its README and contributing notes. Write only what you found there and checked.
+
+Cover, briefly:
+- what the project is, and where its code, tests and docs are;
+- the exact commands to install, build, lint and test it, and to run a single test;
+- the conventions a newcomer would get wrong: style, naming, error handling, the patterns to reuse;
+- what to leave alone: generated files, vendored code, anything that needs care.
+
+If there is an AGENTS.md already, improve it: keep what is still true, fix what isn't, add what is missing. Fold in what is useful from a CLAUDE.md, .cursorrules, .github/copilot-instructions.md or the like. Keep it short, a few hundred words of plain Markdown, and change no other file.${input ? `\n\nThe user adds: ${input}` : ""}`;
+}
+
+/** /review's request: the changes not committed yet (or the branch's), or what the user names in `input`; no file changed. */
+export function reviewRequest(input: string): string {
+  const what = input
+    ? `this: ${input}`
+    : "the changes not committed yet (staged, unstaged and new files) or, if there are none, the current branch's commits that aren't on its upstream or main branch";
+  return `Review ${what}.
+
+Read the changed code, and as much of the code around it as you need to judge it. Look for:
+- bugs: wrong logic, cases and errors not handled, races, leaks, behavior changed that the code calling it relies on;
+- security problems: unsafe handling of input, paths or commands, secrets in the code;
+- tests missing, or wrong, for what changed;
+- anything against the project's conventions or its AGENTS.md.
+
+Report what you find, the most serious first: for each, the file and line, what is wrong, and a fix. Say how sure you are where you aren't sure. If there is nothing worth fixing, say so. Don't change any files: this is a review.`;
 }
