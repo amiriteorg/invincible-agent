@@ -9,8 +9,8 @@ import { defaultTools } from "../src/tools/index.ts";
 import { localFiles } from "../src/tools/paths.ts";
 import { ShellSession } from "../src/tools/shell.ts";
 import { newWorkState, type PermissionGate, type ToolContext, type ToolResult } from "../src/tools/types.ts";
-import { png, pngHeader } from "./helpers/images.ts";
-import { ROOT, tempDir } from "./helpers/run.ts";
+import { IMAGE_FIXTURES, png, pngHeader } from "./helpers/images.ts";
+import { tempDir } from "./helpers/run.ts";
 
 const registry = defaultTools();
 let dir: ReturnType<typeof tempDir>;
@@ -95,8 +95,20 @@ describe("read", () => {
     assert.match((await call("read", { path: "wide.png" }, context({ images: true }))).content, /9000×20 PNG image .*too large to show/);
   });
 
+  it("asks for a smaller copy of an image over 2576 pixels a side, the most a current model is shown", async () => {
+    writeFileSync(join(dir.path, "tall.png"), Buffer.concat([pngHeader(20, 3000), Buffer.alloc(100)]));
+    const tall = await call("read", { path: "tall.png" }, context({ images: true }));
+    assert.ok(tall.isError);
+    assert.equal(
+      tall.content,
+      "tall.png is a 20×3000 PNG image too large to show (more than 2576 pixels a side): make a smaller copy, at most 2576 pixels a side (python3 with PIL: Image.thumbnail((2576, 2576)); ffmpeg -i in -vf scale=2576:2576:force_original_aspect_ratio=decrease out.png; convert in -resize 2576x2576 out.png), and read that.",
+    );
+    writeFileSync(join(dir.path, "edge.png"), Buffer.concat([pngHeader(2576, 10), Buffer.alloc(100)]));
+    assert.equal((await call("read", { path: "edge.png" }, context({ images: true }))).isError, false, "2576 itself is shown");
+  });
+
   it("shows a real JPEG, progressive, as an image of its kind and size, byte for byte", async () => {
-    const file = readFileSync(join(ROOT, "test", "fixtures", "images", "progressive.jpg"));
+    const file = readFileSync(join(IMAGE_FIXTURES, "progressive.jpg"));
     writeFileSync(join(dir.path, "photo.jpg"), file);
     const shown = await call("read", { path: "photo.jpg" }, context({ images: true }));
     assert.equal(shown.content, `photo.jpg: a 20×10 JPEG image (${file.length} bytes), shown below.`);

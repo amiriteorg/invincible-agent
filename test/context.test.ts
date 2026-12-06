@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { dropOldImages, historyChars, isGarbled, keepFrom, messageChars, pruneToolResults, renderTranscript, TokenEstimator } from "../src/agent/context.ts";
+import { dropOldImages, historyChars, imageTokens, isGarbled, keepFrom, messageChars, pruneToolResults, renderTranscript, TokenEstimator } from "../src/agent/context.ts";
 import type { ChatMessage } from "../src/providers/types.ts";
 import { cleanTerminalOutput, collapseRepeatedLines, formatDuration, truncateMiddle } from "../src/util/text.ts";
 import { globToRegExp } from "../src/util/glob.ts";
@@ -112,6 +112,29 @@ describe("images in the history", () => {
     assert.deepEqual(kept, ["2", "3", "4"]);
     assert.match(String(messages[1]!.content), /^img1\.png: a 1000×1000 PNG image\n\[the image was dropped from the conversation to save context; read the file again to see it\]$/);
     assert.equal(dropOldImages(messages, 3), 0, "nothing more to drop");
+  });
+
+  it("cost what Anthropic's high-resolution tier bills: ⌈w/28⌉ × ⌈h/28⌉ once scaled to 2576 px, at most 4784", () => {
+    // The vision page's own examples; DeepSeek publishes none, and over-counting only compacts early.
+    assert.equal(imageTokens(200, 200), 64);
+    assert.equal(imageTokens(1000, 1000), 1296);
+    assert.equal(imageTokens(1920, 1080), 2691);
+    assert.equal(imageTokens(3840, 2160), 4784, "scaled to 2576×1449");
+    assert.equal(imageTokens(4000, 4000), 4784, "the most an image costs");
+    assert.equal(imageTokens(10, 10), 1);
+  });
+
+  it("are kept within a total size as well as a count, newest first, so a request stays far below the APIs' limits", () => {
+    const big = (n: number): ChatMessage => ({ role: "tool", toolCallId: String(n), name: "read", content: `img${n}.png`, images: [{ mediaType: "image/png", data: "A".repeat(6_000_000), width: 2000, height: 2000 }] });
+    const messages: ChatMessage[] = [{ role: "user", content: "task" }, big(1), big(2), big(3)];
+    assert.equal(dropOldImages(messages, 4, 12_000_000), 1, "two of 6 MB fit in 12 MB; the oldest goes");
+    assert.deepEqual(messages.filter((m) => m.role === "tool" && m.images?.length).map((m) => (m as { toolCallId: string }).toolCallId), ["2", "3"]);
+  });
+
+  it("are never many in one request: 25 read at once leave the newest 4, under the 20 above which every image must be 3000 px or less", () => {
+    const messages: ChatMessage[] = [{ role: "user", content: "task" }, ...Array.from({ length: 25 }, (_, i) => shown(i + 1))];
+    dropOldImages(messages, 4);
+    assert.equal(messages.filter((m) => m.role === "tool" && m.images?.length).length, 4);
   });
 
   it("go when old results are pruned, and show in the summarizer's transcript as a note", () => {

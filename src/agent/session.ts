@@ -97,8 +97,9 @@ interface Outcome {
   images?: ImageBlock[];
 }
 
-/** Images kept in the history: older ones are dropped, with a note to read the file again. */
+/** Images kept in the history, and their base64 in all: older ones are dropped, with a note to read the file again. */
 const IMAGES_KEPT = 4;
+const IMAGE_BYTES_KEPT = 12 * 1024 * 1024;
 
 export const usageTotals = (u: Usage): UsageTotals => ({
   input_tokens: u.inputTokens,
@@ -332,7 +333,7 @@ export class AgentSession {
           const note = i === outcomes.length - 1 ? this.budgetNote(deadline, options.timeoutMs, request) : "";
           this.messages.push({ role: "tool", toolCallId: o.id, name: o.name, content: `${o.content}${note}`, ...(o.isError ? { isError: true } : {}), ...(o.images?.length ? { images: o.images } : {}) });
         });
-        if (outcomes.some((o) => o.images?.length)) dropOldImages(this.messages, IMAGES_KEPT);
+        if (outcomes.some((o) => o.images?.length)) dropOldImages(this.messages, IMAGES_KEPT, IMAGE_BYTES_KEPT);
         continue;
       }
 
