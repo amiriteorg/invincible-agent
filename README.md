@@ -125,7 +125,8 @@ an error the retries couldn't fix, a refusal, cancelled); `2` a usage error, fou
 
 **The transcript** (`--transcript`) has every event above plus `system` (the prompt and tools), `model_request` and
 `model_response` (the model's text, reasoning and raw tool calls), each with `seq` and `t_ms`. Given the same model
-replies and tool output, two transcripts differ only in `t_ms`, `ms` and `elapsed_ms`.
+replies and tool output, two transcripts differ only in `t_ms`, `ms` and `elapsed_ms`. It is written readable by its
+owner only (mode 0600), since it holds command output and file contents.
 
 **Background processes** started with `run_in_background` outlive a headless run (a server the task asked for must
 still be up when the task is checked); a `notice` of kind `background_jobs` lists them before `final`.

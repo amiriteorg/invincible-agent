@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { Transcript } from "../src/agent/events.ts";
 import { resolveConfig, UsageError } from "../src/config.ts";
 import { VERSION } from "../src/version.ts";
 import { ROOT, runCli, testEnv } from "./helpers/run.ts";
@@ -20,6 +22,25 @@ describe("the command line", () => {
 
   it("keeps its version the same as package.json's", () => {
     assert.equal(JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version, VERSION);
+  });
+
+  it("writes the transcript for its owner only (0600), even over an existing file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ia-test-"));
+    try {
+      const fresh = join(dir, "fresh.jsonl");
+      const t = new Transcript(fresh);
+      t.emit({ type: "notice", turn: 0, kind: "test", message: "x" });
+      t.close();
+      assert.equal(statSync(fresh).mode & 0o777, 0o600);
+      const old = join(dir, "old.jsonl");
+      writeFileSync(old, "stale\n");
+      chmodSync(old, 0o644);
+      new Transcript(old).close();
+      assert.equal(statSync(old).mode & 0o777, 0o600);
+      assert.equal(readFileSync(old, "utf8"), "", "and it starts afresh");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("exits 2 on usage errors, before calling a model", async () => {

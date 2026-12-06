@@ -3,7 +3,7 @@
  * detail), on stderr for a person, and over ACP. The JSON forms are a contract the benchmark rig reads; fields are
  * added, never renamed or removed.
  */
-import { closeSync, openSync, writeSync } from "node:fs";
+import { closeSync, fchmodSync, openSync, writeSync } from "node:fs";
 import type { PlanItem } from "../tools/types.ts";
 import { formatDuration, formatInt, preview } from "../util/text.ts";
 
@@ -179,7 +179,10 @@ export class Transcript implements EventSink {
   private readonly started = Date.now();
 
   constructor(path: string) {
-    this.fd = openSync(path, "w");
+    // Readable by its owner only: it holds command output and file contents. A file that was there keeps no
+    // wider mode than this.
+    this.fd = openSync(path, "w", 0o600);
+    fchmodSync(this.fd, 0o600);
   }
 
   emit(event: AgentEvent): void {
