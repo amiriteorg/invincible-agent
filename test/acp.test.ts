@@ -14,6 +14,7 @@ import { lastToolResult, openAIMessages, startFakeModel, type FakeModel, type Re
 import { png } from "./helpers/images.ts";
 import { startHttpMcp, STDIO_FIXTURE } from "./helpers/mcp.ts";
 import { CLI, modelArgs, ROOT, tempDir, testEnv } from "./helpers/run.ts";
+import { promptParts } from "../src/acp.ts";
 
 interface Harness {
   /** What initialize answered. */
@@ -614,6 +615,14 @@ describe("ACP", () => {
     } finally {
       await switched.close();
     }
+  });
+
+  it("refuses an attached image too large on its base64 length, before decoding it", () => {
+    // Not base64 at all: decoded, it would be nothing at all, and the note would say it isn't an image.
+    const huge = "!".repeat(5_100_000);
+    const { text, images } = promptParts([{ type: "text", text: "Look." }, { type: "image", mimeType: "image/png", data: huge }], true);
+    assert.deepEqual(images, []);
+    assert.equal(text, "Look.\n\n[An image was attached that can't be shown: it is about 3,825,000 bytes, more than the 3,750,000 an image may be.]");
   });
 
   it("shows a model that takes images those attached to a prompt, and the read tool's; says why one can't be shown", async () => {

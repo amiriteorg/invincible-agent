@@ -114,6 +114,9 @@ export function promptText(blocks: readonly ContentBlock[]): string {
 /** An attached image as the model is shown it, or why it can't be: the read tool's formats and limits hold. */
 function attachedImage(block: { data?: string; mimeType?: string; uri?: string | null }): ImageBlock | string {
   if (!block.data) return block.uri ? `only a link to it was given (${block.uri})` : "it holds no data";
+  // Every 4 characters of base64 are at most 3 bytes: one too large is refused before it is decoded.
+  const most = Math.floor(block.data.length / 4) * 3;
+  if (most > MAX_IMAGE_BYTES) return `it is about ${formatInt(most)} bytes, more than the ${formatInt(MAX_IMAGE_BYTES)} an image may be`;
   const bytes = Buffer.from(block.data, "base64");
   const info = imageInfo(bytes);
   if (!info) return `it isn't a PNG, JPEG, GIF or WebP image (${block.mimeType ?? "no type given"})`;
