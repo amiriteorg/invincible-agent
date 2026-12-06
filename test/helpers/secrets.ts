@@ -13,4 +13,6 @@ export const FAKE = {
   pypi: ["pypi-", "AgE", "F".repeat(60)].join(""),
   jwt: ["eyJ", "F".repeat(20), ".eyJ", "F".repeat(20), ".", "F".repeat(20)].join(""),
   key: ["-----BEGIN ", "OPENSSH PRIVATE KEY-----\nFAKEFAKEFAKE\n-----END OPENSSH PRIVATE KEY-----"].join(""),
+  /** A key's first 4 lines, as `head -n 4` shows them: no END line. */
+  keyHead: [["-----BEGIN ", "OPENSSH PRIVATE KEY-----"].join(""), ...["A", "B", "C"].map((c) => `FAKE${c}`.repeat(14))].join("\n"),
 };

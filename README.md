@@ -133,11 +133,14 @@ them.
 tool's answer, an edit's diff) are masked before the model, the client, the transcript or a kept session sees them:
 `[secret masked: GitHub token]`. That covers two kinds:
 - the values the agent knows are secret: its API key, and those of the key variables it hides from commands;
-- tokens of a well-known format: private key blocks, AWS access key ids and `aws_secret_access_key` values, GitHub,
-  GitLab, Slack, Stripe live, Google, Anthropic, OpenAI-style `sk-…`, npm and PyPI tokens, and JSON web tokens.
+- tokens of a well-known format: private key blocks (to the end of the text when their END line isn't shown, as with
+  `head -n 5`), AWS access key ids and `aws_secret_access_key` values, GitHub, GitLab, Slack, Stripe live, Google,
+  Anthropic, OpenAI-style `sk-…`, npm and PyPI tokens, and JSON web tokens.
 
 What only looks random (a hash, a UUID, base64 data) and a plain password aren't recognized. Commands still run with
-the real values, so a key can be moved with the shell (`cp key.txt …`) without the model seeing it.
+the real values, so a key can be moved with the shell (`cp key.txt …`) without the model seeing it. `write`, `edit` and
+`apply_patch` refuse text holding `[secret masked:`, which would put the placeholder in a file in place of the real
+value: the model is told to edit around that line.
 `INVINCIBLE_AGENT_MASK_SECRETS=on|off` sets it; by default it is on in ACP and off in headless runs, where a task may
 need to see a key it is given.
 

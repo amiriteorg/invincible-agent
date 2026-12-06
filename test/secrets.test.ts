@@ -32,6 +32,12 @@ describe("secret masking", () => {
     assert.equal(mask(secret), "aws_secret_access_key = [secret masked: AWS secret access key]", "the value, not its name");
   });
 
+  it("masks a private key from its BEGIN line to its END line, or to the end of the text when the END isn't shown", () => {
+    assert.equal(mask(FAKE.keyHead), "[secret masked: private key]", "a key's first 4 lines");
+    assert.equal(mask(`$ head -n 4 id_ed25519\n${FAKE.keyHead}\n`), "$ head -n 4 id_ed25519\n[secret masked: private key]");
+    assert.equal(mask(`${FAKE.key}\nafter`), "[secret masked: private key]\nafter", "with its END: to that line, no further");
+  });
+
   it("masks the values it knows, 8 characters or more, wherever they are", () => {
     assert.equal(mask("token=known-secret-value-123; again known-secret-value-123"), "token=[secret masked: a key from the environment]; again [secret masked: a key from the environment]");
     assert.equal(mask("short stays"), "short stays", "a value under 8 characters isn't taken for a secret");

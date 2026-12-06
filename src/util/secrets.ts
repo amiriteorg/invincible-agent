@@ -6,7 +6,8 @@
 
 /** Tokens of a well-known format, by kind: the most specific first. */
 const PATTERNS: readonly (readonly [kind: string, pattern: RegExp])[] = [
-  ["private key", /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/g],
+  // To its END line, or to the end of the text when that isn't shown (head -n 5, a pager, a cut upstream).
+  ["private key", /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|$)/g],
   ["AWS access key id", /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g],
   ["GitHub token", /\bgh[pousr]_[A-Za-z0-9]{36,255}\b/g],
   ["GitHub token", /\bgithub_pat_[A-Za-z0-9_]{50,255}\b/g],
@@ -24,7 +25,17 @@ const PATTERNS: readonly (readonly [kind: string, pattern: RegExp])[] = [
 /** An AWS secret access key in an assignment (aws_secret_access_key = …): the value, not the name. */
 const AWS_SECRET = /(aws_secret_access_key\s*[=:]\s*["']?)[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+])/gi;
 
-const masked = (kind: string): string => `[secret masked: ${kind}]`;
+const MASKED = "[secret masked:";
+const masked = (kind: string): string => `${MASKED} ${kind}]`;
+
+/**
+ * Why a file tool won't write what it was given, or null: some of it holds a masked secret, and writing that would
+ * put the placeholder on disk in place of the real value.
+ */
+export function writesMaskedSecret(...texts: string[]): string | null {
+  if (!texts.some((text) => text.includes(MASKED))) return null;
+  return `"${MASKED} …]" stands for a secret in this file, a secret you can't see: writing it would put the placeholder in the file in place of the real value. Edit around it: leave that line as it is, and change the rest with edits that don't include it, not by writing the whole file.`;
+}
 
 /**
  * A function that masks credentials in a text: each of `known` (values of 8 characters or more), and every token of
