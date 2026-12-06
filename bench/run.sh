@@ -30,6 +30,10 @@
 # bench/compose/debian-archive.yaml); each run records the ones it used.
 # INVBENCH_BLOCK_BENCHMARK=1: keep task containers away from the benchmark's own sources through
 # the rig's filter (bench/filter.sh up first); the run records the filter's config hash.
+# INVBENCH_NONINTERACTIVE=1: every harness in its documented headless settings, so that nothing waits
+# for an answer no one can give (opencode: web search off, all permissions allowed, its question
+# tool denied; claude-code: removals no longer need approval; goose: GOOSE_MODE=auto). The others
+# never ask in the way the rig runs them. Recorded in the run's metadata.
 # INVBENCH_INSTALL_CACHE=1: the installs that download from GitHub in every task container (nvm for
 # opencode and invincible-agent, the Goose CLI) take those files from the rig's cache instead
 # (bench/setup-ultra.sh --install-cache); the run records the cache lock's hash
@@ -104,6 +108,25 @@ case $HARNESS in
   invincible-agent) AGENT=invbench.agents.invincible:InvincibleAgent ROUTE=openai ;;
   *) die "unknown harness '$HARNESS' (see --help)" ;;
 esac
+
+# Headless settings (INVBENCH_NONINTERACTIVE=1), documented by each harness; see README.
+NONINTERACTIVE_RECORD=""
+if [[ ${INVBENCH_NONINTERACTIVE:-0} != 1 ]]; then
+  unset INVBENCH_NONINTERACTIVE    # only "1" turns it on, and then the run records it
+else
+  case $HARNESS in
+    opencode)    # invbench.agents.opencode reads INVBENCH_NONINTERACTIVE itself
+                 NONINTERACTIVE_RECORD="websearch off (needs a provider account), all permissions allowed, question tool denied; Harbor's --auto" ;;
+    claude-code) AGENT_ARGS+=(--ae CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1)
+                 NONINTERACTIVE_RECORD="Harbor's --print --permission-mode=bypassPermissions, plus CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1 (removals need no approval)" ;;
+    goose)       AGENT_ARGS+=(--ae GOOSE_MODE=auto)
+                 NONINTERACTIVE_RECORD="GOOSE_MODE=auto (its default, now explicit)" ;;
+    droid)       NONINTERACTIVE_RECORD="droid exec --skip-permissions-unsafe (as always)" ;;
+    dsh)         NONINTERACTIVE_RECORD="sdk-minimal profile: danger-full-access, no approval requests, no question tool (as always)" ;;
+    invincible-agent) NONINTERACTIVE_RECORD="-p headless mode allows every action, --allow-outside (as always)" ;;
+    terminus-2)  NONINTERACTIVE_RECORD="no permission system (as always)" ;;
+  esac
+fi
 
 # ------------------------------------------------------------------------------------ model
 # Each provider: where its key lives on the host, the variable Harbor reads it from, and its
@@ -321,10 +344,11 @@ git -C "$REPO_DIR" diff --quiet HEAD -- bench 2>/dev/null || rig_commit="$rig_co
 "$VENV/bin/python" -I - "$JOB_DIR/invbench-run.json" "$HARNESS" "$AGENT" "$MODEL" "$ROUTE" \
   "$DATASET" "$REGISTRY" "$TASK_LABEL" "$CONCURRENCY" "$("$HARBOR" --version 2>/dev/null | tail -n 1)" \
   "$rig_commit" "$(hostname -s)" "$AGENT_COMMIT" "$STARTED" "$FINISHED" "$rc" \
-  "$(IFS=:; echo "${EXTRA_COMPOSE[*]}")" "$BLOCK_RECORD" "$CACHE_RECORD" <<'EOF'
+  "$(IFS=:; echo "${EXTRA_COMPOSE[*]}")" "$BLOCK_RECORD" "$CACHE_RECORD" "$NONINTERACTIVE_RECORD" <<'EOF'
 import json, sys
 (out, harness, agent, model, route, dataset, registry, tasks, concurrency, harbor_version,
- rig_commit, host, agent_commit, started, finished, rc, extra_compose, block, cache) = sys.argv[1:]
+ rig_commit, host, agent_commit, started, finished, rc, extra_compose, block, cache,
+ noninteractive) = sys.argv[1:]
 with open(registry, encoding="utf-8") as fh:
     dataset_commit = json.load(fh)[0]["tasks"][0]["git_commit_id"]
 record = {
@@ -336,6 +360,7 @@ record = {
     "extra_compose": [p for p in extra_compose.split(":") if p],
     "benchmark_block": block or None,
     "install_cache": cache or None,
+    "noninteractive": noninteractive or None,
 }
 with open(out, "w", encoding="utf-8") as fh:
     json.dump(record, fh, indent=2)

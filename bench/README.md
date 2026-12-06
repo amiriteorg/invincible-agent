@@ -83,7 +83,8 @@ into each task container.
 **OpenCode** is Harbor's `opencode-v2` adapter unchanged except for one sum: OpenCode reports
 reasoning tokens apart from output tokens, Harbor 0.28.0 drops them, and DeepSeek bills them as
 output. On one `fix-git` run that left 2,244 of 4,016 output tokens uncounted. With the install
-cache on, nvm comes from the cache (see "Install cache").
+cache on, nvm comes from the cache (see "Install cache"), and with `INVBENCH_NONINTERACTIVE=1` it
+gets OpenCode's headless settings (see "Headless settings").
 
 **Goose** is pinned to v1.61.1: the v1.62.0 release (4 Dec 2026) ships only `goose-acp` binaries,
 without the CLI or its install script. Its wrapper is Harbor's adapter unchanged unless the
@@ -219,8 +220,9 @@ what an agent can do keeps them out of reach, the same for every harness:
 
 ```sh
 bench/filter.sh up && bench/filter.sh test         # the filter, and proof that it blocks
-export INVBENCH_BLOCK_BENCHMARK=1                   # every run below goes through it
-export INVBENCH_INSTALL_CACHE=1                     # and installs its harnesses without GitHub
+export INVBENCH_BLOCK_BENCHMARK=1                   # every run below goes through it,
+export INVBENCH_INSTALL_CACHE=1                     # installs its harnesses without GitHub
+export INVBENCH_NONINTERACTIVE=1                    # and runs them fully headless (below)
 
 # Tasks broken by Debian bullseye's move to archive.debian.org (plus a transient verifier failure):
 INVBENCH_EXTRA_COMPOSE=bench/compose/debian-archive.yaml bench/compare.sh deepseek/deepseek-flash \
@@ -247,6 +249,25 @@ pass through it (task containers carry no GitHub token; the model API never goes
 trial's refused requests are written to `<trial>/blocked-requests.log` and counted in its
 summary, and every summary still carries the contamination scan, so an agent that finds a way
 around the block is flagged, not counted.
+
+## Headless settings
+
+Every harness here runs headless: no one can answer a question or approve a tool call. Some still
+ask, and a headless run then refuses or cancels the request. With `INVBENCH_NONINTERACTIVE=1`, each
+harness gets its documented settings so that nothing asks; the run records them (`noninteractive`
+in `invbench-run.json` and the summary):
+
+| Harness | Asks for anything otherwise? | With `INVBENCH_NONINTERACTIVE=1` |
+|---|---|---|
+| OpenCode | Its web search needs a search provider account; without one its first search asks the user to pick a provider, the run cancels it, and OpenCode exits 1 at the end ("Cancelled a request for input this run cannot answer: Web Search"). Its `question` tool fails when called headless. | `"websearch": false`, every permission allowed, `question` denied, which also takes it out of the tools the model is offered ([permissions](https://opencode.ai/docs/permissions/), [web search](https://opencode.ai/docs/websearch/)). Web fetch stays on. Harbor already passes `--auto`. |
+| Claude Code | `--print --permission-mode=bypassPermissions` still asks before deletions it cannot rule out as dangerous; headless, those are refused and the run goes on (4 commands in 2 of 89 trials on 6 December). | `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1` ([permission modes](https://code.claude.com/docs/en/permission-modes.md)) |
+| Goose | No: `GOOSE_MODE` defaults to `auto` ([environment variables](https://goose-docs.ai/docs/guides/environment-variables)). | `GOOSE_MODE=auto`, explicit |
+| Droid | No: `droid exec --skip-permissions-unsafe`. | unchanged |
+| DeepSeek Harness | No: `sdk-minimal` pins `danger-full-access`, sends no approval requests and has no question tool. | unchanged |
+| Invincible-agent | No: `-p` allows every action; `--allow-outside` lifts the working-directory limit. | unchanged |
+| Terminus 2 | No permission system. | unchanged |
+
+Off by default, so a re-run can match the 6 December run, which used Harbor's adapters as they are.
 
 ## Install cache
 
