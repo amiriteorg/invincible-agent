@@ -1,0 +1,601 @@
+/**
+ * The loop. One session is one conversation (a headless run, or an ACP session with many prompts); each `run` takes
+ * a request and works until the model finishes, the turns or time run out, or it is cancelled.
+ *
+ * What keeps a run going on open models:
+ * - tool calls written as text are recovered; malformed calls are repaired or answered with a precise error;
+ * - an empty or garbled reply is retried once, then nudged once; a reply cut off by the output limit is continued;
+ * - a model that stops with plan steps open, or with changes it never ran anything to check, is asked once to finish
+ *   or to say why it can't (again only after it has done more work);
+ * - every tool result carries the remaining budget (turns, time);
+ * - read-only calls of a turn run in parallel, everything else in order;
+ * - the history is compacted before it outgrows the window, or when the provider says it has.
+ */
+import { addUsage, emptyUsage, promptTokens, ProviderError, type ChatMessage, type ModelResponse, type Provider, type Usage } from "../providers/types.ts";
+import { costOf, type Price } from "../providers/models.ts";
+import { openItems } from "../tools/plan.ts";
+import type { PreparedCall, ToolRegistry, ToolSpec } from "../tools/registry.ts";
+import type { ShellSession } from "../tools/shell.ts";
+import { fail, newWorkState, type FileAccess, type PermissionGate, type ToolContext, type ToolResult, type WorkState } from "../tools/types.ts";
+import { extractTextToolCalls } from "../util/textcalls.ts";
+import { formatDuration, formatInt, plural, preview, truncateMiddle } from "../util/text.ts";
+import { historyChars, isGarbled, keepFrom, pruneToolResults, renderTranscript, TokenEstimator } from "./context.ts";
+import { newCounters, type Counters, type EventSink, type RunStatus, type UsageTotals } from "./events.ts";
+import { SUMMARY_SYSTEM, summaryRequest, systemPrompt } from "./prompt.ts";
+
+export interface SessionOptions {
+  provider: Provider;
+  tools: ToolRegistry;
+  shell: ShellSession;
+  /** The working directory, absolute and real. */
+  root: string;
+  allowOutside: boolean;
+  files: FileAccess;
+  permissions: PermissionGate;
+  maxTurns: number;
+  contextWindow: number;
+  /** Tokens of the window kept free for the reply. */
+  reserveTokens: number;
+  price: Price | null;
+  priceSource: "table" | "env" | "none";
+  interactive: boolean;
+  defaultTimeoutS: number;
+  sink: EventSink;
+  stream?: { onText?(delta: string): void; onReasoning?(delta: string): void };
+  /** How many times a run may be asked not to stop yet (default 2). */
+  maxNudges?: number;
+  /** The date the prompt gives (for reproducible tests). */
+  date?: string;
+}
+
+export interface RunOptions {
+  signal?: AbortSignal;
+  /** The run's time limit. */
+  timeoutMs?: number;
+}
+
+export interface RunResult {
+  status: RunStatus;
+  /** The model's last words: its summary when it finished. */
+  summary: string;
+  error?: string;
+  turns: number;
+  usage: Usage;
+  /** null when the price, or a call's usage, isn't known. */
+  costUsd: number | null;
+  costSource: string;
+  counters: Counters;
+  elapsedMs: number;
+}
+
+interface Outcome {
+  id: string;
+  name: string;
+  content: string;
+  isError: boolean;
+}
+
+export const usageTotals = (u: Usage): UsageTotals => ({
+  input_tokens: u.inputTokens,
+  cache_read_tokens: u.cacheReadTokens,
+  cache_write_tokens: u.cacheWriteTokens,
+  output_tokens: u.outputTokens,
+  reasoning_tokens: u.reasoningTokens,
+});
+
+const RESULT_CAP = 40_000;
+
+export class AgentSession {
+  readonly messages: ChatMessage[] = [];
+  readonly state: WorkState = newWorkState();
+  readonly system: string;
+  private readonly specs: ToolSpec[];
+  private readonly options: SessionOptions;
+  private readonly estimator = new TokenEstimator();
+  private readonly fixedChars: number;
+  private counters: Counters = newCounters();
+  private usage: Usage = emptyUsage();
+  private cost = 0;
+  private costUnknown = false;
+  private costFromProvider = false;
+  private turn = 0;
+  private running = false;
+
+  constructor(options: SessionOptions) {
+    this.options = options;
+    this.system = systemPrompt({
+      cwd: options.root,
+      platform: `${process.platform} (${process.arch})`,
+      shell: options.shell.shellName,
+      date: options.date ?? new Date().toISOString().slice(0, 10),
+      interactive: options.interactive,
+      defaultTimeoutS: options.defaultTimeoutS,
+    });
+    this.specs = options.tools.specs();
+    this.fixedChars = this.system.length + JSON.stringify(this.specs).length;
+  }
+
+  get busy(): boolean {
+    return this.running;
+  }
+
+  /** The tokens the next request would be, estimated. */
+  estimatedTokens(): number {
+    return this.estimator.tokens(this.fixedChars + historyChars(this.messages));
+  }
+
+  private notice(kind: string, message: string): void {
+    this.options.sink.emit({ type: "notice", turn: this.turn, kind, message });
+  }
+
+  async run(request: string, options: RunOptions = {}): Promise<RunResult> {
+    if (this.running) throw new Error("A run is already in progress in this session.");
+    this.running = true;
+    // The run's own signal: the caller's cancel, or the time limit, which stops a model call or a command in flight.
+    const controller = new AbortController();
+    const external = options.signal;
+    const onCancel = (): void => controller.abort();
+    external?.addEventListener("abort", onCancel, { once: true });
+    if (external?.aborted) controller.abort();
+    const timer = options.timeoutMs
+      ? setTimeout(() => {
+          this.timedOut = true;
+          controller.abort();
+        }, options.timeoutMs)
+      : undefined;
+    this.timedOut = false;
+    try {
+      return await this.loop(request, options, controller.signal);
+    } finally {
+      clearTimeout(timer);
+      external?.removeEventListener("abort", onCancel);
+      this.running = false;
+    }
+  }
+
+  private timedOut = false;
+
+  private async loop(request: string, options: RunOptions, signal: AbortSignal): Promise<RunResult> {
+    const started = Date.now();
+    const deadline = options.timeoutMs ? started + options.timeoutMs : undefined;
+    const { maxTurns } = this.options;
+    const maxNudges = this.options.maxNudges ?? 2;
+    this.counters = newCounters();
+    this.usage = emptyUsage();
+    this.cost = 0;
+    this.costUnknown = false;
+    this.costFromProvider = false;
+    this.turn = 0;
+    this.messages.push({ role: "user", content: request });
+
+    let emptyStreak = 0;
+    let lengthStreak = 0;
+    let overflows = 0;
+    let nudges = 0;
+    let workedSinceNudge = true;
+    let lastText = "";
+
+    const finish = (asked: RunStatus, given: { error?: string } = {}): RunResult => {
+      // Stopped by the time limit, not by the caller.
+      const status = asked === "cancelled" && this.timedOut ? "timeout" : asked;
+      const extra = status === "timeout" && !given.error ? { error: `The time limit (${formatDuration(options.timeoutMs ?? 0)}) was reached.` } : given;
+      return this.result(status, extra, lastText, started);
+    };
+
+    for (;;) {
+      if (signal.aborted) return finish("cancelled");
+      if (deadline !== undefined && Date.now() >= deadline) return finish("timeout", { error: `The time limit (${formatDuration(options.timeoutMs!)}) was reached.` });
+      if (this.turn >= maxTurns) return finish("max_turns", { error: `The turn limit (${maxTurns}) was reached.` });
+      this.turn++;
+      await this.maybeCompact(signal, false);
+
+      let response: ModelResponse;
+      try {
+        response = await this.callModel(signal, deadline);
+      } catch (error) {
+        if (signal.aborted || (error instanceof ProviderError && error.kind === "cancelled")) return finish("cancelled");
+        if (error instanceof ProviderError && error.kind === "context_overflow" && overflows < 3) {
+          overflows++;
+          this.counters.context_overflows++;
+          this.notice("context_overflow", `The provider says the conversation is too long for the model: compacting. (${preview(error.message, 200)})`);
+          await this.maybeCompact(signal, true);
+          this.turn--;
+          continue;
+        }
+        if (deadline !== undefined && Date.now() >= deadline) return finish("timeout", { error: `The time limit was reached during a model call: ${(error as Error).message}` });
+        return finish("error", { error: (error as Error).message });
+      }
+      overflows = 0;
+      this.recordUsage(response.usage);
+
+      if (response.finishReason === "context_overflow" && !response.toolCalls.length && overflows < 3) {
+        overflows++;
+        this.counters.context_overflows++;
+        this.notice("context_overflow", "The model's context window is full: compacting.");
+        await this.maybeCompact(signal, true);
+        continue;
+      }
+
+      let text = response.text;
+      let rawCalls: { id: string; name: string; arguments: string | Record<string, unknown> }[] = response.toolCalls;
+      if (!rawCalls.length && text.trim()) {
+        const found = extractTextToolCalls(text, this.options.tools.isTool);
+        if (found.calls.length) {
+          // (As JSON text, like any call: the registry reads and repairs it.)
+          rawCalls = found.calls.map((c, i) => ({ id: `call_text_${this.turn}_${i + 1}`, name: c.name, arguments: typeof c.arguments === "string" ? c.arguments : JSON.stringify(c.arguments) }));
+          text = found.text;
+          this.counters.text_tool_calls += found.calls.length;
+          this.notice("text_tool_calls", `Read ${plural(found.calls.length, "tool call")} the model wrote as text (${found.formats.join(", ")}).`);
+        }
+      }
+
+      // An empty or garbled reply: retried once as it was, then nudged once, then the run fails.
+      if (!rawCalls.length && (!text.trim() || isGarbled(text))) {
+        if (response.finishReason === "length" && lengthStreak < 3) {
+          lengthStreak++;
+          this.counters.length_continuations++;
+          this.notice("length", "The reply reached the output limit before saying anything: asking the model to act.");
+          this.messages.push({ role: "user", content: "Your reply reached the output token limit before you wrote anything (it all went to reasoning). Reason less, and act now: make your next tool call, or give your final answer." });
+          continue;
+        }
+        const garbled = text.trim() !== "";
+        if (garbled) this.counters.garbled_replies++;
+        else this.counters.empty_replies++;
+        emptyStreak++;
+        if (emptyStreak === 1) {
+          this.notice(garbled ? "garbled_reply" : "empty_reply", `The model's reply was ${garbled ? "garbled" : "empty"}: asking again.`);
+          continue;
+        }
+        if (emptyStreak === 2) {
+          this.notice(garbled ? "garbled_reply" : "empty_reply", `The model's reply was ${garbled ? "garbled" : "empty"} again: nudging it.`);
+          this.messages.push({
+            role: "user",
+            content: `Your last reply was ${garbled ? "unreadable" : "empty"}. Continue with the task: make your next tool call, or, if the task is complete and verified, reply with your final summary.`,
+          });
+          continue;
+        }
+        return finish("error", { error: `The model returned ${garbled ? "garbled" : "empty"} replies three times in a row.` });
+      }
+      emptyStreak = 0;
+
+      const cutOff = response.finishReason === "length";
+      const prepared = rawCalls.map((call) => this.options.tools.prepare({ ...call, id: this.uniqueId(call.id) }, { cutOff }));
+      const assistant: ChatMessage = {
+        role: "assistant",
+        content: text,
+        ...(prepared.length ? { toolCalls: prepared.map((p) => ({ id: p.id, name: p.ok ? p.tool.name : safeName(p.name), arguments: p.canonicalArgs })) } : {}),
+        ...(response.reasoning ? { reasoning: response.reasoning } : {}),
+        ...(response.reasoningField ? { reasoningField: response.reasoningField } : {}),
+        ...(response.thinking.length ? { thinking: response.thinking } : {}),
+      };
+      this.messages.push(assistant);
+      if (text.trim()) {
+        lastText = text.trim();
+        this.options.sink.emit({ type: "assistant", turn: this.turn, text, ...(response.reasoning ? { reasoning: response.reasoning } : {}) });
+      }
+
+      if (prepared.length) {
+        lengthStreak = 0;
+        workedSinceNudge = true;
+        const outcomes = await this.runCalls(prepared, signal, deadline);
+        outcomes.forEach((o, i) => {
+          const note = i === outcomes.length - 1 ? this.budgetNote(deadline) : "";
+          this.messages.push({ role: "tool", toolCallId: o.id, name: o.name, content: `${o.content}${note}`, ...(o.isError ? { isError: true } : {}) });
+        });
+        continue;
+      }
+
+      if (response.finishReason === "length" && lengthStreak < 3) {
+        lengthStreak++;
+        this.counters.length_continuations++;
+        this.notice("length", "The reply was cut off by the output limit: asking the model to continue.");
+        this.messages.push({ role: "user", content: "Your reply was cut off by the output token limit. Continue exactly where it stopped. To write a long file, write it in parts." });
+        continue;
+      }
+      if (response.finishReason === "refusal" || response.finishReason === "content_filter") {
+        return finish("refusal", { error: `The model declined to continue (${response.rawFinishReason ?? response.finishReason}).` });
+      }
+
+      // The model means to stop. Not yet, once, if there is unfinished or unchecked work.
+      const objection = this.stopObjection();
+      if (objection && nudges < maxNudges && workedSinceNudge) {
+        nudges++;
+        workedSinceNudge = false;
+        this.counters.stop_nudges++;
+        this.notice("stop_nudge", preview(objection, 300));
+        this.messages.push({ role: "user", content: objection });
+        continue;
+      }
+      return finish("done");
+    }
+  }
+
+  private result(status: RunStatus, extra: { error?: string }, summary: string, started: number): RunResult {
+    return {
+      status,
+      summary,
+      ...(extra.error ? { error: extra.error } : {}),
+      turns: this.turn,
+      usage: this.usage,
+      costUsd: this.costUnknown ? null : this.cost,
+      costSource: this.costUnknown ? "unknown" : this.costFromProvider ? "provider" : this.options.priceSource === "none" ? "unknown" : this.options.priceSource,
+      counters: this.counters,
+      elapsedMs: Date.now() - started,
+    };
+  }
+
+  /** Why the model shouldn't stop yet, or null. */
+  private stopObjection(): string | null {
+    const open = openItems(this.state.plan);
+    const unchecked = [...this.state.editedSinceRun];
+    if (!open.length && !unchecked.length) return null;
+    const parts: string[] = [];
+    if (unchecked.length) {
+      parts.push(
+        `You changed ${unchecked.slice(0, 8).join(", ")}${unchecked.length > 8 ? ` and ${unchecked.length - 8} more` : ""} but haven't run anything since to check the change.`,
+      );
+    }
+    if (open.length) parts.push(`Your plan still has ${plural(open.length, "open step")}: ${open.slice(0, 8).map((i) => `"${i.text}"`).join(", ")}.`);
+    parts.push(
+      "If the task isn't finished, continue working on it. If it is, verify it now (run the tests or the program and check the output against the task), mark the plan's steps completed, and then give your final summary. If something can't be verified, say why in your summary.",
+    );
+    return parts.join(" ");
+  }
+
+  private readonly usedIds = new Set<string>();
+
+  /** A tool call id not used before in this session (some servers number calls afresh in every reply). */
+  private uniqueId(id: string): string {
+    let out = id && /^[\w-]{1,64}$/.test(id) ? id : `call_${this.turn}_${this.usedIds.size + 1}`;
+    for (let n = 2; this.usedIds.has(out); n++) out = `${id || "call"}_${n}`.replace(/[^\w-]/g, "_").slice(-64);
+    this.usedIds.add(out);
+    return out;
+  }
+
+  private budgetNote(deadline: number | undefined): string {
+    const left = this.options.maxTurns - this.turn;
+    const parts = [`turn ${this.turn} of ${this.options.maxTurns}`];
+    let low = left <= 5;
+    if (deadline !== undefined) {
+      const ms = Math.max(0, deadline - Date.now());
+      parts.push(`${formatDuration(ms)} left`);
+      if (ms < 3 * 60_000) low = true;
+    }
+    return `\n\n[${parts.join(", ")}${low ? ": little budget is left; make sure the work is verified and finish with your summary soon" : ""}]`;
+  }
+
+  private recordUsage(usage: Usage | null): void {
+    if (!usage) {
+      this.costUnknown = true;
+      return;
+    }
+    this.usage = addUsage(this.usage, usage);
+    let cost: number | null;
+    if (usage.costUsd !== undefined) {
+      cost = usage.costUsd;
+      this.costFromProvider = true;
+    } else cost = costOf(usage, this.options.price);
+    if (cost === null) this.costUnknown = true;
+    else this.cost += cost;
+    this.options.sink.emit({ type: "usage", turn: this.turn, ...usageTotals(usage), cost_usd: cost });
+  }
+
+  private async callModel(signal: AbortSignal, deadline: number | undefined, messages: readonly ChatMessage[] = this.messages, system = this.system, tools: readonly ToolSpec[] = this.specs): Promise<ModelResponse> {
+    const chars = system.length + JSON.stringify(tools).length + historyChars(messages);
+    this.options.sink.emit({ type: "model_request", turn: this.turn, messages: messages.length, estimated_tokens: this.estimator.tokens(chars) });
+    const response = await this.options.provider.complete(
+      { system, messages, tools, signal, ...(deadline !== undefined ? { deadline } : {}) },
+      {
+        onText: (d) => this.options.stream?.onText?.(d),
+        onReasoning: (d) => this.options.stream?.onReasoning?.(d),
+        onRetry: (info) => {
+          this.counters.retries++;
+          if (info.kind === "rate_limit") this.counters.rate_limited++;
+          else if (info.kind === "server") this.counters.server_errors++;
+          else if (info.kind === "network") this.counters.network_errors++;
+          else this.counters.stream_errors++;
+          this.options.sink.emit({
+            type: "retry",
+            turn: this.turn,
+            attempt: info.attempt,
+            wait_ms: info.waitMs,
+            kind: info.kind,
+            ...(info.status !== undefined ? { status: info.status } : {}),
+            reason: preview(info.reason, 300),
+          });
+        },
+        onNotice: (kind, message) => {
+          if (kind === "max_tokens_reduced") this.counters.max_tokens_reduced++;
+          this.notice(kind, message);
+        },
+      },
+    );
+    if (response.usage) this.estimator.observe(chars, promptTokens(response.usage));
+    this.options.sink.emit({
+      type: "model_response",
+      turn: this.turn,
+      finish_reason: response.finishReason,
+      raw_finish_reason: response.rawFinishReason,
+      text: response.text,
+      reasoning: response.reasoning,
+      tool_calls: response.toolCalls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments })),
+    });
+    return response;
+  }
+
+  private async runCalls(prepared: PreparedCall[], signal: AbortSignal, deadline: number | undefined): Promise<Outcome[]> {
+    this.lastResults.clear();
+    const outcomes: Outcome[] = new Array(prepared.length);
+    let i = 0;
+    while (i < prepared.length) {
+      const p = prepared[i]!;
+      if (p.ok && p.tool.readOnly) {
+        let j = i;
+        while (j < prepared.length && prepared[j]!.ok && (prepared[j] as Extract<PreparedCall, { ok: true }>).tool.readOnly) j++;
+        const batch = prepared.slice(i, j);
+        const start = i;
+        await Promise.all(batch.map(async (call, k) => (outcomes[start + k] = await this.runOne(call, signal, deadline))));
+        i = j;
+      } else {
+        outcomes[i] = await this.runOne(p, signal, deadline);
+        i++;
+      }
+    }
+    return outcomes;
+  }
+
+  private async runOne(p: PreparedCall, signal: AbortSignal, deadline: number | undefined): Promise<Outcome> {
+    this.state.seq++;
+    const c = this.counters;
+    c.tool_calls++;
+    if (p.repairs.json) c.json_repaired++;
+    if (p.repairs.argsObject) c.args_as_object++;
+    if (p.repairs.name) c.names_repaired++;
+    if (p.repairs.translated) c.editor_translated++;
+    if (p.repairs.args) c.args_repaired++;
+    const name = p.ok ? p.tool.name : p.name || "unknown";
+    let args: unknown;
+    try {
+      args = JSON.parse(p.canonicalArgs);
+    } catch {
+      args = p.canonicalArgs;
+    }
+    this.options.sink.emit({ type: "tool_call", turn: this.turn, id: p.id, name, args, ...(p.repairs.notes.length ? { repairs: p.repairs.notes } : {}) });
+    const started = Date.now();
+    let result: ToolResult;
+    if (!p.ok) {
+      if (p.kind === "unknown_tool") c.unknown_tools++;
+      else if (p.kind === "bad_json") c.bad_json++;
+      else if (p.kind === "truncated") c.truncated_calls++;
+      else c.schema_errors++;
+      result = fail(p.error);
+    } else if (signal.aborted) {
+      result = fail("Cancelled before it ran.");
+    } else {
+      const ctx: ToolContext = {
+        root: this.options.root,
+        allowOutside: this.options.allowOutside,
+        shell: this.options.shell,
+        files: this.options.files,
+        permissions: this.options.permissions,
+        state: this.state,
+        signal,
+        callId: p.id,
+        ...(deadline !== undefined ? { deadline } : {}),
+        onPlan: (items) => this.options.sink.emit({ type: "plan", turn: this.turn, items }),
+      };
+      try {
+        result = await p.tool.run(p.args, ctx);
+      } catch (error) {
+        c.tool_crashes++;
+        result = fail(`The ${name} tool failed: ${(error as Error).message ?? String(error)}`);
+      }
+    }
+    if (result.isError) c.tool_errors++;
+    let content = truncateMiddle(result.content, RESULT_CAP).text;
+    // The same call with the same result, again and again: say so, so the model tries something else.
+    const signature = `${name}\u0000${p.canonicalArgs}\u0000${content}`;
+    if (signature === this.lastSignature) this.repeats++;
+    else {
+      this.lastSignature = signature;
+      this.repeats = 1;
+    }
+    if (this.repeats >= 3) {
+      c.repeated_calls++;
+      content += `\n\n[You have now made this exact call ${this.repeats} times in a row and got this exact result each time. Repeating it won't change anything: try a different approach.]`;
+    }
+    this.lastResults.set(p.id, result);
+    this.options.sink.emit({
+      type: "tool_result",
+      turn: this.turn,
+      id: p.id,
+      name,
+      is_error: result.isError,
+      ...(result.exitCode !== undefined ? { exit_code: result.exitCode } : {}),
+      content,
+      ms: Date.now() - started,
+    });
+    return { id: p.id, name, content, isError: result.isError };
+  }
+
+  private lastSignature = "";
+  private repeats = 0;
+
+  /** The full results of the latest calls (ACP shows their diffs and locations). */
+  readonly lastResults = new Map<string, ToolResult>();
+
+  /**
+   * Keeps the next request inside the window: prunes old tool outputs past 80% of the budget, and if that isn't
+   * enough (or `force`), has the model summarize the older turns.
+   */
+  private async maybeCompact(signal: AbortSignal, force: boolean): Promise<void> {
+    const budget = Math.max(8_000, this.options.contextWindow - this.options.reserveTokens);
+    const before = this.estimatedTokens();
+    if (!force && before <= budget * 0.8) return;
+    const pruned = pruneToolResults(this.messages, 6);
+    if (pruned.pruned) this.historyEdited();
+    const afterPrune = this.estimatedTokens();
+    if (!force && afterPrune <= budget * 0.6) {
+      this.counters.compactions++;
+      this.notice("compaction", `Context at about ${formatInt(before)} of ${formatInt(budget)} tokens: removed ${plural(pruned.pruned, "old tool output")} (now about ${formatInt(afterPrune)}).`);
+      return;
+    }
+    const keepChars = this.estimator.chars(budget * 0.25);
+    let start = keepFrom(this.messages, keepChars);
+    const older = start === -1 ? this.messages.slice(0) : this.messages.slice(0, start);
+    if (start === -1) start = this.messages.length;
+    const requests = this.messages.filter((m, i) => m.role === "user" && (i === 0 || !this.isAgentNote(m.content)));
+    let summary: string | null = null;
+    try {
+      const transcript = renderTranscript(older, this.estimator.chars(Math.min(budget * 0.6, 200_000)));
+      const response = await this.options.provider.complete(
+        { system: SUMMARY_SYSTEM, messages: [{ role: "user", content: summaryRequest(transcript) }], tools: [], signal },
+        {},
+      );
+      this.recordUsage(response.usage);
+      summary = response.text.trim() || null;
+    } catch (error) {
+      if (signal.aborted) return;
+      this.notice("compaction_failed", `The summary for compaction failed (${preview((error as Error).message, 200)}): dropping older turns instead.`);
+    }
+    const asked = requests
+      .slice(0, 6)
+      .map((m, i) => `${requests.length > 1 ? `${i + 1}. ` : ""}${truncateMiddle(m.content, 8000).text}`)
+      .join("\n\n");
+    const kept = this.messages.slice(start);
+    const content = [
+      "[The conversation so far was compacted to stay within the model's context window.]",
+      `The request${requests.length > 1 ? "s" : ""}:\n${asked}`,
+      summary ? `Summary of the work so far:\n${summary}` : `${plural(older.length, "earlier message")} were dropped without a summary. Check the current state of the files before continuing.`,
+      kept.length ? "The latest turns follow. Continue the task from where it stands." : "Continue the task from where it stands.",
+    ].join("\n\n");
+    this.messages.splice(0, this.messages.length, { role: "user", content }, ...kept);
+    this.historyEdited();
+    this.counters.compactions++;
+    this.notice("compaction", `Context at about ${formatInt(before)} of ${formatInt(budget)} tokens: summarized ${plural(older.length, "older message")} (now about ${formatInt(this.estimatedTokens())}).`);
+  }
+
+  private isAgentNote(content: string): boolean {
+    return content.startsWith("[The conversation so far was compacted") || AGENT_NOTES.some((n) => content.startsWith(n));
+  }
+
+  /**
+   * The history was edited (not only appended to): thinking blocks, which newer Claude models bind to everything
+   * before them, can't be sent back any more.
+   */
+  private historyEdited(): void {
+    for (let i = 0; i < this.messages.length; i++) {
+      const m = this.messages[i]!;
+      if (m.role === "assistant" && m.thinking?.length) {
+        const { thinking: _dropped, ...rest } = m;
+        this.messages[i] = rest;
+      }
+    }
+  }
+}
+
+/** A tool name as history may carry it (OpenAI-compatible endpoints refuse other characters). */
+const safeName = (name: string): string => name.replace(/[^\w-]/g, "_").slice(0, 64) || "unknown";
+
+/** How the loop's own messages to the model begin (so compaction can tell them from the user's requests). */
+const AGENT_NOTES = ["Your reply was cut off", "Your reply reached the output token limit", "Your last reply was", "You changed ", "Your plan still has"];

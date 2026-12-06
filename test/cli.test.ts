@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { resolveConfig, UsageError } from "../src/config.ts";
+import { VERSION } from "../src/version.ts";
+import { ROOT, runCli, testEnv } from "./helpers/run.ts";
+
+describe("the command line", () => {
+  it("prints help and version", async () => {
+    const help = await runCli(["--help"]);
+    assert.equal(help.code, 0);
+    assert.match(help.stdout, /-p "<task>"/);
+    assert.match(help.stdout, /--api-key-env <NAME>/);
+    assert.match(help.stdout, /Exit codes: 0 finished/);
+    const version = await runCli(["-v"]);
+    assert.equal(version.stdout.trim(), VERSION);
+  });
+
+  it("keeps its version the same as package.json's", () => {
+    assert.equal(JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version, VERSION);
+  });
+
+  it("exits 2 on usage errors, before calling a model", async () => {
+    for (const [args, message] of [
+      [["--bogus"], /Unknown option '--bogus'/],
+      [[], /No task/],
+      [["-p", "x"], /No model/],
+      [["-p", "x", "--model", "m"], /No base URL/],
+      [["-p", "x", "--model", "m", "--base-url", "ftp://x"], /http\(s\) URL/],
+      [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--api-key-env", "NOT_SET_ANYWHERE"], /NOT_SET_ANYWHERE \(named by --api-key-env\) is not set/],
+      [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--provider", "gemini"], /--provider must be openai or anthropic/],
+      [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--max-turns", "0"], /--max-turns must be a whole number above 0/],
+      [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--cwd", "/no/such/dir"], /--cwd must be an existing folder/],
+      [["-p", "   ", "--model", "m"], /The task is empty/],
+      [["acp", "-p", "x"], /-p doesn't go with acp/],
+      [["do", "it"], /Unexpected argument: do/],
+    ] as const) {
+      const run = await runCli([...args]);
+      assert.equal(run.code, 2, `${args.join(" ")}: ${run.stderr}`);
+      assert.match(run.stderr, message);
+      assert.match(run.stderr, /Run "invincible-agent --help" for usage\./);
+    }
+  });
+
+  it("takes its defaults from the environment", () => {
+    const config = resolveConfig(
+      {},
+      {
+        INVINCIBLE_AGENT_MODEL: "deepseek-chat",
+        INVINCIBLE_AGENT_BASE_URL: "https://api.deepseek.com",
+        INVINCIBLE_AGENT_API_KEY_ENV: "MY_KEY",
+        MY_KEY: "secret-0123456789",
+      },
+    );
+    assert.equal(config.provider, "openai");
+    assert.equal(config.model, "deepseek-chat");
+    assert.equal(config.apiKey, "secret-0123456789");
+    assert.equal(config.apiKeyEnv, "MY_KEY");
+    assert.equal(config.contextWindow, 128_000);
+    assert.equal(config.maxOutputTokens, 8192);
+    assert.equal(config.maxTurns, 200);
+    assert.equal(config.timeoutS, null);
+    assert.equal(config.mode, "auto");
+  });
+
+  it("infers the provider and the key's variable from the endpoint", () => {
+    const anthropic = resolveConfig({ model: "claude-opus-5-5" }, { ANTHROPIC_API_KEY: "ak-0123456789" });
+    assert.equal(anthropic.provider, "anthropic");
+    assert.equal(anthropic.baseUrl, "https://api.anthropic.com");
+    assert.equal(anthropic.apiKeyEnv, "ANTHROPIC_API_KEY");
+    const deepseek = resolveConfig({ model: "deepseek-chat", "base-url": "https://api.deepseek.com/anthropic" }, { DEEPSEEK_API_KEY: "dk-0123456789" });
+    assert.equal(deepseek.provider, "anthropic");
+    assert.equal(deepseek.apiKeyEnv, "DEEPSEEK_API_KEY");
+    const local = resolveConfig({ model: "qwen3-coder", "base-url": "http://localhost:8000/v1" }, {});
+    assert.equal(local.apiKey, undefined);
+    assert.deepEqual(local.warnings, []);
+    assert.throws(() => resolveConfig({ model: "m", "base-url": "https://x.example", "api-key-env": "bad name" }, {}), UsageError);
+  });
+
+  const built = join(ROOT, "dist", "cli.js");
+  it("runs from the built JavaScript too (the published bin)", { skip: existsSync(built) ? false : "dist/ isn't built: run npm run build" }, () => {
+    const run = spawnSync(process.execPath, [built, "--version"], { encoding: "utf8", env: testEnv() });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stdout.trim(), VERSION);
+    const usage = spawnSync(process.execPath, [built, "-p", "x"], { encoding: "utf8", env: testEnv() });
+    assert.equal(usage.status, 2);
+  });
+});

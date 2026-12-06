@@ -1,0 +1,499 @@
+/**
+ * The CLI end to end, headless, against a scripted model: real tools, a real shell, a temp folder.
+ */
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { after, before, describe, it } from "node:test";
+import { lastToolResult, openAIMessages, startFakeModel } from "./helpers/fake-model.ts";
+import { expectExit, modelArgs, runCli, tempDir, testEnv } from "./helpers/run.ts";
+
+type Ev = Record<string, unknown>;
+const ofType = (events: Ev[], type: string): Ev[] => events.filter((e) => e.type === type);
+const final = (events: Ev[]): Ev => {
+  const last = events[events.length - 1];
+  assert.equal(last?.type, "final", "the last JSON line is the final event");
+  return last!;
+};
+const counters = (events: Ev[]): Record<string, number> => final(events).counters as Record<string, number>;
+
+describe("headless runs", () => {
+  let dir: ReturnType<typeof tempDir>;
+  before(() => {
+    dir = tempDir();
+  });
+  after(() => dir.cleanup());
+
+  it("creates a file, runs it and finishes (OpenAI-style model)", async () => {
+    const work = join(dir.path, "hello");
+    const model = await startFakeModel("openai", [
+      { text: "I'll write the script.", toolCalls: [{ name: "write", arguments: { path: "hello.js", content: "console.log('hello from ' + process.argv[2]);\n" } }] },
+      { toolCalls: [{ name: "bash", arguments: { command: "node hello.js agent" } }] },
+      (req) => {
+        assert.match(lastToolResult(req), /hello from agent/);
+        assert.match(lastToolResult(req), /\[exit code 0\]/);
+        return { text: "Created hello.js and ran it: it prints `hello from agent`." };
+      },
+    ]);
+    try {
+      await import("node:fs").then((fs) => fs.mkdirSync(work));
+      const run = await runCli(["-p", "Write hello.js that greets its first argument, and run it.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
+      assert.equal(readFileSync(join(work, "hello.js"), "utf8"), "console.log('hello from ' + process.argv[2]);\n");
+      const f = final(run.events);
+      assert.equal(f.status, "done");
+      assert.equal(f.exit_code, 0);
+      assert.match(String(f.summary), /hello from agent/);
+      assert.equal(f.turns, 3);
+      assert.equal(ofType(run.events, "start").length, 1);
+      const results = ofType(run.events, "tool_result");
+      assert.equal(results.length, 2);
+      assert.equal(results[1]!.exit_code, 0);
+      assert.match(String(results[1]!.content), /hello from agent/);
+      const usage = f.usage as Record<string, number>;
+      assert.equal(usage.input_tokens, 3000);
+      assert.equal(usage.output_tokens, 150);
+      // The request carried the tools, the key as a bearer token, and the budget after tool results.
+      const first = model.requests[0]!;
+      assert.equal(first.headers.authorization, "Bearer sk-test-not-a-real-key-0123456789");
+      assert.deepEqual(
+        (first.body.tools as { function: { name: string } }[]).map((t) => t.function.name),
+        ["bash", "read", "edit", "write", "glob", "grep", "plan", "bash_output", "bash_kill"],
+      );
+      assert.match(lastToolResult(model.requests[1]!), /\[turn 1 of 200\]/);
+      // The key never reaches stdout or stderr.
+      assert.doesNotMatch(run.stdout + run.stderr, /sk-test-not-a-real-key/);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("recovers from malformed tool calls and counts every repair", async () => {
+    const work = join(dir.path, "malformed");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const model = await startFakeModel("openai", [
+      // Single quotes and a trailing comma.
+      { toolCalls: [{ name: "bash", arguments: "{'command': 'echo one > one.txt',}" }] },
+      // A call written into the text, Hermes/Qwen style, with Claude Code's parameter name.
+      { text: 'Now the second file.\n<tool_call>\n{"name": "Write", "arguments": {"file_path": "two.txt", "content": "two\\n"}}\n</tool_call>' },
+      // A call missing a required argument: the model gets told precisely.
+      { toolCalls: [{ name: "edit", arguments: { path: "two.txt", new_string: "TWO" } }] },
+      (req) => {
+        const error = lastToolResult(req);
+        assert.match(error, /missing required property "old_string"/);
+        assert.match(error, /edit takes: path \(string, required\), old_string \(string, required\)/);
+        // A truncated call (ended inside a string) is refused, not run.
+        return { toolCalls: [{ name: "functions.edit", arguments: '{"path": "two.txt", "old_string": "two", "new_string": "TW' }] };
+      },
+      (req) => {
+        assert.match(lastToolResult(req), /cut off before its arguments were complete/);
+        // Arguments as an object, a raw newline inside a string, and an unknown tool name that is an alias.
+        return { argsAsObject: true, toolCalls: [{ name: "str_replace", arguments: { path: "two.txt", old_str: "two", new_str: "TWO" } }] };
+      },
+      { toolCalls: [{ name: "bash", arguments: '{"command": "cat one.txt two.txt\n"}' }] },
+      (req) => {
+        assert.match(lastToolResult(req), /one\nTWO/);
+        return { toolCalls: [{ name: "launch_rockets", arguments: "{}" }] };
+      },
+      (req) => {
+        assert.match(lastToolResult(req), /There is no tool named "launch_rockets"\. The tools are: bash, read/);
+        return { text: "Both files are written and checked." };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "Write one.txt and two.txt.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
+      assert.equal(readFileSync(join(work, "one.txt"), "utf8"), "one\n");
+      assert.equal(readFileSync(join(work, "two.txt"), "utf8"), "TWO\n");
+      const c = counters(run.events);
+      assert.equal(c.json_repaired, 2, "single quotes + trailing comma; raw newline");
+      assert.equal(c.text_tool_calls, 1);
+      assert.equal(c.schema_errors, 1);
+      assert.equal(c.truncated_calls, 1);
+      assert.equal(c.args_as_object, 1);
+      assert.equal(c.unknown_tools, 1);
+      assert.ok((c.names_repaired ?? 0) >= 2, "Write, str_replace");
+      assert.ok((c.args_repaired ?? 0) >= 2, "file_path, old_str/new_str");
+      // History sent back holds the canonical form of a repaired call.
+      const second = openAIMessages(model.requests[1]!).find((m) => m.role === "assistant");
+      assert.deepEqual(JSON.parse((second!.tool_calls![0] as { function: { arguments: string } }).function.arguments), { command: "echo one > one.txt" });
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("works with an Anthropic-style model, thinking blocks and caching", async () => {
+    const work = join(dir.path, "anthropic");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const model = await startFakeModel("anthropic", [
+      { reasoning: "The user wants a file.", text: "Writing it.", toolCalls: [{ name: "write", arguments: { path: "a.txt", content: "A\n" } }], chunk: 3 },
+      (req) => {
+        const messages = req.body.messages as { role: string; content: { type: string; signature?: string; cache_control?: unknown }[] }[];
+        assert.equal(messages[1]!.role, "assistant");
+        assert.equal(messages[1]!.content[0]!.type, "thinking", "thinking goes back first");
+        assert.equal(messages[1]!.content[0]!.signature, "sig-0", "with its signature");
+        assert.equal(messages[2]!.content[0]!.type, "tool_result");
+        assert.ok(messages[2]!.content.at(-1)!.cache_control, "the last user turn is a cache breakpoint");
+        assert.ok((req.body.system as { cache_control?: unknown }[])[0]!.cache_control);
+        assert.equal(req.headers["x-api-key"], "sk-test-not-a-real-key-0123456789");
+        assert.equal(req.headers["anthropic-version"], "2023-06-01");
+        return { toolCalls: [{ name: "bash", arguments: { command: "cat a.txt" } }] };
+      },
+      { text: "Done: a.txt holds A." },
+    ]);
+    try {
+      const run = await runCli(["-p", "Create a.txt containing A.", "--cwd", work, "--json", ...modelArgs(model.url, "anthropic")]);
+      expectExit(run, 0, model);
+      assert.equal(readFileSync(join(work, "a.txt"), "utf8"), "A\n");
+      assert.equal(model.requests[0]!.path, "/v1/messages");
+      assert.equal(final(run.events).status, "done");
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("doesn't let the model stop with unchecked changes or open plan steps", async () => {
+    const work = join(dir.path, "nudge");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const model = await startFakeModel("openai", [
+      {
+        toolCalls: [
+          { name: "plan", arguments: { items: [{ text: "write calc.js", status: "in_progress" }, { text: "test it", status: "pending" }] } },
+          { name: "write", arguments: { path: "calc.js", content: "console.log(2 + 2);\n" } },
+        ],
+      },
+      { text: "Done." },
+      (req) => {
+        const last = openAIMessages(req).at(-1)!;
+        assert.equal(last.role, "user");
+        assert.match(String(last.content), /You changed calc\.js but haven't run anything since/);
+        assert.match(String(last.content), /2 open steps/);
+        return {
+          toolCalls: [
+            { name: "bash", arguments: { command: "node calc.js" } },
+            { name: "plan", arguments: { items: [{ text: "write calc.js", status: "completed" }, { text: "test it", status: "completed" }] } },
+          ],
+        };
+      },
+      { text: "calc.js prints 4; checked by running it." },
+    ]);
+    try {
+      const run = await runCli(["-p", "Write calc.js printing 2+2.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
+      assert.equal(counters(run.events).stop_nudges, 1);
+      assert.equal(final(run.events).summary, "calc.js prints 4; checked by running it.");
+      assert.equal(ofType(run.events, "plan").length, 2);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("retries an empty reply, then nudges, continues a cut-off reply, and runs read-only calls together", async () => {
+    const work = join(dir.path, "odd");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    writeFileSync(join(work, "x.txt"), "x\n");
+    writeFileSync(join(work, "y.txt"), "y\n");
+    const model = await startFakeModel("openai", [
+      { text: "" },
+      { text: "   " },
+      (req) => {
+        assert.match(String(openAIMessages(req).at(-1)!.content), /Your last reply was empty/);
+        return { toolCalls: [{ name: "read", arguments: { path: "x.txt" } }, { name: "read", arguments: { path: "y.txt" } }, { name: "grep", arguments: { pattern: "y" } }] };
+      },
+      { text: "The answer is", finish: "length" },
+      (req) => {
+        assert.match(String(openAIMessages(req).at(-1)!.content), /cut off by the output token limit/);
+        return { text: " x and y." };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "What do the files say?", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
+      const c = counters(run.events);
+      assert.equal(c.empty_replies, 2);
+      assert.equal(c.length_continuations, 1);
+      const results = ofType(run.events, "tool_result");
+      assert.equal(results.length, 3);
+      assert.match(String(results[0]!.content), /1\tx/);
+      assert.match(String(results[2]!.content), /y\.txt:1:y/);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("retries 429 and 5xx with capped waits, then succeeds", async () => {
+    const work = join(dir.path, "retry");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const started = Date.now();
+    const model = await startFakeModel("openai", [
+      // An hour's Retry-After, capped at INVINCIBLE_AGENT_RETRY_MAX_WAIT (50 ms here).
+      { status: 429, headers: { "retry-after": "3600" } },
+      { status: 503 },
+      { text: "Hello", dropAfter: 2 },
+      { text: "All good." },
+    ]);
+    try {
+      const run = await runCli(["-p", "Say hello.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
+      const c = counters(run.events);
+      assert.equal(c.retries, 3);
+      assert.equal(c.rate_limited, 1);
+      assert.equal(c.server_errors, 1);
+      assert.equal(c.stream_errors, 1);
+      assert.ok(Date.now() - started < 15_000, "the hour-long Retry-After was capped");
+      const retry = ofType(run.events, "retry")[0]!;
+      assert.equal(retry.status, 429);
+      assert.ok(Number(retry.wait_ms) <= 50 + 250);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("gives up with a clear error when retries run out, exit code 1", async () => {
+    const work = join(dir.path, "giveup");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const model = await startFakeModel("openai", Array.from({ length: 20 }, () => ({ status: 503 })));
+    try {
+      const run = await runCli(["-p", "Say hello.", "--cwd", work, "--json", ...modelArgs(model.url)], {
+        env: testEnv({ INVINCIBLE_AGENT_RETRY_ATTEMPTS: "3" }),
+      });
+      expectExit(run, 1);
+      const f = final(run.events);
+      assert.equal(f.status, "error");
+      assert.match(String(f.error), /Gave up after 3 attempts/);
+      assert.match(String(f.error), /HTTP 503/);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("stops at the turn limit with exit code 1", async () => {
+    const work = join(dir.path, "turns");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const model = await startFakeModel("openai", Array.from({ length: 5 }, () => ({ toolCalls: [{ name: "bash", arguments: { command: "true" } }] })));
+    try {
+      const run = await runCli(["-p", "Loop.", "--cwd", work, "--json", "--max-turns", "3", ...modelArgs(model.url)]);
+      assert.equal(run.code, 1);
+      assert.equal(final(run.events).status, "max_turns");
+      assert.equal(model.requests.length, 3);
+      assert.match(lastToolResult(model.requests[2]!), /turn 2 of 3/);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("lowers max_tokens when the endpoint refuses it", async () => {
+    const work = join(dir.path, "maxtokens");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const model = await startFakeModel("openai", [
+      { status: 400, body: JSON.stringify({ error: { message: "Invalid max_tokens value, the valid range of max_tokens is [1, 8192]" } }) },
+      (req) => {
+        assert.equal(req.body.max_tokens, 8192);
+        return { text: "ok" };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "Hi.", "--cwd", work, "--json", "--max-output-tokens", "32000", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
+      assert.equal(counters(run.events).max_tokens_reduced, 1);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("writes a transcript that is the same for the same replies, but for timings", async () => {
+    const work = join(dir.path, "transcript");
+    const script = () => [
+      { toolCalls: [{ name: "write", arguments: { path: "t.txt", content: "t\n" } }] },
+      { toolCalls: [{ name: "bash", arguments: { command: "cat t.txt" } }] },
+      { text: "done" },
+    ];
+    const strip = (path: string): unknown[] =>
+      readFileSync(path, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => {
+          const { t_ms: _t, ms: _m, elapsed_ms: _e, ...rest } = JSON.parse(l) as Record<string, unknown>;
+          return rest;
+        });
+    const runs: unknown[][] = [];
+    for (let i = 0; i < 2; i++) {
+      const model = await startFakeModel("openai", script());
+      const here = `${work}-${i}`;
+      await import("node:fs").then((fs) => fs.mkdirSync(here));
+      try {
+        const path = join(dir.path, `transcript-${i}.jsonl`);
+        const run = await runCli(["-p", "Make t.txt.", "--cwd", here, "--transcript", path, ...modelArgs(model.url)]);
+        expectExit(run, 0, model);
+        // Without --json, the summary goes to stdout and progress to stderr.
+        assert.equal(run.stdout.trim(), "done");
+        assert.match(run.stderr, /▸ write/);
+        runs.push(strip(path).map((e) => JSON.parse(JSON.stringify(e).replaceAll(model.url, "URL").replaceAll(here, "WORK"))));
+      } finally {
+        await model.close();
+      }
+    }
+    assert.deepEqual(runs[0], runs[1]);
+    const types = (runs[0] as { type: string }[]).map((e) => e.type);
+    assert.deepEqual(types.slice(0, 3), ["system", "start", "model_request"]);
+    assert.ok(types.includes("model_response"));
+    assert.equal(types.at(-1), "final");
+  });
+
+  it("keeps file tools inside the working directory unless --allow-outside", async () => {
+    const work = join(dir.path, "outside");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const secret = join(dir.path, "outside-secret.txt");
+    writeFileSync(secret, "secret\n");
+    const turns = () => [{ toolCalls: [{ name: "read", arguments: { path: secret } }] }, { text: "done" }];
+    let model = await startFakeModel("openai", turns());
+    try {
+      const run = await runCli(["-p", "Read it.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      assert.equal(run.code, 0);
+      const result = ofType(run.events, "tool_result")[0]!;
+      assert.equal(result.is_error, true);
+      assert.match(String(result.content), /outside the working directory/);
+    } finally {
+      await model.close();
+    }
+    model = await startFakeModel("openai", turns());
+    try {
+      const run = await runCli(["-p", "Read it.", "--cwd", work, "--json", "--allow-outside", ...modelArgs(model.url)]);
+      const result = ofType(run.events, "tool_result")[0]!;
+      assert.equal(result.is_error, false);
+      assert.match(String(result.content), /secret/);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("leaves a background server running and lists it", async () => {
+    const work = join(dir.path, "server");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "bash", arguments: { command: "node -e \"setInterval(()=>{},1000); console.log('up')\"", run_in_background: true } }] },
+      (req) => {
+        assert.match(lastToolResult(req), /Started job bg1/);
+        return { toolCalls: [{ name: "bash_output", arguments: { id: "bg1" } }] };
+      },
+      (req) => {
+        assert.match(lastToolResult(req), /bg1 is still running/);
+        return { text: "The server is up." };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "Start a server.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
+      const left = ofType(run.events, "notice").find((n) => n.kind === "background_jobs");
+      assert.ok(left, "the jobs left running are listed");
+      const [, pid, log] = /pid (\d+), log (\S+)\)/.exec(String(left.message))!;
+      // It outlived the agent; stop it now (by pid), and remove its log.
+      assert.doesNotThrow(() => process.kill(-Number(pid), 0));
+      process.kill(-Number(pid), "SIGKILL");
+      assert.match(readFileSync(log!, "utf8"), /up/);
+      await import("node:fs").then((fs) => fs.rmSync(dirname(log!), { recursive: true, force: true }));
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("compacts the history when it outgrows the window, and carries on", async () => {
+    const work = join(dir.path, "compact");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    writeFileSync(join(work, "big.txt"), Array.from({ length: 1000 }, (_, i) => `this is line number ${String(i + 1).padStart(6, "0")} of big`).join("\n") + "\n");
+    // Usage as a real endpoint would count it, so the estimate calibrates.
+    const usage = (req: { body: Record<string, unknown> }) => ({ input: Math.ceil(JSON.stringify(req.body).length / 3.5), output: 20 });
+    const model = await startFakeModel("openai", [
+      (req) => ({ toolCalls: [{ name: "read", arguments: { path: "big.txt" } }], usage: usage(req) }),
+      (req) => {
+        // The summary request: no tools, the transcript in one message.
+        assert.equal(req.body.tools, undefined);
+        const messages = openAIMessages(req);
+        assert.match(String(messages[0]!.content), /You summarize the work of an AI coding agent/);
+        assert.match(String(messages[1]!.content), /RESULT of read:\nbig\.txt \(1,000 lines\)/);
+        return { text: "The agent read big.txt: 1,000 lines. Next: report the count.", usage: usage(req) };
+      },
+      (req) => {
+        const messages = openAIMessages(req);
+        assert.equal(messages.length, 2, "system, and the compacted history in one message");
+        const compacted = String(messages[1]!.content);
+        assert.match(compacted, /^\[The conversation so far was compacted/);
+        assert.match(compacted, /The request:\nHow many lines does big\.txt have\?/);
+        assert.match(compacted, /Summary of the work so far:\nThe agent read big\.txt: 1,000 lines/);
+        return { text: "big.txt has 1,000 lines.", usage: usage(req) };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "How many lines does big.txt have?", "--cwd", work, "--json", "--context-window", "12000", "--max-output-tokens", "1000", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
+      assert.equal(counters(run.events).compactions, 1);
+      const notice = ofType(run.events, "notice").find((n) => n.kind === "compaction");
+      assert.match(String(notice?.message), /summarized 3 older messages/);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("ends at the time limit, stopping the command in flight", async () => {
+    const work = join(dir.path, "timeout");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const model = await startFakeModel("openai", [{ toolCalls: [{ name: "bash", arguments: { command: "sleep 30" } }] }]);
+    try {
+      const started = Date.now();
+      const run = await runCli(["-p", "Wait.", "--cwd", work, "--json", "--timeout", "1", ...modelArgs(model.url)]);
+      expectExit(run, 1, model);
+      const f = final(run.events);
+      assert.equal(f.status, "timeout");
+      assert.match(String(f.error), /time limit \(1\.0 s\)/);
+      assert.ok(Date.now() - started < 10_000, "the sleep was stopped, not waited out");
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("notices the same failing call repeated, and keeps tool-call ids unique", async () => {
+    const work = join(dir.path, "repeat");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    // A server that numbers calls afresh in every reply: the same id each turn.
+    const same = { toolCalls: [{ id: "call_0", name: "bash", arguments: { command: "cat missing.txt" } }] };
+    const model = await startFakeModel("openai", [
+      same,
+      same,
+      same,
+      (req) => {
+        assert.match(lastToolResult(req), /made this exact call 3 times in a row/);
+        const ids = openAIMessages(req).flatMap((m) => (m.tool_calls ?? []).map((c) => (c as { id: string }).id));
+        assert.equal(ids.length, 3);
+        assert.equal(new Set(ids).size, 3, `ids: ${ids.join(", ")}`);
+        const answered = openAIMessages(req).filter((m) => m.role === "tool").map((m) => m.tool_call_id);
+        assert.deepEqual(answered, ids);
+        return { text: "missing.txt doesn't exist; nothing to show." };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "Show missing.txt.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
+      assert.equal(counters(run.events).repeated_calls, 1);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("reads the task from stdin with -p -", async () => {
+    const work = join(dir.path, "stdin");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const model = await startFakeModel("openai", [
+      (req) => {
+        assert.match(String(openAIMessages(req)[1]!.content), /the task from stdin/);
+        return { text: "ok" };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "-", "--cwd", work, "--json", ...modelArgs(model.url)], { input: "the task from stdin\n" });
+      expectExit(run, 0, model);
+      assert.equal(existsSync(join(work, "nothing")), false);
+    } finally {
+      await model.close();
+    }
+  });
+});
