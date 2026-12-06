@@ -27,6 +27,8 @@ export interface ShellOptions {
   hideEnv?: readonly string[];
   /** Values to keep out of the environment whatever their names (the API key itself). */
   hideValues?: readonly string[];
+  /** Variables passed through whatever the rules above say (--pass-env). */
+  passEnv?: readonly string[];
   /** Characters of output kept for the model (head and tail). */
   maxOutputChars?: number;
   /** The shell to use; found on PATH when not given (bash, else sh). */
@@ -142,9 +144,11 @@ export class ShellSession {
     this.statePath = join(this.dir, "state.sh");
     const hidden = new Set(options.hideEnv ?? []);
     const hiddenValues = new Set((options.hideValues ?? []).filter((v) => v.length >= 8));
+    const passed = new Set(options.passEnv ?? []);
     const env: NodeJS.ProcessEnv = {};
     for (const [key, value] of Object.entries(process.env)) {
-      if (value === undefined || hidden.has(key) || key.startsWith("INVINCIBLE_AGENT_") || hiddenValues.has(value)) continue;
+      if (value === undefined) continue;
+      if (!passed.has(key) && (hidden.has(key) || key.startsWith("INVINCIBLE_AGENT_") || hiddenValues.has(value))) continue;
       env[key] = value;
     }
     delete env.FORCE_COLOR;

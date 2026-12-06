@@ -28,7 +28,9 @@ over the Agent Client Protocol, like any other agent.
 
 ## Install
 
-It needs Node.js 22 or later, and git. From GitHub:
+It needs Node.js 22.18 or later, and git. (22.18 is the first Node 22 that runs the TypeScript sources without a flag,
+which `npm start` and `npm test` do; the built `dist/` also runs on earlier 22.x releases, checked on 22.17.1.) From
+GitHub:
 
 ```sh
 npm install -g github:amiriteorg/invincible-agent
@@ -85,6 +87,7 @@ invincible-agent acp --provider openai --base-url https://api.deepseek.com --mod
 | `--json` | | JSON lines on stdout. |
 | `--transcript <file>` | | A full JSONL transcript. |
 | `--allow-outside` | | Let the file tools work outside the working directory (they refuse by default; `bash` is not limited). |
+| `--pass-env <NAME>` | `INVINCIBLE_AGENT_PASS_ENV` (comma-separated) | Let commands see this variable. By default the shell never sees the key in use, any variable holding it, `INVINCIBLE_AGENT_*`, or any key variable the provider table knows (`DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …). Repeatable. |
 | `--context-window <tokens>` | | The model's context window. Default: known models, else 128,000. |
 | `--max-output-tokens <n>` | | `max_tokens` of a reply. Default per model; lowered automatically if the endpoint refuses it. |
 | `--temperature <t>` | | Sampling temperature (default: the endpoint's own). |
@@ -125,7 +128,8 @@ an error the retries couldn't fix, a refusal, cancelled); `2` a usage error, fou
 
 **The transcript** (`--transcript`) has every event above plus `system` (the prompt and tools), `model_request` and
 `model_response` (the model's text, reasoning and raw tool calls), each with `seq` and `t_ms`. Given the same model
-replies and tool output, two transcripts differ only in `t_ms`, `ms` and `elapsed_ms`.
+replies and tool output, two transcripts differ only in `t_ms`, `ms` and `elapsed_ms`. It is written readable by its
+owner only (mode 0600), since it holds command output and file contents.
 
 **Background processes** started with `run_in_background` outlive a headless run (a server the task asked for must
 still be up when the task is checked); a `notice` of kind `background_jobs` lists them before `final`.
@@ -174,7 +178,7 @@ npm install
 npm test            # node:test, no network: a local fake model streams scripted replies
 npm run typecheck   # tsc --noEmit, strict
 npm run build       # dist/, the published bin
-node src/cli.ts -p "…" …   # run from source (Node strips the types; 22.18 or later)
+node src/cli.ts -p "…" …   # run from source (Node 22.18 or later strips the types)
 ```
 
 ## Status

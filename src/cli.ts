@@ -34,6 +34,9 @@ Run:
   --max-turns <n>            model turns at most (default 200)
   --timeout <seconds>        time limit for the run (default: none)
   --allow-outside            let the file tools read and write outside the working directory
+  --pass-env <NAME>          let the shell see this key variable; by default the key in use and every key
+                             variable known for a provider are hidden from commands (repeatable; env
+                             INVINCIBLE_AGENT_PASS_ENV, comma-separated)
   --json                     JSON lines on stdout: start, assistant, tool_call, tool_result, usage, retry,
                              notice, plan, final
   --transcript <file>        write a full JSONL transcript of the run
@@ -102,6 +105,7 @@ const OPTIONS = {
   "max-output-tokens": { type: "string" },
   temperature: { type: "string" },
   mode: { type: "string" },
+  "pass-env": { type: "string", multiple: true },
   help: { type: "boolean", short: "h" },
   version: { type: "boolean", short: "v" },
 } as const;

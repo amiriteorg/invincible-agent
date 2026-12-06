@@ -269,7 +269,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       const meta = (params._meta ?? {}) as Record<string, unknown>;
       const asked = meta.mode ?? meta.permissionMode;
       const id = randomUUID();
-      const shell = new ShellSession({ cwd, hideEnv: config.apiKeyEnv ? [config.apiKeyEnv] : [], hideValues: config.apiKey ? [config.apiKey] : [] });
+      const shell = new ShellSession({ cwd, hideEnv: config.hiddenEnv, hideValues: config.apiKey ? [config.apiKey] : [], passEnv: config.passEnv });
       const tools = defaultTools({ defaultTimeoutS: config.bashTimeoutS });
       const s = { id, cwd, mode: isMode(asked) ? asked : config.mode, alwaysAllow: new Set<Permission>(), shell, tools, controller: null, client: null, updates: Promise.resolve() } as unknown as AcpSession;
       s.agent = new AgentSession({

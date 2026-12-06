@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { Transcript } from "../src/agent/events.ts";
 import { resolveConfig, UsageError } from "../src/config.ts";
 import { VERSION } from "../src/version.ts";
 import { ROOT, runCli, testEnv } from "./helpers/run.ts";
@@ -20,6 +22,35 @@ describe("the command line", () => {
 
   it("keeps its version the same as package.json's", () => {
     assert.equal(JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version, VERSION);
+  });
+
+  it("declares the Node it needs: 22.18, the first 22 that runs .ts without a flag", () => {
+    // npm start, npm test and `node src/cli.ts` run the TypeScript sources directly. Node 22.17 refuses them
+    // (ERR_UNKNOWN_FILE_EXTENSION); 22.18 strips the types by default.
+    const engines = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).engines.node as string;
+    const floor = /^>=\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(engines.trim());
+    assert.ok(floor, `engines.node is a plain floor, not "${engines}"`);
+    const [major, minor] = [Number(floor[1]), Number(floor[2] ?? 0)];
+    assert.ok(major > 22 || (major === 22 && minor >= 18), `engines.node "${engines}" is below 22.18`);
+  });
+
+  it("writes the transcript for its owner only (0600), even over an existing file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ia-test-"));
+    try {
+      const fresh = join(dir, "fresh.jsonl");
+      const t = new Transcript(fresh);
+      t.emit({ type: "notice", turn: 0, kind: "test", message: "x" });
+      t.close();
+      assert.equal(statSync(fresh).mode & 0o777, 0o600);
+      const old = join(dir, "old.jsonl");
+      writeFileSync(old, "stale\n");
+      chmodSync(old, 0o644);
+      new Transcript(old).close();
+      assert.equal(statSync(old).mode & 0o777, 0o600);
+      assert.equal(readFileSync(old, "utf8"), "", "and it starts afresh");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("exits 2 on usage errors, before calling a model", async () => {
@@ -67,6 +98,20 @@ describe("the command line", () => {
     assert.equal(config.timeoutS, null);
     assert.equal(config.mode, "auto");
     assert.equal(resolveConfig({ model: "m", "base-url": "http://localhost:1" }, { INVINCIBLE_AGENT_BASH_TIMEOUT: "0.4" }).bashTimeoutS, 1, "never below a second");
+  });
+
+  it("hides every key variable it knows from the shell, unless passed through by name", () => {
+    const env = { MY_KEY: "secret-0123456789", ANTHROPIC_API_KEY: "ak-0123456789", OPENAI_API_KEY: "ok-0123456789" };
+    const plain = resolveConfig({ model: "m", "base-url": "https://api.deepseek.com", "api-key-env": "MY_KEY" }, env);
+    for (const name of ["MY_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"]) assert.ok(plain.hiddenEnv.includes(name), name);
+    assert.deepEqual(plain.passEnv, []);
+    const passed = resolveConfig({ model: "m", "base-url": "https://api.deepseek.com", "api-key-env": "MY_KEY", "pass-env": ["ANTHROPIC_API_KEY"] }, { ...env, INVINCIBLE_AGENT_PASS_ENV: "OPENAI_API_KEY, GROQ_API_KEY" });
+    assert.deepEqual(passed.passEnv, ["ANTHROPIC_API_KEY"], "the flag wins over the environment default");
+    assert.ok(!passed.hiddenEnv.includes("ANTHROPIC_API_KEY"));
+    assert.ok(passed.hiddenEnv.includes("OPENAI_API_KEY"));
+    const fromEnv = resolveConfig({ model: "m", "base-url": "https://api.deepseek.com", "api-key-env": "MY_KEY" }, { ...env, INVINCIBLE_AGENT_PASS_ENV: "OPENAI_API_KEY, GROQ_API_KEY" });
+    assert.deepEqual(fromEnv.passEnv, ["OPENAI_API_KEY", "GROQ_API_KEY"]);
+    assert.throws(() => resolveConfig({ model: "m", "base-url": "https://x.example", "pass-env": ["not ok"] }, {}), /--pass-env takes names of environment variables/);
   });
 
   it("infers the provider and the key's variable from the endpoint", () => {
