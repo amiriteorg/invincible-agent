@@ -46,6 +46,8 @@ export interface SessionOptions {
   maxNudges?: number;
   /** The date the prompt gives (for reproducible tests). */
   date?: string;
+  /** MCP servers' notes on their tools, for the system prompt. */
+  serverInstructions?: Record<string, string>;
 }
 
 export interface RunOptions {
@@ -112,6 +114,7 @@ export class AgentSession {
       date: options.date ?? new Date().toISOString().slice(0, 10),
       interactive: options.interactive,
       defaultTimeoutS: options.defaultTimeoutS,
+      ...(options.serverInstructions ? { serverInstructions: options.serverInstructions } : {}),
     });
     this.specs = options.tools.specs();
     this.fixedChars = this.system.length + JSON.stringify(this.specs).length;

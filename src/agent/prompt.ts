@@ -14,6 +14,8 @@ export interface PromptEnvironment {
   /** A person follows the session (ACP) and may answer; headless runs have no one to ask. */
   interactive: boolean;
   defaultTimeoutS: number;
+  /** What the session's MCP servers say about using their tools (their `instructions`), by server name. */
+  serverInstructions?: Record<string, string>;
 }
 
 export function isGitRepo(cwd: string): boolean {
@@ -61,7 +63,14 @@ ${autonomy}
 - Platform: ${env.platform}
 - Shell: ${env.shell}
 - Date: ${env.date}
-- Git repository: ${isGitRepo(env.cwd) ? "yes" : "no"}`;
+- Git repository: ${isGitRepo(env.cwd) ? "yes" : "no"}${serverNotes(env.serverInstructions)}`;
+}
+
+/** MCP servers' own notes on their tools (tools named mcp__<server>__…), each cut to a reasonable length. */
+function serverNotes(notes: Record<string, string> | undefined): string {
+  const entries = Object.entries(notes ?? {}).filter(([, text]) => text.trim());
+  if (!entries.length) return "";
+  return `\n\n# MCP servers\nTools named mcp__<server>__<tool> come from these servers, which say:\n${entries.map(([name, text]) => `## ${name}\n${text.trim().slice(0, 2000)}`).join("\n")}`;
 }
 
 export const SUMMARY_SYSTEM =

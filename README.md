@@ -147,6 +147,14 @@ session's mode is set by `--mode`, by `_meta.mode` on `session/new`, or by `sess
 outside the session's folder always asks, unless `--allow-outside`. When the client offers `fs.readTextFile` and
 `fs.writeTextFile`, the file tools read and write through it (so an editor sees its unsaved buffers).
 
+The MCP servers `session/new` names are started with the session (all at once) and stopped with it: stdio servers
+and HTTP ones (Streamable HTTP; `initialize` advertises `mcpCapabilities: {http: true, sse: false}`, so the older SSE
+transport is left out). Their tools join the session's own as `mcp__<server>__<tool>`, and a server's
+`instructions` join the system prompt. A tool the server doesn't mark read-only asks permission in the modes that
+ask before commands. A stdio server gets the agent's environment without the keys the shell doesn't see, plus the
+variables the client gives it. A server that can't start (or uses SSE) is left out, and the client hears so at the
+first prompt.
+
 ## How it keeps going
 
 What it does about the ways open models fail, each counted in `counters`:
