@@ -358,6 +358,7 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
         },
         "errors": dict(errors.most_common()),
         "benchmark_block": meta.get("benchmark_block"),
+        "install_cache": meta.get("install_cache"),
         "blocked_requests": {
             "trials_with_refusals": sorted(t["task"] for t in trials if t.get("blocked_requests")),
             "total": sum(t.get("blocked_requests") or 0 for t in trials),
@@ -442,6 +443,11 @@ def render_markdown(s: dict[str, Any]) -> str:
             f"refused: {b.get('total', 0)}, in {len(b.get('trials_with_refusals') or [])} trials"
             + (f" ({', '.join(b['trials_with_refusals'])})" if b.get("trials_with_refusals") else "")
             + ".\n"
+        )
+    if s.get("install_cache"):
+        out.append(
+            "- Harness install: what it downloads from GitHub came from the rig's install cache "
+            f"({s['install_cache']}; bench/install-cache.json).\n"
         )
     c = s.get("contamination")
     if c and c["passed_with_fetch"]:

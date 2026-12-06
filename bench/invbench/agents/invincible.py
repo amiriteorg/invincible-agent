@@ -8,7 +8,8 @@ The contract (kept in bench/README.md, "Invincible-agent CLI contract"):
 exits 0 when the agent believes the task is done; installed from the repository with npm on
 Node >= 22. ``bench/run.sh invincible-agent ...`` builds an npm tarball of the requested git ref
 once (``npm pack`` in a node:22 container) and passes it here as ``package``; each task container
-gets Node 22 (nvm) and ``npm install -g`` of that tarball.
+gets Node 22 (nvm) and ``npm install -g`` of that tarball. With the rig's install cache on, nvm
+comes from the cache instead of GitHub (invbench.agents.cached_install).
 
 Two choices beyond the bare contract, both supported by the CLI:
 - the task goes in on stdin (``-p -``): the CLI parses arguments with Node's strict
@@ -48,6 +49,7 @@ from invbench.agents._common import (
     resolve_endpoint,
     upload_text,
 )
+from invbench.agents.cached_install import NvmFromCache
 from invbench.timeouts import trial_agent_timeout_sec
 from invbench.usage import usage_from_events
 
@@ -57,7 +59,7 @@ TRANSCRIPT = "invincible-agent.transcript.jsonl"  # the full run, for failure an
 REMOTE_PACKAGE = "/installed-agent/invincible-agent.tgz"
 
 
-class InvincibleAgent(BaseInstalledAgent):
+class InvincibleAgent(NvmFromCache, BaseInstalledAgent):
     """Invincible-agent's ``-p`` headless mode."""
 
     capabilities = AgentCapabilities(base_url=True)
@@ -113,15 +115,16 @@ class InvincibleAgent(BaseInstalledAgent):
         await self.ensure_system_dependencies(environment, ("curl", "ca_certificates", "git"))
         await environment.upload_file(self._package, REMOTE_PACKAGE)
         await self.exec_as_root(environment, command=f"chmod a+r {REMOTE_PACKAGE}")
-        await self.exec_as_agent(
-            environment,
-            command=(
-                "set -euo pipefail; "
-                f"{nvm_node_install_snippet(NODE_MAJOR)} && "
-                f"npm install -g --no-audit --no-fund {REMOTE_PACKAGE} && "
-                "invincible-agent --version"
-            ),
-        )
+        async with self.cache_staged(environment):   # nvm from the install cache, when on
+            await self.exec_as_agent(
+                environment,
+                command=(
+                    "set -euo pipefail; "
+                    f"{nvm_node_install_snippet(NODE_MAJOR)} && "
+                    f"npm install -g --no-audit --no-fund {REMOTE_PACKAGE} && "
+                    "invincible-agent --version"
+                ),
+            )
 
     @override
     @with_prompt_template
@@ -160,6 +163,7 @@ class InvincibleAgent(BaseInstalledAgent):
             "timeout_margin_sec": self._timeout_margin,
             "allow_outside": self._allow_outside,
         }
+        self.record_install_cache(context)
         total, cost = usage_from_events(list(iter_json_lines(self.logs_dir / OUTPUT)))
         if total.seen:
             context.n_input_tokens = total.input

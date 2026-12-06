@@ -18,6 +18,8 @@ git checkout <rig commit from the result you are reproducing>
 bench/setup-ultra.sh --prefetch-images       # idempotent; seconds once done. The 89 task images
                                              # are 48 GB (~115 GB on disk); pulls are throttled
                                              # to spare Docker Hub's quota, ~3 hours in all.
+bench/setup-ultra.sh --install-cache         # what harness installs fetch from GitHub, once
+export INVBENCH_INSTALL_CACHE=1              # (nvm, the Goose CLI): see "Install cache" below
 
 # One line, the API key, mode 600. run.sh reads it into the run's environment and nowhere else.
 install -d -m 700 /root/invincible-bench/keys
@@ -51,7 +53,7 @@ projects a full run's time and cost from smoke results.
 | `terminus-2` | Terminus 2, Terminal-Bench's reference agent | Harbor built-in | Harbor 0.28.0 | LiteLLM, `deepseek/<model>` |
 | `claude-code` | Claude Code, `claude --print` | Harbor built-in | 2.1.337 | Anthropic messages, `https://api.deepseek.com/anthropic` |
 | `opencode` | OpenCode 2 (`@opencode/cli`) | Harbor's `opencode-v2`, via [`invbench/agents/opencode.py`](invbench/agents/opencode.py) | 2.4.5 | OpenCode's native DeepSeek provider |
-| `goose` | Goose (Block, now AAIF) | Harbor built-in | v1.61.1 | OpenAI chat completions, `https://api.deepseek.com` |
+| `goose` | Goose (Block, now AAIF) | Harbor built-in, via [`invbench/agents/goose.py`](invbench/agents/goose.py) | v1.61.1 | OpenAI chat completions, `https://api.deepseek.com` |
 | `droid` | Factory Droid, `droid exec` | [`invbench/agents/droid.py`](invbench/agents/droid.py) | 1.28.0 | BYOK custom model, Anthropic messages, `https://api.deepseek.com/anthropic` |
 | `dsh` | DeepSeek Harness, DeepSeek's own harness | [`invbench/agents/dsh.py`](invbench/agents/dsh.py) | SDK 0.2.2rc2 | its `deepseek-official` provider |
 | `invincible-agent` | Invincible-agent, `-p` headless mode | [`invbench/agents/invincible.py`](invbench/agents/invincible.py) | a git ref of this repo | OpenAI chat completions |
@@ -80,10 +82,12 @@ into each task container.
 
 **OpenCode** is Harbor's `opencode-v2` adapter unchanged except for one sum: OpenCode reports
 reasoning tokens apart from output tokens, Harbor 0.28.0 drops them, and DeepSeek bills them as
-output. On one `fix-git` run that left 2,244 of 4,016 output tokens uncounted.
+output. On one `fix-git` run that left 2,244 of 4,016 output tokens uncounted. With the install
+cache on, nvm comes from the cache (see "Install cache").
 
 **Goose** is pinned to v1.61.1: the v1.62.0 release (4 Dec 2026) ships only `goose-acp` binaries,
-without the CLI or its install script.
+without the CLI or its install script. Its wrapper is Harbor's adapter unchanged unless the
+install cache is on, when the CLI comes from the cache.
 
 ## Same model, every harness
 
@@ -196,6 +200,7 @@ The rig shares Ultra with a production server and CI runners, so it:
   the benchmark's repositories, mirrors and sites and passes everything else to the real host; all
   other traffic is untouched. `bench/filter.sh test` checks both sides. Runs record the filter's
   config hash. [`invbench.contamination`](invbench/contamination.py) scans any run afterwards;
+- can install harnesses without GitHub (`INVBENCH_INSTALL_CACHE=1`, see "Install cache");
 - labels every task container `cc.invincible-bench.rig` and `cc.invincible-bench.job=<job>`
   (`docker ps --filter label=cc.invincible-bench.rig`) and uses Docker's default runtime (runc);
 - keeps everything under `/srv/invincible-bench` (root, 700); Harbor runs with
@@ -215,6 +220,7 @@ what an agent can do keeps them out of reach, the same for every harness:
 ```sh
 bench/filter.sh up && bench/filter.sh test         # the filter, and proof that it blocks
 export INVBENCH_BLOCK_BENCHMARK=1                   # every run below goes through it
+export INVBENCH_INSTALL_CACHE=1                     # and installs its harnesses without GitHub
 
 # Tasks broken by Debian bullseye's move to archive.debian.org (plus a transient verifier failure):
 INVBENCH_EXTRA_COMPOSE=bench/compose/debian-archive.yaml bench/compare.sh deepseek/deepseek-flash \
@@ -241,6 +247,35 @@ pass through it (task containers carry no GitHub token; the model API never goes
 trial's refused requests are written to `<trial>/blocked-requests.log` and counted in its
 summary, and every summary still carries the contamination scan, so an agent that finds a way
 around the block is flagged, not counted.
+
+## Install cache
+
+Some harness installs download from GitHub in every task container: nvm for OpenCode and
+Invincible-agent (Harbor's Node install), and Goose's CLI (its `download_cli.sh` and a 57 MB
+release tarball). When GitHub refuses anonymous requests from the host for a few minutes, every
+trial that starts then fails before its agent runs: OpenCode lost 7 trials that way between
+10:54 and 10:58 UTC on 6 December. With the cache, a GitHub outage cannot fail a setup:
+
+```sh
+bench/setup-ultra.sh --install-cache       # download once into cache/install, check each SHA-256
+export INVBENCH_INSTALL_CACHE=1            # then run.sh / compare.sh as usual
+```
+
+[`install-cache.json`](install-cache.json) pins each file (URL and SHA-256; Goose's match the
+digests GitHub publishes for the v1.61.1 assets). For each trial the adapter
+([`invbench/agents/cached_install.py`](invbench/agents/cached_install.py)) checks the files again,
+copies them into the container with a stand-in `curl` that serves exactly those URLs and refuses
+any other, runs the harness's own installer with that `curl` first on its PATH, and deletes the
+copies. The installers are the upstream scripts, unchanged, so they place files and edit shell
+profiles as before. Two settings go with it: nvm installs by its script method (`METHOD=script`:
+the same nvm.sh, nvm-exec and bash_completion, without a .git directory), and Goose's script gets
+`GOOSE_VERSION` so it asks for the pinned release rather than the moving `stable` tag (on
+6 December that tag was byte-identical to v1.61.1, so the full run's Goose was v1.61.1). An install
+command that still names a GitHub URL fails the setup instead of fetching it. Node still comes from
+nodejs.org, the harnesses from npm and PyPI. Claude Code, Droid, DeepSeek Harness and Terminus 2
+download nothing from GitHub when they install (Terminus 2 only if the package manager cannot
+install tmux). Runs record the lock's hash (`install_cache` in `invbench-run.json`) and each trial
+records what it took from the cache.
 
 ## Invincible-agent CLI contract
 

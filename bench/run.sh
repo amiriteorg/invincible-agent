@@ -30,6 +30,10 @@
 # bench/compose/debian-archive.yaml); each run records the ones it used.
 # INVBENCH_BLOCK_BENCHMARK=1: keep task containers away from the benchmark's own sources through
 # the rig's filter (bench/filter.sh up first); the run records the filter's config hash.
+# INVBENCH_INSTALL_CACHE=1: the installs that download from GitHub in every task container (nvm for
+# opencode and invincible-agent, the Goose CLI) take those files from the rig's cache instead
+# (bench/setup-ultra.sh --install-cache); the run records the cache lock's hash
+# (bench/install-cache.json, invbench/install_cache.py). Other harnesses fetch nothing from GitHub.
 set -euo pipefail
 
 RIG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -90,7 +94,7 @@ case $HARNESS in
                     AGENT_ARGS+=(--ak "version=$CLAUDE_CODE_VERSION") ;;
   opencode)         AGENT=invbench.agents.opencode:OpenCode   # Harbor's opencode-v2, reasoning counted
                     AGENT_ARGS+=(--ak "version=$OPENCODE_VERSION") ;;
-  goose)            AGENT=goose ROUTE=openai
+  goose)            AGENT=invbench.agents.goose:Goose ROUTE=openai   # Harbor's goose (+ install cache)
                     AGENT_ARGS+=(--ak "version=$GOOSE_VERSION") ;;
   droid)            # Anthropic route: Droid's chat-completions provider drops DeepSeek's reasoning_content
                     AGENT=invbench.agents.droid:Droid ROUTE=anthropic
@@ -256,6 +260,19 @@ if [[ ${INVBENCH_BLOCK_BENCHMARK:-0} == 1 ]] && (( ! DRY_RUN )); then
   log "benchmark sources blocked through the filter ($BLOCK_RECORD)"
 fi
 
+CACHE_RECORD=""
+unset INVBENCH_INSTALL_CACHE_DIR   # only this block turns the adapters' cache on, and records it
+if [[ ${INVBENCH_INSTALL_CACHE:-0} == 1 && ! $HARNESS =~ ^(opencode|goose|invincible-agent)$ ]]; then
+  log "$HARNESS's install downloads nothing from GitHub; the install cache does not apply"
+elif [[ ${INVBENCH_INSTALL_CACHE:-0} == 1 ]] && (( ! DRY_RUN )); then
+  cache_dir="$BENCH_ROOT/cache/install"
+  PYTHONPATH="$RIG_DIR" "$VENV/bin/python" -m invbench.install_cache verify --dir "$cache_dir" >&2 \
+    || die "the install cache is missing or changed; run bench/setup-ultra.sh --install-cache"
+  export INVBENCH_INSTALL_CACHE_DIR="$cache_dir"   # read by invbench.agents.cached_install
+  CACHE_RECORD="lock=$(PYTHONPATH="$RIG_DIR" "$VENV/bin/python" -m invbench.install_cache hash) dir=$cache_dir"
+  log "harness installs take their GitHub downloads from the install cache ($CACHE_RECORD)"
+fi
+
 CMD=("$HARBOR" run -d "$DATASET" --registry-path "$REGISTRY" -a "$AGENT"
      --n-concurrent "$CONCURRENCY" --jobs-dir "$BENCH_ROOT/jobs" --job-name "$JOB_NAME"
      --plugin invbench.ci_gate:CiGate --pk "invbench.ci_gate:CiGate.poll_sec=$CI_POLL_SEC"
@@ -304,10 +321,10 @@ git -C "$REPO_DIR" diff --quiet HEAD -- bench 2>/dev/null || rig_commit="$rig_co
 "$VENV/bin/python" -I - "$JOB_DIR/invbench-run.json" "$HARNESS" "$AGENT" "$MODEL" "$ROUTE" \
   "$DATASET" "$REGISTRY" "$TASK_LABEL" "$CONCURRENCY" "$("$HARBOR" --version 2>/dev/null | tail -n 1)" \
   "$rig_commit" "$(hostname -s)" "$AGENT_COMMIT" "$STARTED" "$FINISHED" "$rc" \
-  "$(IFS=:; echo "${EXTRA_COMPOSE[*]}")" "$BLOCK_RECORD" <<'EOF'
+  "$(IFS=:; echo "${EXTRA_COMPOSE[*]}")" "$BLOCK_RECORD" "$CACHE_RECORD" <<'EOF'
 import json, sys
 (out, harness, agent, model, route, dataset, registry, tasks, concurrency, harbor_version,
- rig_commit, host, agent_commit, started, finished, rc, extra_compose, block) = sys.argv[1:]
+ rig_commit, host, agent_commit, started, finished, rc, extra_compose, block, cache) = sys.argv[1:]
 with open(registry, encoding="utf-8") as fh:
     dataset_commit = json.load(fh)[0]["tasks"][0]["git_commit_id"]
 record = {
@@ -318,6 +335,7 @@ record = {
     "started_utc": started, "finished_utc": finished, "harbor_exit_code": int(rc),
     "extra_compose": [p for p in extra_compose.split(":") if p],
     "benchmark_block": block or None,
+    "install_cache": cache or None,
 }
 with open(out, "w", encoding="utf-8") as fh:
     json.dump(record, fh, indent=2)
