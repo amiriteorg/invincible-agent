@@ -332,6 +332,62 @@ describe("headless runs", () => {
     }
   });
 
+  it("runs a destructive command as before, with a notice for the record", async () => {
+    const work = join(dir.path, "destroyed");
+    await import("node:fs").then((fs) => fs.mkdirSync(join(work, "junk", "a"), { recursive: true }));
+    const model = await startFakeModel("openai", [{ toolCalls: [{ name: "bash", arguments: { command: "rm -r junk" } }] }, { text: "Removed." }]);
+    try {
+      const run = await runCli(["-p", "Remove junk.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      assert.equal(run.code, 0, run.stderr);
+      assert.equal(existsSync(join(work, "junk")), false);
+      assert.deepEqual(
+        ofType(run.events, "notice")
+          .filter((e) => e.kind === "destructive")
+          .map((e) => e.message),
+        ["Destructive (rm -r, in the working folder): rm -r junk"],
+      );
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("refuses a command a block rule names, run with bash, in a terminal or typed into one, and the run goes on", async () => {
+    const work = join(dir.path, "blocked");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const blocked = /^This command is blocked by the rule "touch" \(INVINCIBLE_AGENT_BLOCK\)/;
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "bash", arguments: { command: "sudo -n touch a.txt || touch a.txt" } }] },
+      (req) => {
+        assert.match(lastToolResult(req), blocked);
+        return { toolCalls: [{ name: "terminal_start", arguments: { command: "touch b.txt" } }] };
+      },
+      (req) => {
+        assert.match(lastToolResult(req), blocked);
+        return { toolCalls: [{ name: "terminal_start", arguments: { command: "printf 'ready\\n'; cat" } }] };
+      },
+      (req) => {
+        assert.match(lastToolResult(req), /ready/);
+        return { toolCalls: [{ name: "terminal_send", arguments: { id: "term1", input: "touch c.txt<Enter>" } }] };
+      },
+      (req) => {
+        assert.match(lastToolResult(req), blocked);
+        return { toolCalls: [{ name: "bash", arguments: { command: "ls" } }] };
+      },
+      (req) => {
+        assert.match(lastToolResult(req), /\[exit code 0\]/, "what no rule names runs");
+        return { text: "No file could be made." };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "Make three files.", "--cwd", work, "--json", ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_BLOCK: "touch, git push" }) });
+      assert.equal(run.code, 0, run.stderr);
+      if (model.errors.length) throw model.errors[0];
+      for (const file of ["a.txt", "b.txt", "c.txt"]) assert.equal(existsSync(join(work, file)), false, file);
+    } finally {
+      await model.close();
+    }
+  });
+
   it("lowers max_tokens when the endpoint refuses it", async () => {
     const work = join(dir.path, "maxtokens");
     await import("node:fs").then((fs) => fs.mkdirSync(work));

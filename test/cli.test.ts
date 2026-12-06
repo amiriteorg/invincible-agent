@@ -150,6 +150,12 @@ describe("the command line", () => {
     }
   });
 
+  it("takes block rules from INVINCIBLE_AGENT_BLOCK: commas between them, words within each", () => {
+    const base = { model: "m", "base-url": "http://127.0.0.1:9" };
+    assert.deepEqual(resolveConfig(base, {}).blockRules, [], "none by default");
+    assert.deepEqual(resolveConfig(base, { INVINCIBLE_AGENT_BLOCK: " git  push , ,npm publish,rm " }).blockRules, [["git", "push"], ["npm", "publish"], ["rm"]]);
+  });
+
   it("keeps ACP sessions 30 days by default, as many as INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS says (0: forever)", () => {
     const values = { model: "m", "base-url": "http://127.0.0.1:9" };
     assert.equal(resolveConfig(values, {}).sessionsKeepDays, 30);

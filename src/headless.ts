@@ -106,6 +106,7 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     images: config.images,
     ...(mcp.connections.length ? { serverInstructions } : {}),
     instructions,
+    ...(config.blockRules.length ? { blockRules: config.blockRules } : {}),
     sink,
   });
   sink.emit({ type: "system", prompt: session.system, tools: tools.specs() });

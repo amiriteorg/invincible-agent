@@ -7,8 +7,9 @@
  *   tool_call_update (with diffs for edits), plan, and usage_update after each model request (the tokens in context,
  *   the window, and the session's cost so far when the price is known);
  * - session/request_permission before edits and commands when the session's mode asks for it ("ask": both;
- *   "accept-edits": commands only; "auto", the default: neither), and before a file tool touches a path outside the
- *   session's folder unless --allow-outside;
+ *   "accept-edits": commands, except those that only read inside the session's folder; "auto", the default:
+ *   neither), before a destructive command (in auto, only one that reaches past the session's folder: git push
+ *   --force, rm -r outside it, disks), and before a file tool touches a path outside the folder unless --allow-outside;
  * - the client's file system (fs/read_text_file, fs/write_text_file) when it offers it, so edits go through its
  *   buffers;
  * - the MCP servers session/new names (stdio and HTTP; not the older SSE transport): their tools join the session's
@@ -63,8 +64,8 @@ import type { ImageBlock } from "./providers/types.ts";
 import { NAME, VERSION } from "./version.ts";
 
 const MODES: SessionModeState["availableModes"] = [
-  { id: "auto", name: "Auto", description: "Edits and commands run without asking." },
-  { id: "accept-edits", name: "Accept edits", description: "Edits run without asking; commands ask first." },
+  { id: "auto", name: "Auto", description: "Edits and commands run without asking, but for destructive ones that reach past the folder (git push --force, rm -r outside it, disks)." },
+  { id: "accept-edits", name: "Accept edits", description: "Edits, and commands that only read inside the folder, run without asking; other commands ask first." },
   { id: "ask", name: "Ask", description: "Edits and commands ask first." },
 ];
 
@@ -455,10 +456,17 @@ export async function runAcp(config: AgentConfig): Promise<number> {
 
   const gate = (s: AcpSession): PermissionGate => ({
     async ask(kind, request) {
-      if (kind === "outside") {
-        if (config.allowOutside) return true;
-      } else if (s.mode === "auto" || (s.mode === "accept-edits" && kind === "edit")) return true;
-      if (s.alwaysAllow.has(kind)) return true;
+      // A destructive command: auto asks only before one that reaches past the session's folder (a remote's history, a
+      // path outside the folder, a disk, the machine), having been given the folder; the other modes ask before every
+      // one. Each time: no "allow all" covers them, and with no client to ask, they don't run.
+      const destructive = kind === "command" ? request.destructive : undefined;
+      const danger = destructive && (s.mode !== "auto" || destructive.beyond) ? destructive : undefined;
+      if (danger === undefined) {
+        if (kind === "outside") {
+          if (config.allowOutside) return true;
+        } else if (s.mode === "auto" || (s.mode === "accept-edits" && (kind === "edit" || request.readOnly === true))) return true;
+        if (s.alwaysAllow.has(kind)) return true;
+      }
       const client = s.client;
       if (!client) return false;
       await s.updates;
@@ -470,7 +478,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
             sessionId: s.id,
             toolCall: {
               toolCallId: request.toolCallId,
-              title: request.title,
+              title: danger ? `${request.title} (destructive: ${danger.what}${danger.beyond ? ", past the session's folder" : ""})` : request.title,
               kind: request.toolKind,
               status: "pending",
               rawInput: request.rawInput,
@@ -478,14 +486,14 @@ export async function runAcp(config: AgentConfig): Promise<number> {
             },
             options: [
               { optionId: "allow_once", name: "Allow", kind: "allow_once" },
-              { optionId: "allow_always", name: always, kind: "allow_always" },
+              ...(danger ? [] : [{ optionId: "allow_always", name: always, kind: "allow_always" as const }]),
               { optionId: "reject_once", name: "Reject", kind: "reject_once" },
             ],
           },
           s.controller ? { cancellationSignal: s.controller.signal } : {},
         );
         if (response.outcome.outcome !== "selected") return false;
-        if (response.outcome.optionId === "allow_always") {
+        if (response.outcome.optionId === "allow_always" && !danger) {
           s.alwaysAllow.add(kind);
           return true;
         }
@@ -581,6 +589,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       images: settings.images,
       serverInstructions,
       ...(config.instructions ? { instructions: findInstructions(cwd) } : {}),
+      ...(config.blockRules.length ? { blockRules: config.blockRules } : {}),
       sink: bridge(s),
       // Kept as each tool call starts and ends, so an agent stopped mid-prompt loses no finished work.
       onCheckpoint: () => persist(s, true),
