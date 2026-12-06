@@ -106,8 +106,8 @@ model that always thinks (Claude Opus 5.5, Fable), or an effort level the model 
 know, newer Claude ones included, get the settings as given.
 
 Tuning, by environment only: `INVINCIBLE_AGENT_FINAL_CHECK=off` (see below), `INVINCIBLE_AGENT_IMAGES=on|off|auto`
-(whether `read` shows the model images; `auto`, the default, is on for Claude and OpenAI's models on their own APIs and
-for DeepSeek's `deepseek-flash`, which took images in tool results when probed, and off otherwise, since a model that
+(whether `read` shows the model images; `auto`, the default, is on for Claude's models on Anthropic's API and for
+DeepSeek's `deepseek-flash`, which took images in tool results when probed, and off otherwise, since a model that
 refuses images would fail the run), `INVINCIBLE_AGENT_BASH_TIMEOUT` (a command's default timeout, 120 s),
 `INVINCIBLE_AGENT_RETRY_MAX_WAIT` (the longest single retry wait, 60 s), `INVINCIBLE_AGENT_RETRY_BUDGET` (all retry
 waits of one model call, 600 s), `INVINCIBLE_AGENT_RETRY_ATTEMPTS` (10), `INVINCIBLE_AGENT_RETRY_BASE` (the first

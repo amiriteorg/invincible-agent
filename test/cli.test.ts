@@ -162,7 +162,7 @@ describe("the command line", () => {
     assert.equal(images("deepseek-flash", "https://api.deepseek.com/anthropic"), true);
     assert.equal(images("deepseek-pro", "https://api.deepseek.com"), false, "not probed");
     assert.equal(images("claude-opus-5-5", "https://api.anthropic.com"), true);
-    assert.equal(images("gpt-5", "https://api.openai.com/v1"), true);
+    assert.equal(images("gpt-5", "https://api.openai.com/v1"), false, "not probed");
     assert.equal(images("some-model", "http://127.0.0.1:9"), false);
     assert.equal(images("some-model", "http://127.0.0.1:9", { INVINCIBLE_AGENT_IMAGES: "on" }), true);
     assert.equal(images("deepseek-flash", "https://api.deepseek.com", { INVINCIBLE_AGENT_IMAGES: "off" }), false);

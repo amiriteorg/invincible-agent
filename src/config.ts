@@ -115,9 +115,10 @@ function positiveNumber(name: string, raw: string | undefined): number | undefin
 }
 
 /**
- * Whether the model is shown images (`auto`): Claude and OpenAI's models take them in tool results, and so does
- * DeepSeek's deepseek-flash (probed, 2026-12-06), on both its endpoints; other models aren't assumed to, since one
- * that refuses them would fail the run. INVINCIBLE_AGENT_IMAGES=on or off decides instead.
+ * Whether the model is shown images (`auto`): Claude's take them in tool results (documented), and so does DeepSeek's
+ * deepseek-flash (probed, 2026-12-06), on both its endpoints. Others aren't assumed to, OpenAI's included (not probed:
+ * Chat Completions may want a tool message's parts to be text), since a model that refuses them would fail the run.
+ * INVINCIBLE_AGENT_IMAGES=on or off decides instead.
  */
 function imagesFor(env: NodeJS.ProcessEnv, baseUrl: string, model: string): boolean {
   const set = env.INVINCIBLE_AGENT_IMAGES?.trim();
@@ -129,7 +130,7 @@ function imagesFor(env: NodeJS.ProcessEnv, baseUrl: string, model: string): bool
   } catch {
     return false;
   }
-  if (/(^|\.)anthropic\.com$/.test(host) || /(^|\.)openai\.com$/.test(host)) return true;
+  if (/(^|\.)anthropic\.com$/.test(host)) return true;
   return /(^|\.)deepseek\.com$/.test(host) && model === "deepseek-flash";
 }
 
