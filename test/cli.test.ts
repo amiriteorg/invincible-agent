@@ -88,7 +88,7 @@ describe("the command line", () => {
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--transcript", ROOT], /--transcript must be a file, not a folder/],
       [["acp", "-p", "x"], /-p doesn't go with acp/],
       [["acp", "--mcp-config", "mcp.json"], /--mcp-config is for headless runs/],
-      [["acp", "--max-budget-usd", "1"], /--max-budget-usd is for headless runs/],
+      [["acp", "--model", "m", "--base-url", "http://127.0.0.1:9", "--max-budget-usd", "0"], /--max-budget-usd must be a number above 0, not "0"/],
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--max-budget-usd", "0"], /--max-budget-usd must be a number above 0, not "0"/],
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--max-budget-usd", "lots"], /--max-budget-usd must be a number above 0, not "lots"/],
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--max-budget-usd", "1"], /--max-budget-usd needs the model's price/],

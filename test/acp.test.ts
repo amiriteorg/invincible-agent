@@ -679,6 +679,64 @@ describe("ACP", () => {
     }
   });
 
+  it("holds a spend ceiling per session, set in _meta or by --max-budget-usd: a prompt stops before a request that could cross it, and a later one can raise it", async () => {
+    const work = join(dir.path, "acp-budget");
+    mkdirSync(work);
+    // Input next to free and output $2 per million tokens, with replies of at most 100 tokens: a request's worst case is
+    // $0.0002, and each request here costs $0.0001 (the fake model's 50 tokens out).
+    const env = { INVINCIBLE_AGENT_PRICE: "0.000001,2" };
+    const loop = { toolCalls: [{ name: "bash", arguments: { command: "true" } }] };
+    const said = (h: Harness, from: number): string =>
+      updatesOf(h, "agent_message_chunk")
+        .slice(from)
+        .map((u) => (u.content as { text: string }).text)
+        .join("");
+    const model = await startFakeModel("openai", [loop, loop, loop, { text: "Done." }]);
+    try {
+      await withAgent(model, { args: ["--max-output-tokens", "100"], env }, async (agent, h) => {
+        const { sessionId } = await agent.request("session/new", { cwd: work, mcpServers: [], _meta: { "invincible-agent/maxBudgetUsd": 0.00045 } });
+        const first = await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Loop." }] });
+        assert.equal(first.stopReason, "max_turn_requests");
+        assert.equal(model.requests.length, 3, "$0.0003 spent: a fourth could pass $0.00045");
+        assert.match(said(h, 0), /\[Stopped: the next model request could take this session past its spend ceiling \(\$0\.00045\); it has cost \$0\.0003\.\]$/);
+        const budgets = updatesOf(h, "usage_update").map((u) => (u._meta as Record<string, { maxBudgetUsd: number; spentUsd: number }>)["invincible-agent/budget"]!);
+        assert.equal(budgets.length, 3, "after each model request");
+        assert.ok(budgets.every((b) => b.maxBudgetUsd === 0.00045));
+        assert.ok(Math.abs(budgets.at(-1)!.spentUsd - 0.0003) < 1e-8, `spent ${budgets.at(-1)!.spentUsd}`);
+
+        // A summary could cost more than the $0.00015 left: /compact is refused, and nothing is asked of the model.
+        const shown = updatesOf(h, "agent_message_chunk").length;
+        assert.equal((await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "/compact" }] })).stopReason, "end_turn");
+        assert.equal(said(h, shown), "Couldn't compact the conversation, which is as it was: the summary could cost up to $0.0002, more than the $0.00015 left under the spend ceiling");
+
+        // A later prompt raises the ceiling in its _meta, and the session goes on.
+        const second = await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Go on." }], _meta: { "invincible-agent/maxBudgetUsd": 1 } });
+        assert.equal(second.stopReason, "end_turn", h.stderr());
+        assert.equal(model.requests.length, 4);
+        const refused = await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Again." }], _meta: { "invincible-agent/maxBudgetUsd": -1 } }).then(
+          () => "ran",
+          (error: Error) => error.message,
+        );
+        assert.match(refused, /Invalid params/, "a ceiling that isn't a number above 0");
+        if (model.errors.length) throw model.errors[0];
+      });
+    } finally {
+      await model.close();
+    }
+
+    // No ceiling from the client: --max-budget-usd is each session's.
+    const fallback = await startFakeModel("openai", [loop, loop]);
+    try {
+      await withAgent(fallback, { args: ["--max-output-tokens", "100", "--max-budget-usd", "0.00025"], env }, async (agent, h) => {
+        const { sessionId } = await agent.request("session/new", { cwd: work, mcpServers: [] });
+        assert.equal((await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Loop." }] })).stopReason, "max_turn_requests", h.stderr());
+        assert.equal(fallback.requests.length, 1, "$0.0001 spent: a second could pass $0.00025");
+      });
+    } finally {
+      await fallback.close();
+    }
+  });
+
   it("refuses an attached image too large on its base64 length, before decoding it", () => {
     // Not base64 at all: decoded, it would be nothing at all, and the note would say it isn't an image.
     const huge = "!".repeat(5_100_000);

@@ -206,7 +206,7 @@ export class AgentSession {
    * price. The history's thinking blocks are treated as after an edited history, as on a restore: dropped where the new
    * endpoint binds them, since the model reading them now isn't the one that wrote them.
    */
-  switchModel(next: Pick<SessionOptions, "provider" | "contextWindow" | "reserveTokens" | "price" | "priceSource" | "images">): void {
+  switchModel(next: Pick<SessionOptions, "provider" | "contextWindow" | "reserveTokens" | "maxOutputTokens" | "price" | "priceSource" | "images">): void {
     if (this.running) throw new Error("A session changes its model only between runs.");
     Object.assign(this.options, next);
     this.historyEdited();
@@ -796,7 +796,7 @@ export class AgentSession {
    * to compact (no reply yet, or one request and its reply). A summary that fails, or is empty, leaves the
    * conversation as it was, and throws.
    */
-  async compact(signal: AbortSignal, focus = ""): Promise<{ before: number; after: number; summarized: number } | null> {
+  async compact(signal: AbortSignal, focus = "", budgetLeft?: number): Promise<{ before: number; after: number; summarized: number } | null> {
     if (this.running) throw new Error("A session compacts its conversation only between runs.");
     let last = this.messages.length - 1;
     while (last > 0 && this.messages[last]!.role !== "assistant") last--;
@@ -805,7 +805,14 @@ export class AgentSession {
     try {
       const before = this.estimatedTokens();
       const older = this.messages.slice(0, last);
-      const summary = await this.summarize(this.summaryContent(older, Math.max(8_000, this.options.contextWindow - this.options.reserveTokens), focus), signal);
+      const content = this.summaryContent(older, Math.max(8_000, this.options.contextWindow - this.options.reserveTokens), focus);
+      // Under a spend ceiling (`budgetLeft`, what is left of it): not a summary that could cost more.
+      if (budgetLeft !== undefined) {
+        const worst = this.worstCost(this.estimator.tokens(SUMMARY_SYSTEM.length + content.length));
+        if (worst === null) throw new Error("the summary's cost can't be known, so the spend ceiling can't be held");
+        if (worst > budgetLeft) throw new Error(`the summary could cost up to ${formatUsd(worst)}, more than the ${formatUsd(Math.max(0, budgetLeft))} left under the spend ceiling`);
+      }
+      const summary = await this.summarize(content, signal);
       if (!summary) throw new Error("the model's summary was empty");
       this.replaceBefore(last, summary, "[The conversation so far was compacted at the user's request.]", "Your last reply follows, then the user's next request.");
       return { before, after: this.estimatedTokens(), summarized: older.length };
