@@ -68,7 +68,11 @@ class ScorecardTest(unittest.TestCase):
             self.assertEqual((r["run_start_utc"][:10], r["rig_commit"]), ("2026-12-06", "abc123"))
             self.assertEqual((card["meta"]["dataset"], card["meta"]["dataset_commit"]), (["terminal-bench@2.0"], ["69671fb"]))
             self.assertEqual(card["meta"]["generated_by"], "bench/invbench/scorecard.py")
+            self.assertEqual(card["meta"]["status"], "final")
             json.dumps(card)   # serialisable as is
+            interim = scorecard.scorecard([job], interim="Droid and Terminus 2 still running")
+            self.assertEqual((interim["meta"]["status"], interim["meta"]["notes"]["interim"]),
+                             ("interim", "INTERIM: Droid and Terminus 2 still running"))
 
 
 if __name__ == "__main__":

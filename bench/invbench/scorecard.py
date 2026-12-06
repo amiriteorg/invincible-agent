@@ -96,7 +96,7 @@ def row(job_dir: Path, prices: PriceBook, rerun: Path | None = None) -> dict[str
 
 
 def scorecard(job_dirs: list[Path], reruns: dict[str, Path] | None = None,
-              prices_path: Path = PRICES) -> dict[str, Any]:
+              prices_path: Path = PRICES, interim: str | None = None) -> dict[str, Any]:
     prices = PriceBook.load(prices_path)
     reruns = reruns or {}
     rows = [row(d, prices, reruns.get(d.name)) for d in job_dirs]
@@ -105,6 +105,7 @@ def scorecard(job_dirs: list[Path], reruns: dict[str, Path] | None = None,
     dataset = sorted({m.get("dataset") for m in metas if m.get("dataset")})
     dataset_commit = sorted({m.get("dataset_commit") for m in metas if m.get("dataset_commit")})
     dirty = _git("status", "--porcelain", "--", "invbench", "prices.json")
+    status = {"status": "interim", "interim": interim} if interim else {"status": "final"}
     return {
         "schema": SCHEMA,
         "meta": {
@@ -118,7 +119,9 @@ def scorecard(job_dirs: list[Path], reruns: dict[str, Path] | None = None,
             "prices": "bench/prices.json",
             "prices_sha256": hashlib.sha256(Path(prices_path).read_bytes()).hexdigest(),
             "jobs": [d.name for d in job_dirs],
+            **status,
             "notes": {
+                **({"interim": f"INTERIM: {interim}"} if interim else {}),
                 "adjusted_any_fetch": "a pass whose agent fetched the benchmark's own sources counts as a fail",
                 "adjusted_grade_a": "only fetches of tests, solutions, listings, clones or the answer count",
                 "infra_trials": "trials whose agent never started (harness install or environment failure)",
@@ -137,6 +140,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="a re-run of MAIN_JOB's infrastructure failures (job folder names or paths)")
     parser.add_argument("--prices", type=Path, default=PRICES)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--interim", metavar="WHY",
+                        help="mark the scorecard interim, saying what is still running or missing")
     args = parser.parse_args(argv)
     reruns = {}
     for item in args.rerun:
@@ -144,7 +149,7 @@ def main(argv: list[str] | None = None) -> int:
         if not rerun_job:
             parser.error(f"--rerun needs MAIN_JOB=RERUN_JOB, got {item!r}")
         reruns[Path(main_job).name] = Path(rerun_job)
-    card = scorecard(args.job_dirs, reruns, args.prices)
+    card = scorecard(args.job_dirs, reruns, args.prices, args.interim)
     args.out.write_text(json.dumps(card, indent=2) + "\n", encoding="utf-8")
     for r in card["harnesses"]:
         print(f"{r['harness']}: {r['passed']}/{r['trials']} raw, {r['adjusted_any_fetch']} / {r['adjusted_grade_a']} "
