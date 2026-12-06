@@ -333,7 +333,8 @@ export class AgentSession {
           const note = i === outcomes.length - 1 ? this.budgetNote(deadline, options.timeoutMs, request) : "";
           this.messages.push({ role: "tool", toolCallId: o.id, name: o.name, content: `${o.content}${note}`, ...(o.isError ? { isError: true } : {}), ...(o.images?.length ? { images: o.images } : {}) });
         });
-        if (outcomes.some((o) => o.images?.length)) dropOldImages(this.messages, IMAGES_KEPT, IMAGE_BYTES_KEPT);
+        // Dropping an older image edits the history before every later thinking block: those can't be sent back.
+        if (outcomes.some((o) => o.images?.length) && dropOldImages(this.messages, IMAGES_KEPT, IMAGE_BYTES_KEPT) > 0) this.historyEdited();
         continue;
       }
 

@@ -2,6 +2,7 @@
  * The loop on its own, with a stub provider in place of HTTP: multi-prompt sessions and compaction.
  */
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { newCounters } from "../src/agent/events.ts";
@@ -13,6 +14,7 @@ import type { ModelRequest, ModelResponse, Provider } from "../src/providers/typ
 import { defaultTools } from "../src/tools/index.ts";
 import { localFiles } from "../src/tools/paths.ts";
 import { ShellSession } from "../src/tools/shell.ts";
+import { png } from "./helpers/images.ts";
 import { tempDir } from "./helpers/run.ts";
 
 let dir: ReturnType<typeof tempDir>;
@@ -228,6 +230,76 @@ describe("the final check", () => {
     assert.equal((await session(stub(() => ({ text: "4" })), 128_000, { finalCheck: true }).run("2+2?")).turns, 1, "a question answered without tools");
     assert.equal((await session(work(), 128_000, { finalCheck: true }).run("go", { timeoutMs: 90_000 })).turns, 2, "under two minutes left");
     assert.equal((await session(work(), 128_000, { finalCheck: true, maxTurns: 4 }).run("go")).turns, 2, "too few turns left");
+  });
+});
+
+describe("thinking blocks sent back", () => {
+  // Newer Claude models bind a thinking block to the system prompt, the tools and every message before it: a request
+  // that sends one back after an edited prefix is refused (400), the same way on every retry. The stub signs each
+  // response's block with the index of the request that produced it; every later request must either carry that block
+  // after exactly that request's messages, or not carry it at all.
+  function thinker(reply: (k: number, request: ModelRequest) => Partial<ModelResponse>): Provider & { requests: ModelRequest[] } {
+    const requests: ModelRequest[] = [];
+    return {
+      name: "anthropic",
+      model: "stub",
+      baseUrl: "http://stub",
+      requests,
+      async complete(request) {
+        const k = requests.length;
+        requests.push(structuredClone({ system: request.system, messages: request.messages, tools: request.tools }) as ModelRequest);
+        const size = request.system.length + JSON.stringify(request.messages).length + JSON.stringify(request.tools).length;
+        return {
+          text: "",
+          reasoning: "",
+          thinking: request.tools.length ? [{ type: "thinking", thinking: `thought ${k}`, signature: `sig-${k}` }] : [],
+          toolCalls: [],
+          finishReason: "stop",
+          rawFinishReason: "stop",
+          usage: { inputTokens: Math.ceil(size / 3.5), cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 10, reasoningTokens: 0 },
+          ...reply(k, request),
+        };
+      },
+    };
+  }
+
+  function assertBound(requests: readonly ModelRequest[]): number {
+    let sentBack = 0;
+    requests.forEach((request, k) => {
+      if (!request.tools.length) return; // a summarizer's request: no history of its own
+      request.messages.forEach((m, j) => {
+        if (m.role !== "assistant" || !m.thinking?.length) return;
+        const from = Number(/^sig-(\d+)$/.exec(String(m.thinking[0]!.signature))?.[1]);
+        assert.deepEqual(request.messages.slice(0, j), requests[from]!.messages, `request ${k} sends back request ${from}'s thinking after a prefix that changed`);
+        assert.equal(request.system, requests[from]!.system);
+        assert.deepEqual(request.tools, requests[from]!.tools);
+        sentBack++;
+      });
+    });
+    return sentBack;
+  }
+
+  it("are dropped once older images give way, since that edits the history before them", async () => {
+    for (let i = 0; i < 6; i++) writeFileSync(join(dir.path, `shot${i}.png`), png(8, 8));
+    const provider = thinker((k) => (k < 6 ? { toolCalls: [{ id: `read${k}`, name: "read", arguments: { path: `shot${k}.png` } }] } : { text: "Six images seen." }));
+    const s = session(provider, 128_000, { images: true });
+    assert.equal((await s.run("Look at the six screenshots.")).status, "done");
+    assert.ok(s.messages.some((m) => m.role === "tool" && /dropped from the conversation/.test(String(m.content))), "an image was dropped");
+    assert.ok(assertBound(provider.requests) > 0, "blocks were sent back before the drop");
+  });
+
+  it("are dropped when old outputs are pruned or the history is summarized", async () => {
+    let calls = 0;
+    const provider = thinker((k, r) => {
+      if (r.tools.length === 0) return { text: "SUMMARY" };
+      // Counted here, not from the history: compaction shortens that.
+      return ++calls <= 8 ? { toolCalls: [{ id: `big${k}`, name: "bash", arguments: { command: "seq 100000 101200" } }] } : { text: "done" };
+    });
+    const s = session(provider, 12_000);
+    assert.equal((await s.run("Print a lot.")).status, "done");
+    assert.ok(provider.requests.length > 9, "the run went on past the compaction");
+    assert.ok(provider.requests.some((r) => r.tools.length === 0) || s.messages.some((m) => m.role === "tool" && /output removed to save context/.test(String(m.content))), "the history was pruned or summarized");
+    assertBound(provider.requests);
   });
 });
 
