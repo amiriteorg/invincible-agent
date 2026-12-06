@@ -25,6 +25,8 @@
 # comparison shares one), INVBENCH_JOB_CAP_USD (default 40: this job stops past it),
 # INVBENCH_TOTAL_CAP_USD (default 60: new tasks wait past it) and INVBENCH_SPEND_CAP_FILE (a JSON
 # {"total_cap_usd": N} read on every check, which overrides the total cap: raise it to resume).
+# INVBENCH_EXTRA_COMPOSE: more Compose overlays for the task containers, ':'-separated (e.g.
+# bench/compose/debian-archive.yaml); each run records the ones it used.
 set -euo pipefail
 
 RIG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -235,6 +237,13 @@ CMD=("$HARBOR" run -d "$DATASET" --registry-path "$REGISTRY" -a "$AGENT"
      --n-concurrent "$CONCURRENCY" --jobs-dir "$BENCH_ROOT/jobs" --job-name "$JOB_NAME"
      --plugin invbench.ci_gate:CiGate --pk "invbench.ci_gate:CiGate.poll_sec=$CI_POLL_SEC"
      --extra-docker-compose "$LABELS" --yes -q)
+EXTRA_COMPOSE=()
+IFS=: read -r -a EXTRA_COMPOSE <<<"${INVBENCH_EXTRA_COMPOSE:-}"
+for overlay in "${EXTRA_COMPOSE[@]}"; do
+  [[ -z $overlay ]] && continue
+  [[ -f $overlay ]] || die "INVBENCH_EXTRA_COMPOSE: no such file: $overlay"
+  CMD+=(--extra-docker-compose "$(realpath "$overlay")")
+done
 if (( NEEDS_MODEL )); then
   CMD+=(-m "$MODEL"
         --plugin invbench.spend_gate:SpendGate
@@ -267,10 +276,11 @@ rig_commit=$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null || echo unknown)
 git -C "$REPO_DIR" diff --quiet HEAD -- bench 2>/dev/null || rig_commit="$rig_commit+dirty"
 "$VENV/bin/python" -I - "$JOB_DIR/invbench-run.json" "$HARNESS" "$AGENT" "$MODEL" "$ROUTE" \
   "$DATASET" "$REGISTRY" "$TASK_LABEL" "$CONCURRENCY" "$("$HARBOR" --version 2>/dev/null | tail -n 1)" \
-  "$rig_commit" "$(hostname -s)" "$AGENT_COMMIT" "$STARTED" "$FINISHED" "$rc" <<'EOF'
+  "$rig_commit" "$(hostname -s)" "$AGENT_COMMIT" "$STARTED" "$FINISHED" "$rc" \
+  "${INVBENCH_EXTRA_COMPOSE:-}" <<'EOF'
 import json, sys
 (out, harness, agent, model, route, dataset, registry, tasks, concurrency, harbor_version,
- rig_commit, host, agent_commit, started, finished, rc) = sys.argv[1:]
+ rig_commit, host, agent_commit, started, finished, rc, extra_compose) = sys.argv[1:]
 with open(registry, encoding="utf-8") as fh:
     dataset_commit = json.load(fh)[0]["tasks"][0]["git_commit_id"]
 record = {
@@ -279,6 +289,7 @@ record = {
     "tasks_requested": tasks, "concurrency": int(concurrency), "harbor_version": harbor_version,
     "rig_commit": rig_commit, "host": host, "agent_source_commit": agent_commit or None,
     "started_utc": started, "finished_utc": finished, "harbor_exit_code": int(rc),
+    "extra_compose": [p for p in extra_compose.split(":") if p],
 }
 with open(out, "w", encoding="utf-8") as fh:
     json.dump(record, fh, indent=2)

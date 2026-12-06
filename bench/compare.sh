@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run several harnesses head to head: same model, same tasks, side by side in time.
 #
-#   bench/compare.sh <model> [--tasks N] [--per-job C] [--label NAME] <harness>...
+#   bench/compare.sh <model> [--tasks N | --task NAME...] [--per-job C] [--label NAME] <harness>...
 #
 # Each harness runs as its own bench/run.sh job with --concurrency C (--per-job, default 1: 1, 2
 # or 4), and 4/C jobs run at once, so the host never has more than 4 tasks running (the rig's
@@ -25,10 +25,11 @@ if [[ $# -ge 1 && ( $1 == -h || $1 == --help ) ]]; then usage; exit 0; fi
 [[ $# -ge 2 ]] || { usage >&2; exit 2; }
 MODEL=$1
 shift
-TASK_ARGS=() LABEL="$(date -u +%Y%m%dT%H%MZ)" SCOPE=all PER_JOB=1
+TASK_ARGS=() NAMED=() LABEL="$(date -u +%Y%m%dT%H%MZ)" SCOPE=all PER_JOB=1
 while [[ $# -gt 0 ]]; do
   case $1 in
     --tasks) TASK_ARGS=(--tasks "${2:?--tasks needs a value}"); SCOPE="t$2"; shift 2 ;;
+    --task) NAMED+=(--task "${2:?--task needs a value}"); shift 2 ;;
     --label) LABEL=${2:?--label needs a value}; shift 2 ;;
     --per-job) PER_JOB=${2:?--per-job needs a value}; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -39,6 +40,7 @@ done
 (( $# )) || die "name at least one harness"
 [[ $LABEL =~ ^[A-Za-z0-9._-]+$ ]] || die "label may use only letters, digits, '.', '_' and '-'"
 [[ $PER_JOB =~ ^(1|2|4)$ ]] || die "--per-job must be 1, 2 or 4"
+if (( ${#NAMED[@]} )); then TASK_ARGS=("${NAMED[@]}") SCOPE="named$(( ${#NAMED[@]} / 2 ))"; fi
 HARNESSES=("$@")
 JOBS_AT_ONCE=$((SLOTS / PER_JOB))
 export INVBENCH_SPEND_LEDGER="${INVBENCH_SPEND_LEDGER:-$BENCH_ROOT/state/spend-$LABEL.jsonl}"
