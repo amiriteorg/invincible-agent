@@ -11,6 +11,20 @@ export interface Price {
   output: number;
   cacheRead?: number;
   cacheWrite?: number;
+  /** Prices are this many times higher in peak hours (DeepSeek: weekdays 01:00-04:00 and 06:00-10:00 UTC). */
+  peak?: { multiplier: number; hoursUtc: readonly (readonly [number, number])[]; weekdaysOnly: boolean };
+}
+
+/** DeepSeek's peak hours, when its prices double (its pricing page, read 2026-12-06; holidays not counted). */
+const DEEPSEEK_PEAK = { multiplier: 2, hoursUtc: [[1, 4], [6, 10]] as const, weekdaysOnly: true };
+
+export function inPeak(price: Price, at: Date): boolean {
+  const peak = price.peak;
+  if (!peak) return false;
+  const day = at.getUTCDay();
+  if (peak.weekdaysOnly && (day === 0 || day === 6)) return false;
+  const hour = at.getUTCHours() + at.getUTCMinutes() / 60;
+  return peak.hoursUtc.some(([from, to]) => hour >= from && hour < to);
 }
 
 export interface ModelInfo {
@@ -43,9 +57,12 @@ const TABLE: Row[] = [
   { match: /claude-haiku-5-5/, contextWindow: 1_000_000, maxOutputTokens: 64_000, price: claude(0.1, 0.5, 0.01) },
   { match: /claude-haiku-4-5/, contextWindow: 200_000, maxOutputTokens: 64_000, price: claude(1, 5, 0.1) },
   { match: /claude/, contextWindow: 200_000, maxOutputTokens: 32_000 },
-  // DeepSeek V3.2 (deepseek-chat, deepseek-reasoner): 128K context; chat writes at most 8K, reasoner 64K.
-  { match: /deepseek-chat/, contextWindow: 128_000, maxOutputTokens: 8_192, price: { input: 0.28, output: 0.42, cacheRead: 0.028 } },
-  { match: /deepseek-reasoner/, contextWindow: 128_000, maxOutputTokens: 64_000, price: { input: 0.28, output: 0.42, cacheRead: 0.028 } },
+  // DeepSeek (its pricing page, read 2026-12-06): off-peak prices, doubled in peak hours; 1M context, 384K output.
+  { match: /deepseek-(?:v4-)?flash/, contextWindow: 1_000_000, maxOutputTokens: 32_000, price: { input: 0.15, output: 0.6, cacheRead: 0.003, peak: DEEPSEEK_PEAK } },
+  { match: /deepseek-v4-pro/, contextWindow: 1_000_000, maxOutputTokens: 32_000, price: { input: 0.66, output: 1.98, cacheRead: 0.022, peak: DEEPSEEK_PEAK } },
+  // Older DeepSeek names (V3.x): 128K context; deepseek-chat wrote at most 8K. Their prices are no longer listed.
+  { match: /deepseek-chat/, contextWindow: 128_000, maxOutputTokens: 8_192 },
+  { match: /deepseek-reasoner/, contextWindow: 128_000, maxOutputTokens: 64_000 },
   { match: /deepseek/, contextWindow: 128_000, maxOutputTokens: 32_000 },
   { match: /kimi-k2|moonshot.*k2/, contextWindow: 256_000, maxOutputTokens: 32_000, price: { input: 0.6, output: 2.5, cacheRead: 0.15 } },
   { match: /kimi|moonshot/, contextWindow: 128_000, maxOutputTokens: 32_000 },
@@ -79,10 +96,14 @@ export function modelInfo(model: string, env: NodeJS.ProcessEnv = process.env): 
   };
 }
 
-/** What a call cost, in USD, or null when the price isn't known. */
-export function costOf(usage: { inputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; outputTokens: number }, price: Price | null): number | null {
+/** What a call cost, in USD, or null when the price isn't known. `at`: when it was made (some prices change by the hour). */
+export function costOf(
+  usage: { inputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; outputTokens: number },
+  price: Price | null,
+  at: Date = new Date(),
+): number | null {
   if (!price) return null;
-  const perToken = 1 / 1_000_000;
+  const perToken = (inPeak(price, at) ? price.peak!.multiplier : 1) / 1_000_000;
   return (
     usage.inputTokens * price.input * perToken +
     usage.cacheReadTokens * (price.cacheRead ?? price.input) * perToken +

@@ -60,6 +60,7 @@ describe("the command line", () => {
     assert.equal(config.apiKeyEnv, "MY_KEY");
     assert.equal(config.contextWindow, 128_000);
     assert.equal(config.maxOutputTokens, 8192);
+    assert.equal(config.price, null, "deepseek-chat's price is no longer listed");
     assert.equal(config.maxTurns, 200);
     assert.equal(config.timeoutS, null);
     assert.equal(config.mode, "auto");

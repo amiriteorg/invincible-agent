@@ -54,7 +54,7 @@ Headless, one task to completion:
 export DEEPSEEK_API_KEY=...        # never pass a key as an argument
 invincible-agent -p "Make the failing test in tests/test_parse.py pass" \
   --cwd ~/src/project \
-  --provider openai --base-url https://api.deepseek.com --model deepseek-chat \
+  --provider openai --base-url https://api.deepseek.com --model deepseek-flash \
   --api-key-env DEEPSEEK_API_KEY
 ```
 
@@ -67,7 +67,7 @@ for that provider), or another vendor's endpoint such as `https://api.deepseek.c
 As an ACP agent (an editor or Invincible Wrangler starts it and speaks ACP on its stdin and stdout):
 
 ```sh
-invincible-agent acp --provider openai --base-url https://api.deepseek.com --model deepseek-chat --api-key-env DEEPSEEK_API_KEY
+invincible-agent acp --provider openai --base-url https://api.deepseek.com --model deepseek-flash --api-key-env DEEPSEEK_API_KEY
 ```
 
 ### Options

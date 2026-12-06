@@ -312,7 +312,7 @@ describe("HTTP helpers and model info", () => {
   });
 
   it("knows windows and prices of known models, and says when it doesn't", () => {
-    assert.deepEqual(modelInfo("deepseek-chat", {}).contextWindow, 128_000);
+    assert.equal(modelInfo("deepseek-chat", {}).contextWindow, 128_000);
     assert.equal(modelInfo("moonshotai/kimi-k2-0905", {}).contextWindow, 256_000);
     assert.equal(modelInfo("claude-opus-5-5", {}).price?.input, 4);
     const unknown = modelInfo("some-new-model", {});
@@ -324,5 +324,12 @@ describe("HTTP helpers and model info", () => {
     assert.equal(priceFromEnv("x"), null);
     const cost = costOf({ inputTokens: 1_000_000, cacheReadTokens: 1_000_000, cacheWriteTokens: 0, outputTokens: 500_000 }, { input: 0.28, output: 0.42, cacheRead: 0.028 });
     assert.ok(Math.abs(cost! - (0.28 + 0.028 + 0.21)) < 1e-9);
+    // DeepSeek's prices double in its peak hours, on weekdays.
+    const flash = modelInfo("deepseek-flash", {});
+    assert.equal(flash.contextWindow, 1_000_000);
+    const usage = { inputTokens: 1_000_000, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 };
+    assert.equal(costOf(usage, flash.price, new Date("2026-12-07T02:30:00Z")), 0.3, "Monday 02:30 UTC: peak");
+    assert.equal(costOf(usage, flash.price, new Date("2026-12-07T05:00:00Z")), 0.15, "Monday 05:00 UTC: off-peak");
+    assert.equal(costOf(usage, flash.price, new Date("2026-12-06T02:30:00Z")), 0.15, "Sunday: off-peak");
   });
 });
