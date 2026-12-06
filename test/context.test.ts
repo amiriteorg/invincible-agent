@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { isGarbled, keepFrom, pruneToolResults, renderTranscript, TokenEstimator } from "../src/agent/context.ts";
 import type { ChatMessage } from "../src/providers/types.ts";
-import { cleanTerminalOutput, collapseRepeatedLines, truncateMiddle } from "../src/util/text.ts";
+import { cleanTerminalOutput, collapseRepeatedLines, formatDuration, truncateMiddle } from "../src/util/text.ts";
 import { globToRegExp } from "../src/util/glob.ts";
 
 const history = (): ChatMessage[] => [
@@ -79,5 +79,17 @@ describe("text helpers", () => {
     assert.ok(globToRegExp("test_?.py").test("test_1.py"));
     assert.ok(globToRegExp("[!a]*.md").test("b.md"));
     assert.ok(!globToRegExp("[!a]*.md").test("a.md"));
+  });
+});
+
+describe("durations", () => {
+  it("round before they split, so 239.6 s is 4 min, not 3 min 60 s", () => {
+    assert.equal(formatDuration(239_600), "4 min");
+    assert.equal(formatDuration(90_000), "1 min 30 s");
+    assert.equal(formatDuration(600_000), "10 min");
+    assert.equal(formatDuration(59_960), "1 min");
+    assert.equal(formatDuration(59_600), "59.6 s");
+    assert.equal(formatDuration(999.7), "1.0 s");
+    assert.equal(formatDuration(250), "250 ms");
   });
 });

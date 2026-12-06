@@ -98,6 +98,7 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     priceSource: config.priceSource,
     interactive: false,
     defaultTimeoutS: config.bashTimeoutS,
+    ...(config.timeoutS ? { timeLimitS: config.timeoutS } : {}),
     ...(mcp.connections.length ? { serverInstructions } : {}),
     sink,
   });
@@ -137,7 +138,8 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     process.off("SIGTERM", onSignal);
   }
 
-  const running = shell.jobList.filter((job) => !job.done);
+  // A command moved to the background is stopped with the shell, as a foreground one would be: it isn't left running.
+  const running = shell.jobList.filter((job) => !job.done && !job.moved);
   if (running.length) {
     sink.emit({
       type: "notice",

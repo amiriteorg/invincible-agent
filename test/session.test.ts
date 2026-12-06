@@ -4,7 +4,9 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { newCounters } from "../src/agent/events.ts";
+import { systemPrompt } from "../src/agent/prompt.ts";
 import { AgentSession } from "../src/agent/session.ts";
+import { cgroupCpuLimit } from "../src/util/cpus.ts";
 import type { ModelRequest, ModelResponse, Provider } from "../src/providers/types.ts";
 import { defaultTools } from "../src/tools/index.ts";
 import { localFiles } from "../src/tools/paths.ts";
@@ -47,7 +49,7 @@ function stub(reply: (request: ModelRequest) => Partial<ModelResponse>): Provide
   };
 }
 
-function session(provider: Provider, contextWindow = 128_000): AgentSession {
+function session(provider: Provider, contextWindow = 128_000, extra: Partial<ConstructorParameters<typeof AgentSession>[0]> = {}): AgentSession {
   return new AgentSession({
     provider,
     tools: defaultTools(),
@@ -65,8 +67,59 @@ function session(provider: Provider, contextWindow = 128_000): AgentSession {
     defaultTimeoutS: 120,
     sink: { emit: () => {} },
     date: "2026-12-06",
+    ...extra,
   });
 }
+
+describe("the system prompt", () => {
+  it("gives the time limit, and shows minutes in the budget note's example only when there is one", () => {
+    // Without a limit, an example like "30 min left" reads as the run's budget: models planned by it and ran out.
+    const open = session(stub(() => ({}))).system;
+    assert.doesNotMatch(open, /min left|Time limit/);
+    assert.match(open, /a note like \[turn 12 of 200\]/);
+    const limited = session(stub(() => ({})), 128_000, { timeLimitS: 900 }).system;
+    assert.match(limited, /^- Time limit: 15 min for the whole task/m);
+    assert.match(limited, /a note like \[turn 12 of 200, 9 min left\]/);
+  });
+
+  it("gives the CPUs commands can use, saying so when a container's limit is below what nproc reports", () => {
+    const env = { cwd: dir.path, platform: "linux (x64)", shell: "bash", date: "2026-12-06", interactive: false, defaultTimeoutS: 120 };
+    assert.match(systemPrompt({ ...env, cpus: { usable: 8, reported: 8 } }), /^- CPUs: 8$/m);
+    assert.match(systemPrompt({ ...env, cpus: { usable: 1, reported: 32 } }), /^- CPUs: 1 usable \(a container limit; nproc and the like report 32\): size parallel work/m);
+  });
+
+  it("reads a container's CPU limit from its cgroup", () => {
+    const files = (map: Record<string, string>) => (path: string) => map[path] ?? null;
+    assert.equal(cgroupCpuLimit(files({ "/sys/fs/cgroup/cpu.max": "100000 100000\n" })), 1);
+    assert.equal(cgroupCpuLimit(files({ "/sys/fs/cgroup/cpu.max": "150000 100000\n" })), 2);
+    assert.equal(cgroupCpuLimit(files({ "/sys/fs/cgroup/cpu.max": "max 100000\n" })), null);
+    assert.equal(cgroupCpuLimit(files({ "/sys/fs/cgroup/cpu/cpu.cfs_quota_us": "200000\n", "/sys/fs/cgroup/cpu/cpu.cfs_period_us": "100000\n" })), 2);
+    assert.equal(cgroupCpuLimit(files({ "/sys/fs/cgroup/cpu/cpu.cfs_quota_us": "-1\n", "/sys/fs/cgroup/cpu/cpu.cfs_period_us": "100000\n" })), null);
+    assert.equal(cgroupCpuLimit(files({})), null);
+  });
+});
+
+describe("the budget note", () => {
+  // Three commands, then a summary; the note follows each turn's last result.
+  const commands = () =>
+    stub((r) => (r.messages.filter((m) => m.role === "tool").length < 3 ? { toolCalls: [{ id: "call", name: "bash", arguments: { command: "true" } }] } : { text: "done" }));
+  const notes = (s: AgentSession): string[] => s.messages.filter((m) => m.role === "tool").map((m) => /\[turn [^\]]*\]$/.exec(String(m.content))?.[0] ?? "(none)");
+
+  it("says once, when half the time limit is used, to get a working result in place and checked", async () => {
+    const early = session(commands());
+    await early.run("go", { timeoutMs: 10 * 60_000 });
+    assert.deepEqual(
+      notes(early).map((n) => n.replace(/\d+ min \d+ s|\d+ min/, "T")),
+      ["[turn 1 of 20, T left]", "[turn 2 of 20, T left]", "[turn 3 of 20, T left]"],
+    );
+    // Six of ten minutes gone: said with the next note, and not again.
+    const late = session(commands());
+    await late.run("go", { timeoutMs: 10 * 60_000, startedAt: Date.now() - 6 * 60_000 });
+    const [first, ...rest] = notes(late);
+    assert.match(first!, /^\[turn 1 of 20, (3 min \d+ s|4 min) left: half your time is used\. .*working result.* check/);
+    assert.ok(rest.every((n) => !/half/.test(n)), rest.join("\n"));
+  });
+});
 
 describe("a session", () => {
   it("keeps the conversation across runs", async () => {

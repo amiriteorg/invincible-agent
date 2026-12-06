@@ -86,7 +86,7 @@ invincible-agent acp --provider openai --base-url https://api.deepseek.com --mod
 | `--base-url <url>` | `INVINCIBLE_AGENT_BASE_URL` | The API's base URL. Required for `openai`. |
 | `--api-key-env <NAME>` | `INVINCIBLE_AGENT_API_KEY_ENV` | The environment variable holding the key. Without it, a known host's usual variable is used (`DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `MOONSHOT_API_KEY`, `ZAI_API_KEY`, `DASHSCOPE_API_KEY`, `OPENCODE_API_KEY`, `ANTHROPIC_API_KEY`, …); a local server needs none. |
 | `--max-turns <n>` | | Model turns at most (default 200). |
-| `--timeout <seconds>` | | Time limit for the run (default none). At the limit the model call or command in flight is stopped and the run ends with status `timeout`. |
+| `--timeout <seconds>` | | Time limit for the run (default none). The model is told the limit up front, and how much is left after each tool result; at half time, once, to get a working result in place and checked first. At the limit the model call or command in flight is stopped and the run ends with status `timeout`. |
 | `--json` | | JSON lines on stdout. |
 | `--transcript <file>` | | A full JSONL transcript. |
 | `--mcp-config <file>` | | MCP servers for the run (see [MCP servers in a headless run](#mcp-servers-in-a-headless-run)). Repeatable. |
@@ -132,7 +132,7 @@ an error the retries couldn't fix, a refusal, cancelled); `2` a usage error, fou
 | `tool_result` | `turn`, `id`, `name`, `is_error`, `exit_code`? (bash), `content` (what the model was told), `ms` |
 | `usage` | `turn`, `input_tokens` (not cached), `cache_read_tokens`, `cache_write_tokens`, `output_tokens`, `reasoning_tokens`, `cost_usd` (null when the price isn't known) |
 | `retry` | `turn`, `attempt`, `wait_ms`, `kind` (`rate_limit`, `server`, `network`, `stream`, `timeout`), `status`?, `reason` |
-| `notice` | `turn`, `kind`, `message`: compaction, a nudge, tool calls read from text, max_tokens lowered, background jobs left running, an MCP server left out (`mcp`) … |
+| `notice` | `turn`, `kind`, `message`: compaction, a nudge, half the time limit used (`half_time`), tool calls read from text, max_tokens lowered, background jobs left running, an MCP server left out (`mcp`) … |
 | `plan` | `turn`, `items` (`text`, `status`: `pending`, `in_progress`, `completed`) |
 | `final` | `status` (`done`, `max_turns`, `timeout`, `cancelled`, `error`, `refusal`), `exit_code`, `summary`, `error`?, `turns`, `usage`, `cost_usd`, `cost_source` (`table`, `env`, `provider` or `unknown`), `counters`, `elapsed_ms`, `reasoning` (as in `start`) |
 
@@ -154,7 +154,10 @@ replies and tool output, two transcripts differ only in `t_ms`, `ms` and `elapse
 owner only (mode 0600), since it holds command output and file contents.
 
 **Background processes** started with `run_in_background` outlive a headless run (a server the task asked for must
-still be up when the task is checked); a `notice` of kind `background_jobs` lists them before `final`.
+still be up when the task is checked); a `notice` of kind `background_jobs` lists them before `final`. A command run in
+the foreground with a timeout over 2 minutes that is still running after 2 minutes goes on as a background job (the
+call returns its output so far and the job's id, and its timeout still applies), so one command can't hold up the run;
+it is stopped when the run ends, as a foreground command would be.
 
 ### MCP servers in a headless run
 

@@ -10,6 +10,11 @@ export interface BashToolOptions {
   defaultTimeoutS?: number;
   /** The most a call may ask for (default 3600). */
   maxTimeoutS?: number;
+  /**
+   * The longest a call waits for a command given a longer timeout (default 120): one still running then goes on in the
+   * background, so a single command can't hold up the run (a 20-minute OCR pass on one CPU, say).
+   */
+  foregroundWaitS?: number;
 }
 
 /** Commands that only look at things: running only these doesn't count as checking the work. */
@@ -63,6 +68,16 @@ function commandFromArray(parts: unknown[]): string | null {
   return words.map((w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replaceAll("'", "'\\''")}'`)).join(" ");
 }
 
+/** A command that outlasted the wait: what it printed so far, and how to follow it. */
+function formatMoved(result: CommandResult, timeoutS: number, waitS: number): string {
+  const id = result.movedTo!;
+  const waitFor = Math.max(1, Math.min(600, timeoutS - waitS));
+  return [
+    result.output.trimEnd() || "(no output yet)",
+    `[still running after ${formatDuration(waitS * 1000)}, so it goes on in the background as job ${id}, killed at its timeout (${timeoutS} s) if it hasn't ended. Wait for it with bash_output {"id": "${id}", "wait_seconds": ${waitFor}} (that returns as soon as it ends), meanwhile do other work, or stop it with bash_kill {"id": "${id}"}. Its cd and variables won't carry over to later commands.]`,
+  ].join("\n");
+}
+
 function format(result: CommandResult, ctx: ToolContext, timeoutS: number, maxTimeoutS: number): string {
   const lines: string[] = [result.output.trimEnd() || "(no output)"];
   if (result.timedOut) {
@@ -82,6 +97,7 @@ function format(result: CommandResult, ctx: ToolContext, timeoutS: number, maxTi
 export function bashTools(options: BashToolOptions = {}): Tool[] {
   const defaultTimeoutS = options.defaultTimeoutS ?? 120;
   const maxTimeoutS = Math.max(defaultTimeoutS, options.maxTimeoutS ?? 3600);
+  const foregroundWaitS = options.foregroundWaitS ?? 120;
 
   /** Seconds left before the run's deadline, less a margin (to report back and finish), or null without one. */
   const secondsLeft = (ctx: ToolContext): number | null => {
@@ -97,6 +113,7 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
       "The shell keeps its state between calls: the current directory, variables, functions and aliases persist (cd once, then use relative paths).",
       "Commands are non-interactive: stdin is empty and there is no terminal, so never start editors, pagers or prompts; use flags such as -y, --no-pager, git commit -m.",
       `A command is killed, with everything it started, after timeout seconds (default ${defaultTimeoutS}).`,
+      `With a longer timeout, a command still running after ${formatDuration(foregroundWaitS * 1000)} goes on in the background: the call returns its output so far and a job id to follow with bash_output.`,
       "Start servers, watchers and other long-running processes with run_in_background: true, then check them with bash_output and stop them with bash_kill.",
       "Long output keeps its head and tail; filter it (grep, tail, head) when you need a specific part.",
     ].join(" "),
@@ -206,7 +223,14 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
         if (left <= 0) return fail("There is no time left in this run to start a command. Finish now with a summary of what was done.");
         timeoutS = Math.max(1, Math.min(timeoutS, Math.floor(left)));
       }
-      const result = await ctx.shell.run(command, { timeoutMs: timeoutS * 1000, signal: ctx.signal });
+      const wait = timeoutS > foregroundWaitS ? { detachAfterMs: foregroundWaitS * 1000 } : {};
+      const result = await ctx.shell.run(command, { timeoutMs: timeoutS * 1000, signal: ctx.signal, ...wait });
+      if (result.movedTo) {
+        // Not finished, so it checks nothing yet: reading its output later does (bash_output).
+        const job = ctx.shell.job(result.movedTo);
+        if (job) job.seq = ctx.state.seq;
+        return ok(formatMoved(result, timeoutS, foregroundWaitS));
+      }
       noteRun(ctx.state, command);
       const failed = result.timedOut || result.cancelled || result.flooded || result.exitCode !== 0;
       const content = format(result, ctx, timeoutS, maxTimeoutS);
@@ -250,9 +274,11 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
       // A job started before the latest change says nothing about it.
       if ((job.seq ?? 0) > ctx.state.lastEditSeq) noteRun(ctx.state, job.command);
       const age = formatDuration(Date.now() - job.startedAt);
-      const status = job.done
-        ? `[${job.id} exited${job.exitCode !== null ? ` with code ${job.exitCode}` : ` (killed by ${job.signal})`}; started ${age} ago]`
-        : `[${job.id} is still running, for ${age} now]`;
+      const status = !job.done
+        ? `[${job.id} is still running, for ${age} now]`
+        : job.timedOut
+          ? `[${job.id} was killed at its timeout; started ${age} ago]`
+          : `[${job.id} exited${job.exitCode !== null ? ` with code ${job.exitCode}` : ` (killed by ${job.signal})`}; started ${age} ago]`;
       return ok(`${read.output.trimEnd() || "(no new output)"}\n${status}`);
     },
   };
