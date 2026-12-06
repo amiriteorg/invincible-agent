@@ -18,7 +18,8 @@ Two choices beyond the bare contract, both supported by the CLI:
   while every other harness here runs with full permissions in the throwaway task container, and
   many tasks write outside ``/app``.
 
-``--json`` output goes to ``/logs/agent/invincible-agent.jsonl``. Token usage comes from the
+``--json`` output goes to ``/logs/agent/invincible-agent.jsonl`` and ``--transcript`` writes the
+full run to ``invincible-agent.transcript.jsonl`` beside it. Token usage comes from the
 ``final`` line (cumulative), or, when the run was cut off before it, from the per-call ``usage``
 lines summed.
 """
@@ -48,6 +49,7 @@ from invbench.usage import usage_from_events
 
 NODE_MAJOR = 22
 OUTPUT = "invincible-agent.jsonl"
+TRANSCRIPT = "invincible-agent.transcript.jsonl"  # the full run, for failure analysis
 REMOTE_PACKAGE = "/installed-agent/invincible-agent.tgz"
 
 
@@ -125,6 +127,7 @@ class InvincibleAgent(BaseInstalledAgent):
                 f"invincible-agent -p - --model {shlex.quote(endpoint.model_id)} "
                 f"--provider {provider} --base-url {shlex.quote(endpoint.base_url)} "
                 f"--api-key-env {KEY_ENV} {outside}--json "
+                f"--transcript {logs}/{TRANSCRIPT} "
                 f"< {INSTRUCTION_PATH} > {logs}/{OUTPUT} 2> {logs}/invincible-agent.stderr.txt; "
                 f"status=$?; rm -f {INSTRUCTION_PATH}; exit $status"
             ),

@@ -77,6 +77,8 @@ class SummarizeTest(unittest.TestCase):
         self.assertEqual(s["tokens"]["trials_reporting"], 2)
         # a: peak 1M*0.30 + 1M*0.006 + 1M*1.20 = 1.506 ; b: off-peak 1M*0.15 = 0.15
         self.assertAlmostEqual(s["cost_usd"]["computed"], 1.656, places=6)
+        # off-peak basis: a at 0.15 + 0.003 + 0.6 = 0.753 ; b 0.15
+        self.assertAlmostEqual(s["cost_usd"]["off_peak_basis"], 0.903, places=6)
         self.assertEqual(s["cost_usd"]["harness_reported"], 3.0)
         tiers = {t["task"]: t["price_tier"] for t in s["trials"]}
         self.assertEqual(tiers, {"a": "peak", "b": "off_peak", "c": None})

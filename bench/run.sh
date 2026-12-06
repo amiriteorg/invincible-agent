@@ -21,6 +21,10 @@
 # and <BENCH_ROOT>/results/index.md (every run). Run as root on the rig host after setup-ultra.sh.
 # Environment: BENCH_ROOT (default /srv/invincible-bench), INVBENCH_KEY_DIR (default
 # /root/invincible-bench/keys; one file per provider, e.g. keys/deepseek, read only by this script).
+# Spend guard (invbench.spend_gate): INVBENCH_SPEND_LEDGER (default state/spend-<job>.jsonl; a
+# comparison shares one), INVBENCH_JOB_CAP_USD (default 40: this job stops past it),
+# INVBENCH_TOTAL_CAP_USD (default 60: new tasks wait past it) and INVBENCH_SPEND_CAP_FILE (a JSON
+# {"total_cap_usd": N} read on every check, which overrides the total cap: raise it to resume).
 set -euo pipefail
 
 RIG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -131,6 +135,12 @@ fi
 [[ $JOB_NAME =~ ^[A-Za-z0-9._-]+$ ]] || die "job name may use only letters, digits, '.', '_' and '-'"
 JOB_DIR="$BENCH_ROOT/jobs/$JOB_NAME"
 [[ ! -e $JOB_DIR ]] || die "job $JOB_NAME already exists in $BENCH_ROOT/jobs"
+SPEND_LEDGER="${INVBENCH_SPEND_LEDGER:-$BENCH_ROOT/state/spend-$JOB_NAME.jsonl}"
+SPEND_CAP_FILE="${INVBENCH_SPEND_CAP_FILE:-$BENCH_ROOT/state/spend-cap.json}"
+JOB_CAP_USD="${INVBENCH_JOB_CAP_USD:-40}" TOTAL_CAP_USD="${INVBENCH_TOTAL_CAP_USD:-60}"
+for cap in "$JOB_CAP_USD" "$TOTAL_CAP_USD"; do
+  [[ $cap =~ ^[0-9]+([.][0-9]+)?$ ]] || die "spend caps must be numbers of US dollars, got '$cap'"
+done
 
 # ------------------------------------------------------------------------------------ host checks
 [[ $(id -u) -eq 0 ]] || die "run as root: the rig lives in $BENCH_ROOT (root-owned)"
@@ -222,13 +232,20 @@ export INVBENCH_JOB="$JOB_NAME"         # read by compose/labels.yaml
 
 CMD=("$HARBOR" run -d "$DATASET" --registry-path "$REGISTRY" -a "$AGENT"
      --n-concurrent "$CONCURRENCY" --jobs-dir "$BENCH_ROOT/jobs" --job-name "$JOB_NAME"
-     --plugin invbench.ci_gate:CiGate --pk "poll_sec=$CI_POLL_SEC"
+     --plugin invbench.ci_gate:CiGate --pk "invbench.ci_gate:CiGate.poll_sec=$CI_POLL_SEC"
      --extra-docker-compose "$LABELS" --yes -q)
-(( NEEDS_MODEL )) && CMD+=(-m "$MODEL")
+if (( NEEDS_MODEL )); then
+  CMD+=(-m "$MODEL"
+        --plugin invbench.spend_gate:SpendGate
+        --pk "invbench.spend_gate:SpendGate.ledger=$SPEND_LEDGER"
+        --pk "invbench.spend_gate:SpendGate.job_cap_usd=$JOB_CAP_USD"
+        --pk "invbench.spend_gate:SpendGate.total_cap_usd=$TOTAL_CAP_USD"
+        --pk "invbench.spend_gate:SpendGate.cap_file=$SPEND_CAP_FILE")
+fi
 CMD+=("${ROUTE_ARGS[@]}" "${AGENT_ARGS[@]}" "${TASK_ARGS[@]}" "${EXTRA[@]}")
 (( DRY_RUN )) && CMD+=(--dry-run)
 
-install -d -m 0700 "$BENCH_ROOT/logs" "$BENCH_ROOT/results"
+install -d -m 0700 "$BENCH_ROOT/logs" "$BENCH_ROOT/results" "$BENCH_ROOT/state"
 LOG="$BENCH_ROOT/logs/$JOB_NAME.log"
 log "job $JOB_NAME: $HARNESS on $MODEL, ${TASK_LABEL} tasks, concurrency $CONCURRENCY"
 STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)

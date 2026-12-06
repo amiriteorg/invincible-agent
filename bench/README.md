@@ -28,6 +28,7 @@ bench/run.sh claude-code deepseek/deepseek-flash --tasks 5  # one harness, 5 tas
 bench/run.sh claude-code deepseek/deepseek-flash            # one harness, all 89 tasks
 
 # Head to head: same model and tasks, side by side, at most 4 tasks at once in total.
+# --per-job 2 runs two harnesses at a time, two tasks each, in the order given.
 bench/compare.sh deepseek/deepseek-flash --tasks 5 terminus-2 claude-code opencode goose droid dsh
 
 cat /srv/invincible-bench/results/index.md                  # every run so far
@@ -181,6 +182,12 @@ The rig shares Ultra with a production server and CI runners, so it:
   [`invbench.ci_gate`](invbench/ci_gate.py) Harbor plugin holds each new task while
   `pgrep -x Runner.Worker` finds a GitHub Actions job or a `FORGEJO-ACTIONS-TASK-*` container
   runs. Tasks already running carry on; holds are logged and reported;
+- keeps a running spend total with the [`invbench.spend_gate`](invbench/spend_gate.py) Harbor
+  plugin: each finished trial is priced from its token counts into a ledger shared by a
+  comparison's jobs; a harness past `INVBENCH_JOB_CAP_USD` (default $40) stops at once, and past
+  `INVBENCH_TOTAL_CAP_USD` (default $60) new tasks wait until the cap in
+  `state/spend-<label>-cap.json` is raised. Trials still running can overshoot a cap by their own
+  cost;
 - labels every task container `cc.invincible-bench.rig` and `cc.invincible-bench.job=<job>`
   (`docker ps --filter label=cc.invincible-bench.rig`) and uses Docker's default runtime (runc);
 - keeps everything under `/srv/invincible-bench` (root, 700); Harbor runs with

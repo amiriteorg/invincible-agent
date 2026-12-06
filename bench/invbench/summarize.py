@@ -130,6 +130,21 @@ class PriceBook:
                 return "peak"
         return "off_peak"
 
+    def price_at(
+        self, model: str | None, tier: str, n_input: int, n_cache: int, n_output: int
+    ) -> float | None:
+        """The cost at one price tier ("peak" or "off_peak"), whatever the time."""
+        entry = self.lookup(model)
+        if entry is None:
+            return None
+        rates = entry[tier]
+        uncached = max(0, n_input - n_cache)
+        return (
+            uncached * rates["input_cache_miss"]
+            + n_cache * rates["input_cache_hit"]
+            + n_output * rates["output"]
+        ) / 1_000_000
+
     def price(
         self, model: str | None, when: datetime | None, n_input: int, n_cache: int, n_output: int
     ) -> tuple[float, str] | None:
@@ -223,11 +238,13 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
         agent_start = parse_ts(exec_block.get("started_at"))
         agent_sec = _span_sec(exec_block)
         priced = None
+        off_peak = None
         if n_in is not None or n_out is not None:
             when = agent_start
             if agent_start is not None and agent_sec:
                 when = agent_start + timedelta(seconds=agent_sec / 2)
             priced = prices.price(model, when, n_in or 0, n_cache or 0, n_out or 0)
+            off_peak = prices.price_at(model, "off_peak", n_in or 0, n_cache or 0, n_out or 0)
         trials.append(
             {
                 "task": res.get("task_name"),
@@ -241,6 +258,7 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
                 "n_cache_tokens": n_cache,
                 "n_output_tokens": n_out,
                 "cost_usd_computed": None if priced is None else round(priced[0], 6),
+                "cost_usd_off_peak_basis": None if off_peak is None else round(off_peak, 6),
                 "price_tier": None if priced is None else priced[1],
                 "cost_usd_harness": agent_result.get("cost_usd"),
                 "harness_version": agent_info.get("version"),
@@ -306,6 +324,9 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
         },
         "cost_usd": {
             "computed": round(sum(t["cost_usd_computed"] for t in priced), 4) if priced else None,
+            "off_peak_basis": round(sum(t["cost_usd_off_peak_basis"] for t in priced), 4)
+            if priced
+            else None,
             "trials_priced": len(priced),
             "price_basis": "bench/prices.json list prices by UTC time of each trial's agent run",
             "harness_reported": round(sum(float(t["cost_usd_harness"]) for t in reported), 4)
@@ -367,7 +388,8 @@ def render_markdown(s: dict[str, Any]) -> str:
         f"{fmt_duration(s['time']['agent_sec_median'])}, total "
         f"{fmt_duration(s['time']['agent_sec_sum'])}.\n",
         f"- Cost: computed from token counts at list prices ({s['cost_usd']['trials_priced']} "
-        f"trials priced); the harness itself reported "
+        f"trials priced; {fmt_usd(s['cost_usd'].get('off_peak_basis'))} if all at off-peak "
+        f"prices, the basis for comparing runs made at different times); the harness itself reported "
         f"{fmt_usd(s['cost_usd']['harness_reported'])} over "
         f"{s['cost_usd']['harness_reported_trials']} trials.\n",
         f"- CI gate: {s['time']['ci_gate_holds']} trial starts held, gate closed "
