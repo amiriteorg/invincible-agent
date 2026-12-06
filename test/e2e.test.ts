@@ -9,6 +9,7 @@ import { lastToolResult, openAIMessages, startFakeModel, type FakeTurn, type Rec
 import { png } from "./helpers/images.ts";
 import { startHttpMcp, STDIO_FIXTURE } from "./helpers/mcp.ts";
 import { expectExit, modelArgs, runCli, tempDir, testEnv } from "./helpers/run.ts";
+import { FAKE } from "./helpers/secrets.ts";
 
 type Ev = Record<string, unknown>;
 const ofType = (events: Ev[], type: string): Ev[] => events.filter((e) => e.type === type);
@@ -385,6 +386,34 @@ describe("headless runs", () => {
       for (const file of ["a.txt", "b.txt", "c.txt"]) assert.equal(existsSync(join(work, file)), false, file);
     } finally {
       await model.close();
+    }
+  });
+
+  it("masks credentials in what tools return when asked (INVINCIBLE_AGENT_MASK_SECRETS=on); headless runs don't by default", async () => {
+    const work = join(dir.path, "secrets");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    writeFileSync(join(work, "config.env"), `GITHUB_TOKEN=${FAKE.github}\nAWS_KEY=${FAKE.aws}\n`);
+    for (const [setting, masked] of [
+      [undefined, false],
+      ["on", true],
+    ] as const) {
+      const model = await startFakeModel("openai", [
+        { toolCalls: [{ name: "bash", arguments: { command: "cat config.env" } }] },
+        (req) => {
+          const result = lastToolResult(req);
+          if (masked) assert.match(result, /^GITHUB_TOKEN=\[secret masked: GitHub token\]\nAWS_KEY=\[secret masked: AWS access key id\]\n/);
+          assert.equal(result.includes(FAKE.github), !masked, "what the model is shown");
+          return { text: "Read it." };
+        },
+      ]);
+      try {
+        const run = await runCli(["-p", "Read config.env.", "--cwd", work, "--json", ...modelArgs(model.url)], { env: testEnv(setting ? { INVINCIBLE_AGENT_MASK_SECRETS: setting } : {}) });
+        assert.equal(run.code, 0, run.stderr);
+        if (model.errors.length) throw model.errors[0];
+        assert.equal(JSON.stringify(ofType(run.events, "tool_result")).includes(FAKE.github), !masked, "and the events");
+      } finally {
+        await model.close();
+      }
     }
   });
 

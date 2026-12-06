@@ -43,6 +43,8 @@ export interface AgentConfig {
   finalCheck: boolean;
   /** Read the project's instruction files (AGENTS.md, CLAUDE.md) into the system prompt (INVINCIBLE_AGENT_INSTRUCTIONS). */
   instructions: boolean;
+  /** Mask credentials in what tools return (INVINCIBLE_AGENT_MASK_SECRETS); null: the mode's default, on in ACP, off headless. */
+  maskSecrets: boolean | null;
   /** The read tool shows the model images: on for models known to take them in tool results, or as INVINCIBLE_AGENT_IMAGES says. */
   images: boolean;
   retry: RetryPolicy;
@@ -224,6 +226,8 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
   if (finalCheck && finalCheck !== "on" && finalCheck !== "off") throw new UsageError(`INVINCIBLE_AGENT_FINAL_CHECK must be on or off, not "${finalCheck}".`);
   const instructions = env.INVINCIBLE_AGENT_INSTRUCTIONS?.trim();
   if (instructions && instructions !== "on" && instructions !== "off") throw new UsageError(`INVINCIBLE_AGENT_INSTRUCTIONS must be on or off, not "${instructions}".`);
+  const maskSecrets = env.INVINCIBLE_AGENT_MASK_SECRETS?.trim();
+  if (maskSecrets && maskSecrets !== "on" && maskSecrets !== "off") throw new UsageError(`INVINCIBLE_AGENT_MASK_SECRETS must be on or off, not "${maskSecrets}".`);
   const effort = (values.effort ?? env.INVINCIBLE_AGENT_EFFORT ?? "").trim().toLowerCase();
   if (effort && !(EFFORTS as readonly string[]).includes(effort)) throw new UsageError(`--effort must be one of ${EFFORTS.join(", ")}, not "${effort}".`);
   const budgetRaw = (values["thinking-budget"] ?? env.INVINCIBLE_AGENT_THINKING_BUDGET ?? "").trim();
@@ -293,6 +297,7 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     bashTimeoutS: Math.max(1, Math.round(seconds("INVINCIBLE_AGENT_BASH_TIMEOUT") ?? 120)),
     finalCheck: finalCheck !== "off",
     instructions: instructions !== "off",
+    maskSecrets: maskSecrets ? maskSecrets === "on" : null,
     images,
     retry,
     idleTimeoutMs: (seconds("INVINCIBLE_AGENT_STREAM_IDLE_TIMEOUT") ?? 300) * 1000,

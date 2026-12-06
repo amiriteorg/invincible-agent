@@ -14,6 +14,7 @@ import { lastToolResult, openAIMessages, startFakeModel, type FakeModel, type Re
 import { png } from "./helpers/images.ts";
 import { startHttpMcp, STDIO_FIXTURE } from "./helpers/mcp.ts";
 import { CLI, modelArgs, ROOT, tempDir, testEnv } from "./helpers/run.ts";
+import { FAKE } from "./helpers/secrets.ts";
 import { promptParts, slashCommand } from "../src/acp.ts";
 import { SUMMARY_SYSTEM } from "../src/agent/prompt.ts";
 
@@ -847,6 +848,40 @@ describe("ACP", () => {
       });
     } finally {
       await fallback.close();
+    }
+  });
+
+  it("masks credentials in what tools return by default, before the model, the client or the kept session sees them", async () => {
+    const work = join(dir.path, "acp-secrets");
+    mkdirSync(work);
+    writeFileSync(join(work, "config.env"), `GITHUB_TOKEN=${FAKE.github}\n`);
+    for (const setting of [undefined, "off"] as const) {
+      const masked = setting === undefined;
+      const model = await startFakeModel("openai", [
+        { toolCalls: [{ name: "read", arguments: { path: "config.env" } }] },
+        (req) => {
+          if (masked) assert.match(lastToolResult(req), /GITHUB_TOKEN=\[secret masked: GitHub token\]/);
+          assert.equal(lastToolResult(req).includes(FAKE.github), !masked, "what the model is shown");
+          // (A model shown the mask couldn't name the value; this script can, to make a diff that holds it.)
+          return { toolCalls: [{ name: "edit", arguments: { path: "config.env", old_string: `GITHUB_TOKEN=${FAKE.github}`, new_string: "GITHUB_TOKEN=${GITHUB_TOKEN}" } }] };
+        },
+        { text: "Done." },
+      ]);
+      try {
+        await withAgent(model, { env: setting ? { INVINCIBLE_AGENT_MASK_SECRETS: setting } : {} }, async (agent, h) => {
+          const { sessionId } = await agent.request("session/new", { cwd: work, mcpServers: [] });
+          assert.equal((await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Read config.env." }] })).stopReason, "end_turn", h.stderr());
+          if (model.errors.length) throw model.errors[0];
+          const results = JSON.stringify(updatesOf(h, "tool_call_update"));
+          assert.equal(results.includes(FAKE.github), !masked, "what the client is shown: the results, and the edit's diff");
+          if (masked) assert.match(results, /"oldText":"GITHUB_TOKEN=\[secret masked: GitHub token\]\\n"/);
+          const kept = (JSON.parse(readFileSync(join(keptSessions.path, `${sessionId}.json`), "utf8")) as { updates: { sessionUpdate: string }[] }).updates;
+          assert.equal(JSON.stringify(kept.filter((u) => u.sessionUpdate === "tool_call_update")).includes(FAKE.github), !masked, "what the session keeps");
+          writeFileSync(join(work, "config.env"), `GITHUB_TOKEN=${FAKE.github}\n`);
+        });
+      } finally {
+        await model.close();
+      }
     }
   });
 

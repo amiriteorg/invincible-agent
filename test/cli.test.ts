@@ -156,6 +156,14 @@ describe("the command line", () => {
     assert.deepEqual(resolveConfig(base, { INVINCIBLE_AGENT_BLOCK: " git  push , ,npm publish,rm " }).blockRules, [["git", "push"], ["npm", "publish"], ["rm"]]);
   });
 
+  it("masks secrets as INVINCIBLE_AGENT_MASK_SECRETS says, or as the mode does by default", () => {
+    const base = { model: "m", "base-url": "http://127.0.0.1:9" };
+    assert.equal(resolveConfig(base, {}).maskSecrets, null, "the mode's default: on in ACP, off headless");
+    assert.equal(resolveConfig(base, { INVINCIBLE_AGENT_MASK_SECRETS: "on" }).maskSecrets, true);
+    assert.equal(resolveConfig(base, { INVINCIBLE_AGENT_MASK_SECRETS: "off" }).maskSecrets, false);
+    assert.throws(() => resolveConfig(base, { INVINCIBLE_AGENT_MASK_SECRETS: "maybe" }), (error: Error) => error instanceof UsageError && /INVINCIBLE_AGENT_MASK_SECRETS must be on or off/.test(error.message));
+  });
+
   it("keeps ACP sessions 30 days by default, as many as INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS says (0: forever)", () => {
     const values = { model: "m", "base-url": "http://127.0.0.1:9" };
     assert.equal(resolveConfig(values, {}).sessionsKeepDays, 30);

@@ -129,6 +129,18 @@ off: `git push` blocks `sudo git -C repo push`, not `git log --grep push`. Rules
 mistakes, and are not a sandbox: a script written to a file and run, or a command put together at run time, gets past
 them.
 
+**Secrets:** credentials in what a tool returns (a command's output, a file read, a search, a terminal's screen, an MCP
+tool's answer, an edit's diff) are masked before the model, the client, the transcript or a kept session sees them:
+`[secret masked: GitHub token]`. That covers two kinds:
+- the values the agent knows are secret: its API key, and those of the key variables it hides from commands;
+- tokens of a well-known format: private key blocks, AWS access key ids and `aws_secret_access_key` values, GitHub,
+  GitLab, Slack, Stripe live, Google, Anthropic, OpenAI-style `sk-…`, npm and PyPI tokens, and JSON web tokens.
+
+What only looks random (a hash, a UUID, base64 data) and a plain password aren't recognized. Commands still run with
+the real values, so a key can be moved with the shell (`cp key.txt …`) without the model seeing it.
+`INVINCIBLE_AGENT_MASK_SECRETS=on|off` sets it; by default it is on in ACP and off in headless runs, where a task may
+need to see a key it is given.
+
 ## The contract
 
 Benchmarks and Invincible Wrangler rely on this; it changes only by adding.

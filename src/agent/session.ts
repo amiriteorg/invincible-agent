@@ -69,6 +69,8 @@ export interface SessionOptions {
   onCheckpoint?: () => void;
   /** Commands refused whatever the mode (INVINCIBLE_AGENT_BLOCK). */
   blockRules?: readonly (readonly string[])[];
+  /** Masks credentials in what a tool returns, before the model or a record sees it (util/secrets.ts). */
+  maskSecrets?: (text: string) => string;
 }
 
 export interface RunOptions {
@@ -716,6 +718,12 @@ export class AgentSession {
     const c = this.counters;
     const name = p.ok ? p.tool.name : p.name || "unknown";
     if (result.isError) c.tool_errors++;
+    // Credentials masked before anything sees them, the cut below included (it could leave half of one).
+    const mask = this.options.maskSecrets;
+    if (mask) {
+      const masked = (d: NonNullable<ToolResult["diff"]>) => ({ ...d, oldText: d.oldText === null ? null : mask(d.oldText), newText: mask(d.newText) });
+      result = { ...result, content: mask(result.content), ...(result.diff ? { diff: masked(result.diff) } : {}), ...(result.diffs ? { diffs: result.diffs.map(masked) } : {}) };
+    }
     let content = truncateMiddle(result.content, RESULT_CAP).text;
     // The same call with the same result, again and again: say so, so the model tries something else.
     const signature = `${name}\u0000${p.canonicalArgs}\u0000${content}`;
