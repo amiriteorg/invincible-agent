@@ -558,8 +558,9 @@ export async function runAcp(config: AgentConfig): Promise<number> {
   const stream = ndJsonStream(Writable.toWeb(process.stdout) as WritableStream<Uint8Array>, Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>);
   const connection = app.connect(stream);
   await connection.closed;
-  for (const signal of signals) process.off(signal, onSignal);
+  // The handlers stay while the sessions stop: a signal now waits for the same stop.
   await closeAll();
+  for (const signal of signals) process.off(signal, onSignal);
   transcript?.close();
   return 0;
 }
