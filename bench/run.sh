@@ -30,6 +30,8 @@
 # bench/compose/debian-archive.yaml); each run records the ones it used.
 # INVBENCH_BLOCK_BENCHMARK=1: keep task containers away from the benchmark's own sources through
 # the rig's filter (bench/filter.sh up first); the run records the filter's config hash.
+# Host slots (invbench.slot_gate): every run's tasks count against the host's 4, across all rig jobs;
+# lower the limit while jobs run with BENCH_ROOT/state/host-slots.json, {"slots": N} (0..4).
 # INVBENCH_NONINTERACTIVE=1: every harness in its documented headless settings, so that nothing waits
 # for an answer no one can give (opencode: web search off, all permissions allowed, its question
 # tool denied; claude-code: removals no longer need approval; goose: GOOSE_MODE=auto). The others
@@ -299,6 +301,9 @@ fi
 CMD=("$HARBOR" run -d "$DATASET" --registry-path "$REGISTRY" -a "$AGENT"
      --n-concurrent "$CONCURRENCY" --jobs-dir "$BENCH_ROOT/jobs" --job-name "$JOB_NAME"
      --plugin invbench.ci_gate:CiGate --pk "invbench.ci_gate:CiGate.poll_sec=$CI_POLL_SEC"
+     --plugin invbench.slot_gate:SlotGate
+     --pk "invbench.slot_gate:SlotGate.lock_dir=$BENCH_ROOT/state/slots"
+     --pk "invbench.slot_gate:SlotGate.limit_file=$BENCH_ROOT/state/host-slots.json"
      --extra-docker-compose "$LABELS" --yes -q)
 EXTRA_COMPOSE=()
 IFS=: read -r -a EXTRA_COMPOSE <<<"${INVBENCH_EXTRA_COMPOSE:-}"

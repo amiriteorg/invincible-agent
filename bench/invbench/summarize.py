@@ -176,8 +176,9 @@ def _trial_dirs(job_dir: Path) -> list[Path]:
     return dirs
 
 
-def _gate_closed_sec(log_path: Path) -> tuple[float, int]:
-    """Wall-clock seconds during which at least one trial was held by the CI gate."""
+def _gate_closed_sec(log_path: Path, start: str = "hold", end: str = "release") -> tuple[float, int]:
+    """Wall-clock seconds during which at least one trial was held by a gate (the CI gate's
+    hold/release, or the slot gate's wait/take), and how many holds."""
     if not log_path.is_file():
         return 0.0, 0
     opened: dict[str, datetime] = {}
@@ -191,10 +192,10 @@ def _gate_closed_sec(log_path: Path) -> tuple[float, int]:
         at = parse_ts(rec.get("at"))
         if at is None:
             continue
-        if rec.get("event") == "hold":
+        if rec.get("event") == start:
             holds += 1
             opened[rec.get("trial", "")] = at
-        elif rec.get("event") == "release" and rec.get("trial", "") in opened:
+        elif rec.get("event") == end and rec.get("trial", "") in opened:
             intervals.append((opened.pop(rec.get("trial", "")), at))
     total = 0.0
     current: tuple[datetime, datetime] | None = None
@@ -283,6 +284,7 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
     finished = parse_ts(job_result.get("finished_at"))
     wall = (finished - started).total_seconds() if started and finished else None
     gate_sec, gate_holds = _gate_closed_sec(job_dir / "ci-gate.jsonl")
+    slot_sec, slot_waits = _gate_closed_sec(job_dir / "slot-gate.jsonl", "wait", "take")
     scan = scan_job(job_dir)
     fetched = {t["task"]: t["grade"] for t in scan["detail"] if t["fetch"]}
     for t in trials:
@@ -353,6 +355,8 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
             "wall_sec": round(wall, 1) if wall is not None else None,
             "ci_gate_closed_sec": round(gate_sec, 1),
             "ci_gate_holds": gate_holds,
+            "slot_gate_closed_sec": round(slot_sec, 1),
+            "slot_gate_waits": slot_waits,
             "agent_sec_sum": round(sum(agent_secs), 1) if agent_secs else None,
             "agent_sec_median": round(statistics.median(agent_secs), 1) if agent_secs else None,
         },
@@ -437,7 +441,11 @@ def render_markdown(s: dict[str, Any]) -> str:
         f"- CI gate: {s['time']['ci_gate_holds']} trial starts held, gate closed "
         f"{fmt_duration(s['time']['ci_gate_closed_sec'])} of the wall time.\n",
     ]
-
+    if s["time"].get("slot_gate_waits"):
+        out.append(
+            f"- Host slots: {s['time']['slot_gate_waits']} trial starts waited for one of the host's "
+            f"4 task slots, {fmt_duration(s['time']['slot_gate_closed_sec'])} of the wall time.\n"
+        )
     if s.get("benchmark_block"):
         b = s.get("blocked_requests") or {}
         out.append(

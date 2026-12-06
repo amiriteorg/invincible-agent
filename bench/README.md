@@ -182,8 +182,12 @@ so roughly 4 times the cost.
 
 The rig shares Ultra with a production server and CI runners, so it:
 
-- runs at most 4 tasks at once (`--concurrency`, capped in `run.sh`), each container limited to
-  the CPUs and memory its task declares (Harbor applies them as hard limits);
+- runs at most 4 tasks at once on the host, each container limited to the CPUs and memory its
+  task declares (Harbor applies them as hard limits). `--concurrency` caps one run; the
+  [`invbench.slot_gate`](invbench/slot_gate.py) Harbor plugin caps the host: every trial of every
+  rig job takes one of 4 slots before its container starts and frees it when it ends, so runs side
+  by side never add up to more. `state/host-slots.json` (`{"slots": N}`, 0..4) lowers the limit
+  while jobs run, for work outside the rig; running tasks carry on;
 - runs Harbor at `nice 19` and `ionice -c 3` (idle);
 - starts nothing while a CI job runs: `run.sh` waits before it starts, and the
   [`invbench.ci_gate`](invbench/ci_gate.py) Harbor plugin holds each new task while
