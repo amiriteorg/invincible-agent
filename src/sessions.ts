@@ -31,19 +31,50 @@ export interface StoredSession {
   updates: SessionUpdate[];
 }
 
+/** One model request's tokens, as the endpoint counted them, and its cost in USD (null when its price wasn't known). */
+export interface RequestUsage {
+  /** The model that answered it, and when (ISO, UTC): its price is that model's at that hour. */
+  model: string;
+  at: string;
+  input_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  output_tokens: number;
+  reasoning_tokens: number;
+  cost_usd: number | null;
+}
+
 /** A session's usage as usage_update gives it: the tokens in context after its last model request, and its cost so far. */
 export interface SessionUsage {
   used: number;
   /** In USD; null once a request's price wasn't known. */
   costUsd: number | null;
+  /** Every model request's own usage, in order, so the total can be checked against the tokens. Older files have none. */
+  requests?: RequestUsage[];
 }
 
-/** A kept session's usage, if its file has a sound one. */
+const TOKEN_FIELDS = ["input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "reasoning_tokens"] as const;
+const count = (n: unknown): boolean => Number.isFinite(n) && (n as number) >= 0;
+
+/** A kept session's usage, if its file has a sound one; its requests only if every one is sound. */
 export function keptUsage(session: StoredSession): SessionUsage | null {
   const u = session.usage;
-  if (!u || typeof u !== "object" || !Number.isFinite(u.used) || u.used < 0) return null;
-  if (u.costUsd !== null && !(Number.isFinite(u.costUsd) && u.costUsd >= 0)) return null;
-  return { used: u.used, costUsd: u.costUsd };
+  if (!u || typeof u !== "object" || !count(u.used)) return null;
+  if (u.costUsd !== null && !count(u.costUsd)) return null;
+  const requests =
+    Array.isArray(u.requests) &&
+    u.requests.every(
+      (r) =>
+        r &&
+        typeof r === "object" &&
+        typeof r.model === "string" &&
+        r.model !== "" &&
+        typeof r.at === "string" &&
+        !Number.isNaN(Date.parse(r.at)) &&
+        TOKEN_FIELDS.every((k) => count(r[k])) &&
+        (r.cost_usd === null || count(r.cost_usd)),
+    );
+  return { used: u.used, costUsd: u.costUsd, ...(requests ? { requests: u.requests!.map((r) => ({ ...r })) } : {}) };
 }
 
 /**

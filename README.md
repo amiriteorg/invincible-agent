@@ -214,8 +214,11 @@ the conversation carries on), `session/cancel`, `session/set_mode`, `session/set
 `agent_message_chunk` and `agent_thought_chunk` as the model streams, `tool_call` and `tool_call_update` (edits carry a
 diff; a command's output is in its `rawOutput` too, as `output`), and `plan`. After each model request it sends `usage_update`: `used`, the tokens in context (that request's
 prompt and reply), `size`, the context window, and `cost`, what the session has cost so far in USD (left out when the
-model's price isn't known; `INVINCIBLE_AGENT_PRICE` gives one).
-**Models:** `session/new` and `session/load` answer with a config option `model` (category `model`, a select of the
+model's price isn't known; `INVINCIBLE_AGENT_PRICE` gives one). Its `_meta["invincible-agent/request"]` gives that request's
+own usage: the `model` that answered it and when (`at`, ISO UTC), `input_tokens` (not cached), `cache_read_tokens`,
+`cache_write_tokens`, `output_tokens`, `reasoning_tokens` and `cost_usd`, so a cost can be checked against the tokens it
+came from, at that model's price at that hour.
+**Models:** `session/new`, `session/load` and `session/resume` answer with a config option `model` (category `model`, a select of the
 models `--models` names, the configured one first; that one alone without `--models`), and `session/set_config_option`
 switches a session to another of them between prompts: the same endpoint and key, the new model's window, output limit
 and price (as known, unless `--context-window` or `--max-output-tokens` set them for all), and its thinking blocks
@@ -250,7 +253,9 @@ answer. The model then carries on from it, and the cost from that total (unknown
 the `usage_update`. It takes a session that is already open, in the same folder, as it is.
 Its thinking blocks are left out, since the model reading the history now may not be the one that wrote it. A session loads in
 its own folder only, and not while it is open. Each session is one file, written after every prompt, readable by its
-owner only (mode 0600, in a 0700 folder): it holds command output and file contents. The folder is
+owner only (mode 0600, in a 0700 folder): it holds command output and file contents, and its `usage` holds every
+model request's own usage (`requests`, as in `usage_update`'s `_meta`; from this version on), the series a total can be
+recomputed from. The folder is
 `INVINCIBLE_AGENT_SESSIONS`, by default `$XDG_STATE_HOME/invincible-agent/sessions` (`~/.local/state/…`). With
 `INVINCIBLE_AGENT_SESSIONS=off` none are kept, and `session/load`, `session/resume`, `session/list` and
 `session/delete` aren't offered.
