@@ -187,7 +187,10 @@ diff), and `plan`. Modes: `auto` (the default) asks nothing; `accept-edits` asks
 edits and commands, through `session/request_permission` (Allow, Allow all of that kind for the session, Reject). A
 session's mode is set by `--mode`, by `_meta.mode` on `session/new`, or by `session/set_mode`. A file tool reaching
 outside the session's folder always asks, unless `--allow-outside`. When the client offers `fs.readTextFile` and
-`fs.writeTextFile`, the file tools read and write through it (so an editor sees its unsaved buffers).
+`fs.writeTextFile`, the file tools read and write through it (so an editor sees its unsaved buffers). Told to stop
+(`SIGTERM`, `SIGINT` or `SIGHUP`), the agent stops every session as when the client goes (its commands, background
+jobs, terminals and MCP servers, and what those started), then exits 0. A second signal, or a stop that takes more
+than 5 s, exits at once.
 
 The MCP servers `session/new` names are started with the session (all at once) and stopped with it: stdio servers
 and HTTP ones (Streamable HTTP; `initialize` advertises `mcpCapabilities: {http: true, sse: false}`, so the older SSE

@@ -3,9 +3,9 @@
 // file it records calls, cancellations and the ping's answer in.
 //
 // Misbehaving on request: MCP_FIXTURE_CHILD starts a child process of its own (as a server run through npx or a shell
-// is several processes), its pid logged; MCP_FIXTURE_FLOOD=<n> answers initialize with n bytes that never end their
-// line; and an unlisted tool, "exit", makes it exit on its own. MCP_FIXTURE_SPLIT=<n> sends instructions of n "é"s, in
-// pieces.
+// is several processes; "stubborn", one that ignores SIGTERM), its pid and the server's logged; MCP_FIXTURE_FLOOD=<n>
+// answers initialize with n bytes that never end their line; and an unlisted tool, "exit", makes it exit on its own.
+// MCP_FIXTURE_SPLIT=<n> sends instructions of n "é"s, in pieces.
 import { spawn } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -13,7 +13,12 @@ import { createInterface } from "node:readline";
 const log = (line) => {
   if (process.env.MCP_FIXTURE_LOG) appendFileSync(process.env.MCP_FIXTURE_LOG, `${line}\n`);
 };
-if (process.env.MCP_FIXTURE_CHILD) log(`child ${spawn("sleep", ["60"], { stdio: "ignore" }).pid}`);
+if (process.env.MCP_FIXTURE_CHILD) {
+  log(`server ${process.pid}`);
+  // "stubborn": a child that ignores SIGTERM, so only a stop's KILL ends it.
+  const child = process.env.MCP_FIXTURE_CHILD === "stubborn" ? spawn("sh", ["-c", "trap '' TERM; exec sleep 60"], { stdio: "ignore" }) : spawn("sleep", ["60"], { stdio: "ignore" });
+  log(`child ${child.pid}`);
+}
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 const result = (id, text) => send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }] } });
 

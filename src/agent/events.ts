@@ -202,6 +202,7 @@ export class Transcript implements EventSink {
   private readonly fd: number;
   private seq = 0;
   private readonly started = Date.now();
+  private closed = false;
 
   constructor(path: string) {
     // Readable by its owner only: it holds command output and file contents. A file that was there keeps no
@@ -214,7 +215,10 @@ export class Transcript implements EventSink {
     writeSync(this.fd, `${JSON.stringify({ seq: ++this.seq, t_ms: Date.now() - this.started, ...event })}\n`);
   }
 
+  /** Once: a second close could close another file that has since taken the same descriptor. */
   close(): void {
+    if (this.closed) return;
+    this.closed = true;
     try {
       closeSync(this.fd);
     } catch {

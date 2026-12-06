@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -48,6 +48,25 @@ describe("the command line", () => {
       new Transcript(old).close();
       assert.equal(statSync(old).mode & 0o777, 0o600);
       assert.equal(readFileSync(old, "utf8"), "", "and it starts afresh");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("closes the transcript once: a second close leaves alone the file that took its descriptor", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ia-test-"));
+    try {
+      const transcript = new Transcript(join(dir, "t.jsonl"));
+      transcript.close();
+      // The lowest free descriptor: the one the transcript had.
+      const other = openSync(join(dir, "other.txt"), "w");
+      try {
+        transcript.close();
+        assert.doesNotThrow(() => writeSync(other, "still open\n"), "the other file is still open");
+      } finally {
+        closeSync(other);
+      }
+      assert.equal(readFileSync(join(dir, "other.txt"), "utf8"), "still open\n");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
