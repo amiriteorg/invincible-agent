@@ -40,6 +40,9 @@ Run:
   --json                     JSON lines on stdout: start, assistant, tool_call, tool_result, usage, retry,
                              notice, plan, final
   --transcript <file>        write a full JSONL transcript of the run
+  --mcp-config <file>        MCP servers for the run, as {"mcpServers": {"<name>": {"command": "…", "args": [],
+                             "env": {}} or {"url": "…", "headers": {}}}}; "\${NAME}" in a value takes that
+                             environment variable (repeatable)
   --mode <mode>              acp only: auto (default), accept-edits or ask: which actions ask the client's
                              permission first (env INVINCIBLE_AGENT_MODE)
 
@@ -76,6 +79,7 @@ async function main(argv: string[]): Promise<number> {
     if (positionals.length > 1) throw new UsageError(`Unexpected argument: ${positionals[1]}`);
     if (values.prompt !== undefined) throw new UsageError("-p doesn't go with acp: in ACP mode the client sends the prompts.");
     if (values.json) process.stderr.write(`${NAME}: --json is ignored in ACP mode (stdout carries the protocol).\n`);
+    if (values["mcp-config"]?.length) throw new UsageError("--mcp-config is for headless runs: in ACP mode the client names each session's MCP servers.");
     const config = resolveConfig(cli);
     const { runAcp } = await import("./acp.ts");
     return runAcp({ ...config, json: false });
@@ -106,6 +110,7 @@ const OPTIONS = {
   temperature: { type: "string" },
   mode: { type: "string" },
   "pass-env": { type: "string", multiple: true },
+  "mcp-config": { type: "string", multiple: true },
   help: { type: "boolean", short: "h" },
   version: { type: "boolean", short: "v" },
 } as const;

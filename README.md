@@ -88,6 +88,7 @@ invincible-agent acp --provider openai --base-url https://api.deepseek.com --mod
 | `--timeout <seconds>` | | Time limit for the run (default none). At the limit the model call or command in flight is stopped and the run ends with status `timeout`. |
 | `--json` | | JSON lines on stdout. |
 | `--transcript <file>` | | A full JSONL transcript. |
+| `--mcp-config <file>` | | MCP servers for the run (see [MCP servers in a headless run](#mcp-servers-in-a-headless-run)). Repeatable. |
 | `--allow-outside` | | Let the file tools work outside the working directory (they refuse by default; `bash` is not limited). |
 | `--pass-env <NAME>` | `INVINCIBLE_AGENT_PASS_ENV` (comma-separated) | Let commands see this variable. By default the shell never sees the key in use, any variable holding it, `INVINCIBLE_AGENT_*`, or any key variable the provider table knows (`DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …). Repeatable. |
 | `--context-window <tokens>` | | The model's context window. Default: known models, else 128,000. |
@@ -118,7 +119,7 @@ an error the retries couldn't fix, a refusal, cancelled); `2` a usage error, fou
 | `tool_result` | `turn`, `id`, `name`, `is_error`, `exit_code`? (bash), `content` (what the model was told), `ms` |
 | `usage` | `turn`, `input_tokens` (not cached), `cache_read_tokens`, `cache_write_tokens`, `output_tokens`, `reasoning_tokens`, `cost_usd` (null when the price isn't known) |
 | `retry` | `turn`, `attempt`, `wait_ms`, `kind` (`rate_limit`, `server`, `network`, `stream`, `timeout`), `status`?, `reason` |
-| `notice` | `turn`, `kind`, `message`: compaction, a nudge, tool calls read from text, max_tokens lowered, background jobs left running … |
+| `notice` | `turn`, `kind`, `message`: compaction, a nudge, tool calls read from text, max_tokens lowered, background jobs left running, an MCP server left out (`mcp`) … |
 | `plan` | `turn`, `items` (`text`, `status`: `pending`, `in_progress`, `completed`) |
 | `final` | `status` (`done`, `max_turns`, `timeout`, `cancelled`, `error`, `refusal`), `exit_code`, `summary`, `error`?, `turns`, `usage`, `cost_usd`, `cost_source` (`table`, `env`, `provider` or `unknown`), `counters`, `elapsed_ms` |
 
@@ -135,6 +136,28 @@ owner only (mode 0600), since it holds command output and file contents.
 
 **Background processes** started with `run_in_background` outlive a headless run (a server the task asked for must
 still be up when the task is checked); a `notice` of kind `background_jobs` lists them before `final`.
+
+### MCP servers in a headless run
+
+`--mcp-config <file>` (repeatable) names MCP servers in the shape other agents read:
+
+```json
+{
+  "mcpServers": {
+    "calc": { "command": "node", "args": ["calc-server.js"], "env": { "CALC_MODE": "exact" } },
+    "issues": { "type": "http", "url": "https://mcp.example.com/mcp", "headers": { "Authorization": "Bearer ${ISSUES_TOKEN}" } }
+  }
+}
+```
+
+`type` may be left out: a server with a `url` is HTTP (Streamable HTTP), any other is stdio. `${NAME}` (or
+`${NAME:-default}`) in a command, an argument, a URL, or an env or header value takes that environment variable's
+value, so a token can stay out of the file; one that isn't set is a usage error. The servers start before the run,
+within its `--timeout`, and stop after it. Their tools join the run's as `mcp__<server>__<tool>`, and their
+`instructions` join the system prompt. A stdio server runs in the working directory, and its environment is the
+agent's, less the keys the shell doesn't see, plus its `env`. One that can't start, or uses the older SSE transport,
+is left out, with a `notice` of kind `mcp`, and the run goes on. A file that can't be read or used, or a server
+named twice, is a usage error (exit code 2) that never shows a value from the file.
 
 ## ACP
 

@@ -68,12 +68,58 @@ describe("the command line", () => {
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--transcript", "/no/such/dir/t.jsonl"], /--transcript: the folder \/no\/such\/dir doesn't exist/],
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--transcript", ROOT], /--transcript must be a file, not a folder/],
       [["acp", "-p", "x"], /-p doesn't go with acp/],
+      [["acp", "--mcp-config", "mcp.json"], /--mcp-config is for headless runs/],
+      [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--mcp-config", "/no/such/mcp.json"], /--mcp-config: can't read \/no\/such\/mcp\.json \(ENOENT\)/],
       [["do", "it"], /Unexpected argument: do/],
     ] as const) {
       const run = await runCli([...args]);
       assert.equal(run.code, 2, `${args.join(" ")}: ${run.stderr}`);
       assert.match(run.stderr, message);
       assert.match(run.stderr, /Run "invincible-agent --help" for usage\./);
+    }
+  });
+
+  it("reads the MCP servers --mcp-config names, and explains a config it can't use without showing its values", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ia-test-"));
+    const file = (name: string, content: unknown): string => {
+      const path = join(dir, name);
+      writeFileSync(path, typeof content === "string" ? content : JSON.stringify(content));
+      return path;
+    };
+    const values = { model: "m", "base-url": "http://127.0.0.1:9" };
+    const env = { TOKEN: "sekret-token-1", GREETING: "hi" };
+    try {
+      const good = file("good.json", {
+        mcpServers: {
+          calc: { command: "node", args: ["server.js", "--greet=${GREETING}"], env: { KEY: "${TOKEN}", MODE: "${MODE:-fast}" } },
+          remote: { url: "https://mcp.example/mcp", headers: { authorization: "Bearer ${TOKEN}" } },
+          legacy: { type: "sse", url: "http://127.0.0.1:9/sse" },
+        },
+      });
+      assert.deepEqual(resolveConfig({ ...values, "mcp-config": [good] }, env).mcpServers, [
+        { name: "calc", transport: "stdio", command: "node", args: ["server.js", "--greet=hi"], env: { KEY: "sekret-token-1", MODE: "fast" } },
+        { name: "remote", transport: "http", url: "https://mcp.example/mcp", headers: { authorization: "Bearer sekret-token-1" } },
+        { name: "legacy", transport: "sse" },
+      ]);
+      assert.deepEqual(resolveConfig(values, env).mcpServers, [], "none without --mcp-config");
+      const refused = (paths: string[], message: RegExp): void => {
+        assert.throws(
+          () => resolveConfig({ ...values, "mcp-config": paths }, env),
+          (error: Error) => error instanceof UsageError && message.test(error.message) && !/sekret/.test(error.message),
+          paths.join(" "),
+        );
+      };
+      refused([join(dir, "missing.json")], /--mcp-config: can't read .*missing\.json \(ENOENT\)/);
+      // The parser's own message would quote the file around the error, the secret included.
+      refused([file("broken.json", '{"mcpServers": {"x": {"command": sekret-unquoted}}}')], /broken\.json isn't valid JSON/);
+      refused([file("shape.json", { servers: {} })], /shape\.json has no "mcpServers" object/);
+      refused([file("unset.json", { mcpServers: { x: { command: "s", env: { K: "${NOT_SET_HERE}" } } } })], /the MCP server "x" in .*unset\.json: \$\{NOT_SET_HERE\} in its env K isn't set/);
+      refused([file("url.json", { mcpServers: { x: { url: "ftp://host/?token=sekret-in-url" } } })], /the MCP server "x" in .*url\.json: its url must be an http\(s\) URL/);
+      refused([file("type.json", { mcpServers: { x: { type: "ws", url: "ws://host" } } })], /type must be stdio, http or sse, not "ws"/);
+      refused([file("command.json", { mcpServers: { x: { args: ["a"] } } })], /a stdio server needs a "command"/);
+      refused([good, file("again.json", { mcpServers: { calc: { command: "other" } } })], /the MCP server "calc" is in both .*good\.json and .*again\.json/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
