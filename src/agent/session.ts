@@ -100,6 +100,8 @@ export class AgentSession {
   private costFromProvider = false;
   private turn = 0;
   private running = false;
+  /** Every request the session was given, in order. */
+  private readonly requests: string[] = [];
 
   constructor(options: SessionOptions) {
     this.options = options;
@@ -167,6 +169,7 @@ export class AgentSession {
     this.costFromProvider = false;
     this.turn = 0;
     this.messages.push({ role: "user", content: request });
+    this.requests.push(request);
 
     let emptyStreak = 0;
     let lengthStreak = 0;
@@ -545,7 +548,8 @@ export class AgentSession {
     let start = keepFrom(this.messages, keepChars);
     const older = start === -1 ? this.messages.slice(0) : this.messages.slice(0, start);
     if (start === -1) start = this.messages.length;
-    const requests = this.messages.filter((m, i) => m.role === "user" && (i === 0 || !this.isAgentNote(m.content)));
+    // The first request (the task), and the latest ones, the one being worked on above all; the rest is summarized.
+    const requests = this.requests.length <= 6 ? this.requests : [this.requests[0]!, ...this.requests.slice(-5)];
     let summary: string | null = null;
     try {
       const transcript = renderTranscript(older, this.estimator.chars(Math.min(budget * 0.6, 200_000)));
@@ -559,10 +563,7 @@ export class AgentSession {
       if (signal.aborted) return;
       this.notice("compaction_failed", `The summary for compaction failed (${preview((error as Error).message, 200)}): dropping older turns instead.`);
     }
-    const asked = requests
-      .slice(0, 6)
-      .map((m, i) => `${requests.length > 1 ? `${i + 1}. ` : ""}${truncateMiddle(m.content, 8000).text}`)
-      .join("\n\n");
+    const asked = requests.map((r, i) => `${requests.length > 1 ? `${i + 1}. ` : ""}${truncateMiddle(r, 8000).text}`).join("\n\n");
     const kept = this.messages.slice(start);
     const content = [
       "[The conversation so far was compacted to stay within the model's context window.]",
@@ -574,10 +575,6 @@ export class AgentSession {
     this.historyEdited();
     this.counters.compactions++;
     this.notice("compaction", `Context at about ${formatInt(before)} of ${formatInt(budget)} tokens: summarized ${plural(older.length, "older message")} (now about ${formatInt(this.estimatedTokens())}).`);
-  }
-
-  private isAgentNote(content: string): boolean {
-    return content.startsWith("[The conversation so far was compacted") || AGENT_NOTES.some((n) => content.startsWith(n));
   }
 
   /**
@@ -598,5 +595,3 @@ export class AgentSession {
 /** A tool name as history may carry it (OpenAI-compatible endpoints refuse other characters). */
 const safeName = (name: string): string => name.replace(/[^\w-]/g, "_").slice(0, 64) || "unknown";
 
-/** How the loop's own messages to the model begin (so compaction can tell them from the user's requests). */
-const AGENT_NOTES = ["Your reply was cut off", "Your reply reached the output token limit", "Your last reply was", "You changed ", "Your plan still has"];

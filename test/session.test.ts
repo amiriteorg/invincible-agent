@@ -1,0 +1,107 @@
+/**
+ * The loop on its own, with a stub provider in place of HTTP: multi-prompt sessions and compaction.
+ */
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+import { newCounters } from "../src/agent/events.ts";
+import { AgentSession } from "../src/agent/session.ts";
+import type { ModelRequest, ModelResponse, Provider } from "../src/providers/types.ts";
+import { defaultTools } from "../src/tools/index.ts";
+import { localFiles } from "../src/tools/paths.ts";
+import { ShellSession } from "../src/tools/shell.ts";
+import { tempDir } from "./helpers/run.ts";
+
+let dir: ReturnType<typeof tempDir>;
+let shell: ShellSession;
+before(() => {
+  dir = tempDir();
+  shell = new ShellSession({ cwd: dir.path });
+});
+after(async () => {
+  await shell.dispose();
+  dir.cleanup();
+});
+
+/** A provider that answers with `reply`, counting the prompt as a real endpoint would (about 3.5 characters a token). */
+function stub(reply: (request: ModelRequest) => Partial<ModelResponse>): Provider & { requests: ModelRequest[] } {
+  const requests: ModelRequest[] = [];
+  return {
+    name: "openai",
+    model: "stub",
+    baseUrl: "http://stub",
+    requests,
+    async complete(request) {
+      requests.push({ ...request, messages: [...request.messages] });
+      const size = request.system.length + JSON.stringify(request.messages).length + JSON.stringify(request.tools).length;
+      return {
+        text: "",
+        reasoning: "",
+        thinking: [],
+        toolCalls: [],
+        finishReason: "stop",
+        rawFinishReason: "stop",
+        usage: { inputTokens: Math.ceil(size / 3.5), cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 10, reasoningTokens: 0 },
+        ...reply(request),
+      };
+    },
+  };
+}
+
+function session(provider: Provider, contextWindow = 128_000): AgentSession {
+  return new AgentSession({
+    provider,
+    tools: defaultTools(),
+    shell,
+    root: dir.path,
+    allowOutside: false,
+    files: localFiles,
+    permissions: { ask: async () => true },
+    maxTurns: 20,
+    contextWindow,
+    reserveTokens: 1000,
+    price: null,
+    priceSource: "none",
+    interactive: true,
+    defaultTimeoutS: 120,
+    sink: { emit: () => {} },
+    date: "2026-12-06",
+  });
+}
+
+describe("a session", () => {
+  it("keeps the conversation across runs", async () => {
+    const provider = stub((r) => ({ text: `answer ${r.messages.filter((m) => m.role === "user").length}` }));
+    const s = session(provider);
+    assert.equal((await s.run("first")).summary, "answer 1");
+    const second = await s.run("second");
+    assert.equal(second.summary, "answer 2");
+    assert.equal(second.status, "done");
+    assert.deepEqual(
+      s.messages.map((m) => `${m.role}: ${m.content}`),
+      ["user: first", "assistant: answer 1", "user: second", "assistant: answer 2"],
+    );
+    assert.deepEqual(second.counters, newCounters());
+  });
+
+  it("keeps the first request and the latest ones, the current one above all, when it compacts", async () => {
+    const provider = stub((r) => (r.tools.length === 0 ? { text: "SUMMARY OF EARLIER WORK" } : { text: "ok" }));
+    const s = session(provider, 12_000);
+    for (let i = 1; i <= 7; i++) await s.run(`request ${i}`);
+    // The eighth request alone outgrows the window: the history is compacted before it is sent.
+    const result = await s.run(`request 8 ${"x".repeat(40_000)}`);
+    assert.equal(result.status, "done");
+    assert.equal(result.counters.compactions, 1);
+    const compacted = String(s.messages[0]!.content);
+    assert.match(compacted, /^\[The conversation so far was compacted/);
+    assert.match(compacted, /1\. request 1\n/);
+    assert.match(compacted, /request 8 x{10}/, "the request being worked on is quoted");
+    assert.doesNotMatch(compacted, /request 2\n/, "older requests in between are left to the summary");
+    assert.match(compacted, /SUMMARY OF EARLIER WORK/);
+    // A second compaction doesn't nest the first one's note as a request.
+    await s.run(`request 9 ${"y".repeat(40_000)}`);
+    const again = String(s.messages[0]!.content);
+    assert.equal(again.match(/The conversation so far was compacted/g)?.length, 1);
+    assert.match(again, /request 9 y{10}/);
+    assert.match(again, /1\. request 1\n/);
+  });
+});

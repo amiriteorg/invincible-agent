@@ -131,8 +131,10 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
   }
 
   if (values.transcript !== undefined) {
-    const folder = dirname(resolve(values.transcript));
+    const path = resolve(values.transcript);
+    const folder = dirname(path);
     if (!existsSync(folder) || !statSync(folder).isDirectory()) throw new UsageError(`--transcript: the folder ${folder} doesn't exist.`);
+    if (existsSync(path) && statSync(path).isDirectory()) throw new UsageError(`--transcript must be a file, not a folder: ${path}`);
   }
 
   const info = modelInfo(model, env);
@@ -166,7 +168,7 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     temperature,
     price: info.price,
     priceSource: info.priceSource,
-    bashTimeoutS: Math.round(seconds("INVINCIBLE_AGENT_BASH_TIMEOUT") ?? 120),
+    bashTimeoutS: Math.max(1, Math.round(seconds("INVINCIBLE_AGENT_BASH_TIMEOUT") ?? 120)),
     retry,
     idleTimeoutMs: (seconds("INVINCIBLE_AGENT_STREAM_IDLE_TIMEOUT") ?? 300) * 1000,
     json: values.json === true,

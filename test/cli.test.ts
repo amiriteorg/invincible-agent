@@ -35,6 +35,7 @@ describe("the command line", () => {
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--cwd", "/no/such/dir"], /--cwd must be an existing folder/],
       [["-p", "   ", "--model", "m"], /The task is empty/],
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--transcript", "/no/such/dir/t.jsonl"], /--transcript: the folder \/no\/such\/dir doesn't exist/],
+      [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--transcript", ROOT], /--transcript must be a file, not a folder/],
       [["acp", "-p", "x"], /-p doesn't go with acp/],
       [["do", "it"], /Unexpected argument: do/],
     ] as const) {
@@ -65,6 +66,7 @@ describe("the command line", () => {
     assert.equal(config.maxTurns, 200);
     assert.equal(config.timeoutS, null);
     assert.equal(config.mode, "auto");
+    assert.equal(resolveConfig({ model: "m", "base-url": "http://localhost:1" }, { INVINCIBLE_AGENT_BASH_TIMEOUT: "0.4" }).bashTimeoutS, 1, "never below a second");
   });
 
   it("infers the provider and the key's variable from the endpoint", () => {
