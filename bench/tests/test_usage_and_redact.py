@@ -14,12 +14,29 @@ sys.path.insert(0, str(BENCH))
 
 from invbench.redact import scrub  # noqa: E402
 from invbench.usage import (  # noqa: E402
+    GOOSE_SESSIONS,
     Usage,
     find_usage_blocks,
+    goose_session_usage,
     iter_json_lines,
     usage_from_dict,
     usage_from_events,
 )
+
+
+def make_goose_store(trial_dir: Path, rows: list[tuple]) -> Path:
+    """A Goose session store with the columns the reader uses (Goose's own has more)."""
+    import sqlite3
+
+    d = trial_dir / GOOSE_SESSIONS
+    d.mkdir(parents=True)
+    con = sqlite3.connect(d / "sessions.db")
+    con.execute("CREATE TABLE sessions (id TEXT, accumulated_input_tokens INTEGER, "
+                "accumulated_cache_read_tokens INTEGER, accumulated_output_tokens INTEGER)")
+    con.executemany("INSERT INTO sessions VALUES (?, ?, ?, ?)", rows)
+    con.commit()
+    con.close()
+    return d / "sessions.db"
 
 
 class UsageTest(unittest.TestCase):
@@ -83,6 +100,22 @@ class InvincibleUsageTest(unittest.TestCase):
         total, cost = usage_from_events([self.CALL, call])
         self.assertEqual(total.output, 100)
         self.assertIsNone(cost)
+
+
+class GooseStoreTest(unittest.TestCase):
+    def test_totals_from_session_store(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = make_goose_store(Path(tmp), [("s1", 13_635_345, 13_553_664, 251_470)])
+            before = db.read_bytes()
+            u = goose_session_usage(Path(tmp))
+            self.assertEqual((u.input, u.cache_read, u.output), (13_635_345, 13_553_664, 251_470))
+            self.assertEqual(db.read_bytes(), before)   # read from a copy
+
+    def test_no_store_or_no_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(goose_session_usage(Path(tmp)))
+            make_goose_store(Path(tmp), [("s1", None, None, None)])
+            self.assertIsNone(goose_session_usage(Path(tmp)))
 
 
 class RedactTest(unittest.TestCase):

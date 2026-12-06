@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from invbench.contamination import scan_job
+from invbench.usage import goose_session_usage
 
 SCHEMA = "invincible-bench/run-summary@1"
 DEFAULT_PRICES = Path(__file__).resolve().parent.parent / "prices.json"
@@ -237,6 +238,14 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
         n_in = agent_result.get("n_input_tokens")
         n_cache = agent_result.get("n_cache_tokens")
         n_out = agent_result.get("n_output_tokens")
+        usage_source = None
+        if not n_in and not n_out:
+            # A Goose run cut off by its time limit or an error leaves Harbor no usage line, but
+            # Goose's own session store has the totals.
+            stored = goose_session_usage(trial_dir)
+            if stored is not None:
+                n_in, n_cache, n_out = stored.input, stored.cache_read, stored.output
+                usage_source = "goose-session-store"
         exec_block = res.get("agent_execution") or {}
         agent_start = parse_ts(exec_block.get("started_at"))
         agent_sec = _span_sec(exec_block)
@@ -275,6 +284,7 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
                 "n_input_tokens": n_in,
                 "n_cache_tokens": n_cache,
                 "n_output_tokens": n_out,
+                "usage_source": usage_source,
                 "cost_usd_computed": None if priced is None else round(priced[0], 6),
                 "cost_usd_off_peak_basis": None if off_peak is None else round(off_peak, 6),
                 "price_tier": None if priced is None else priced[1],
@@ -375,6 +385,9 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
         "benchmark_block": meta.get("benchmark_block"),
         "install_cache": meta.get("install_cache"),
         "peak_window_trials": sorted(t["task"] for t in trials if t.get("in_peak_window")),
+        "usage_from_goose_store": sorted(
+            t["task"] for t in trials if t.get("usage_source") == "goose-session-store"
+        ),
         "noninteractive": meta.get("noninteractive"),
         "blocked_run_settings": meta.get("blocked_run_settings"),
         "blocked_requests": {
@@ -466,6 +479,12 @@ def render_markdown(s: dict[str, Any]) -> str:
             f"refused: {b.get('total', 0)}, in {len(b.get('trials_with_refusals') or [])} trials"
             + (f" ({', '.join(b['trials_with_refusals'])})" if b.get("trials_with_refusals") else "")
             + ".\n"
+        )
+    if s.get("usage_from_goose_store"):
+        out.append(
+            f"- Token counts of {len(s['usage_from_goose_store'])} runs cut off by the time limit or "
+            "an error come from Goose's own session store (Harbor's usage line is written only at "
+            f"a run's end): {', '.join(s['usage_from_goose_store'])}.\n"
         )
     if s.get("peak_window_trials"):
         out.append(

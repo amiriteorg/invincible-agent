@@ -93,6 +93,18 @@ class SummarizeTest(unittest.TestCase):
         self.assertEqual(s["harness_version"], "2.1.337")
         self.assertEqual(s["errors"], {"AgentTimeoutError": 1})
 
+    def test_cut_off_goose_run_takes_usage_from_its_session_store(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from test_usage_and_redact import make_goose_store
+
+        make_goose_store(self.job / "c__abc", [("s1", 1_000_000, 0, 0)])
+        s = summarize.summarize(self.job, summarize.PriceBook.load(PRICES))
+        c = next(t for t in s["trials"] if t["task"] == "c")
+        self.assertEqual((c["n_input_tokens"], c["usage_source"]), (1_000_000, "goose-session-store"))
+        self.assertEqual(c["price_tier"], "peak")   # Monday 08:00-08:04 UTC
+        self.assertEqual(s["usage_from_goose_store"], ["c"])
+        self.assertIn("Token counts of 1 runs cut off", summarize.render_markdown(s))
+
     def test_outputs(self):
         out = Path(self.tmp.name) / "results"
         self.assertEqual(summarize.main([str(self.job), "--out-dir", str(out), "--prices", str(PRICES)]), 0)
