@@ -467,10 +467,11 @@ many datasets built from it (gold patches, model patches, run logs). An agent wi
 can find it, as agents found Terminal-Bench's tests. Three layers:
 
 1. **The image.** `/testbed` must hold nothing past the base commit. `images gitcheck` runs a script in
-   each image with no network: no remotes, no reflog beyond the image's own commit, no commits
-   newer than the base besides that commit, no unreachable objects, no tags past the base, and the
-   fixed version of no file the gold patch changes in git's object store. The 24 images checked so
-   far are clean (SWE-bench rebuilt them in August 2026 with the history cut).
+   each image with no network: no remotes, no commits dated after the base besides the image's own
+   commit on top of it, no unreachable objects, no tags past the base, and the fixed version of no
+   file the gold patch changes in git's object store (older release branches reached through tags
+   are allowed: they predate the base). The 24 images checked so far are clean (SWE-bench rebuilt
+   them in August 2026 with the history cut).
 2. **The filter, in blocked runs** (`INVBENCH_BLOCK_BENCHMARK=1`): its own nginx filter and CA
    (`filter/nginx-swe-bench-verified.conf`, `compose/swe-bench-block.yaml`, `filter.sh` with
    `INVBENCH_BENCHMARK=swe-bench-verified`; separate from Terminal-Bench's, so both can run at

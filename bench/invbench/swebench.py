@@ -390,11 +390,14 @@ def gitcheck(ids: list[str], tasks_dir: Path = DEFAULT_TASKS_DIR) -> dict[str, A
             facts = json.loads(done.stdout.strip().splitlines()[-1])
         except (json.JSONDecodeError, IndexError):
             facts = {"error": (done.stderr or done.stdout)[-300:]}
+        # Clean: nothing dated after the base commit but the image's own commit on top of it, no
+        # remotes, no unreachable objects, and no fixed file in the object store. Commits outside
+        # HEAD's history are reported but allowed: older release branches reached through tags
+        # (matplotlib's) predate the base.
         facts["clean"] = (
             "error" not in facts and facts.get("remotes") == 0 and facts.get("unreachable") == 0
-            and facts.get("commits_not_in_head") == 0 and facts.get("tags_after_base") == 0
-            and facts.get("commits_newer_than_base", 0) <= 1 and facts.get("head_on_base") == 1
-            and not facts.get("fixed_blobs") and not facts.get("note")
+            and facts.get("tags_after_base") == 0 and facts.get("commits_newer_than_base", 0) <= 1
+            and facts.get("head_on_base") == 1 and not facts.get("fixed_blobs") and not facts.get("note")
         )
         out[task] = facts
     return out
