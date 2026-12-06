@@ -84,6 +84,16 @@ describe("the system prompt", () => {
     assert.match(limited, /a note like \[turn 12 of 200, 9 min left\]/);
   });
 
+  it("asks for code written whole and investigation in one script, and keeps every verify step", () => {
+    // In TB2 the agent ran 659 one-question probes where Claude Code, with the same model, ran 248: one hypothesis a
+    // turn (pytorch-model-recovery: 43 turns against 5). The prompt had asked for "small steps".
+    const prompt = session(stub(() => ({}))).system;
+    assert.doesNotMatch(prompt, /small steps/);
+    assert.match(prompt, /^4\. Implement\. Write each piece of code whole and run it/m);
+    assert.match(prompt, /put your questions in one script that prints all the answers .*, not one question per command\./);
+    assert.match(prompt, /^5\. Verify by running things: the tests, the program itself, a quick script that exercises the change, the exact command or check the task describes\. Read the output\. When something fails, find the cause, fix it and run it again\. Never say something works without having run it\.$/m);
+  });
+
   it("gives the CPUs commands can use, saying so when a container's limit is below what nproc reports", () => {
     const env = { cwd: dir.path, platform: "linux (x64)", shell: "bash", date: "2026-12-06", interactive: false, defaultTimeoutS: 120 };
     assert.match(systemPrompt({ ...env, cpus: { usable: 8, reported: 8 } }), /^- CPUs: 8$/m);
