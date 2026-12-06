@@ -541,6 +541,48 @@ describe("ACP", () => {
     assert.equal(seen[2], "kimi-k2-test", "a later agent goes on with it");
   });
 
+  it("gives each model request's tokens and cost in usage_update's _meta, and keeps them with the session, so its cost can be checked", async () => {
+    const sessions = join(dir.path, "usage-meta");
+    const work = join(dir.path, "usage-meta-work");
+    mkdirSync(work);
+    // USD per million tokens: input 1, output 2, cache reads 0.5.
+    const priced = { INVINCIBLE_AGENT_SESSIONS: sessions, INVINCIBLE_AGENT_PRICE: "1,2,0.5" };
+    const near = (actual: number | undefined, expected: number, what: string): void =>
+      assert.ok(actual !== undefined && Math.abs(actual - expected) < 1e-12, `${what}: ${actual} is not ${expected}`);
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "bash", arguments: { command: "true" } }], usage: { input: 1000, output: 100, cached: 400 } },
+      { text: "Done.", usage: { input: 3000, output: 50, cached: 1000 } },
+    ]);
+    try {
+      await withAgent(model, { env: priced }, async (agent, h) => {
+        const { sessionId } = await agent.request("session/new", { cwd: work, mcpServers: [] });
+        assert.equal((await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Run true." }] })).stopReason, "end_turn", h.stderr());
+        if (model.errors.length) throw model.errors[0];
+        type Request = { input_tokens: number; cache_read_tokens: number; cache_write_tokens: number; output_tokens: number; reasoning_tokens: number; cost_usd: number | null };
+        const tokens = (r: Request): number[] => [r.input_tokens, r.cache_read_tokens, r.cache_write_tokens, r.output_tokens, r.reasoning_tokens];
+        const metas = updatesOf(h, "usage_update").map((u) => (u._meta as Record<string, Request> | undefined)?.["invincible-agent/request"]);
+        assert.ok(metas.every(Boolean), "every usage_update says which request it follows");
+        assert.deepEqual(
+          metas.map((m) => tokens(m!)),
+          [
+            [600, 400, 0, 100, 0],
+            [2000, 1000, 0, 50, 0],
+          ],
+          "input not cached, cache reads, cache writes, output, reasoning: as the endpoint counted them",
+        );
+        near(metas[0]!.cost_usd!, 0.001, "the first request's cost");
+        near(metas[1]!.cost_usd!, 0.0026, "the second request's own cost, not the total");
+        // Kept with the session, so a claimed total can be recomputed from the tokens at the price.
+        const kept = JSON.parse(readFileSync(join(sessions, `${sessionId}.json`), "utf8")) as { usage: { costUsd: number; requests: Request[] } };
+        assert.deepEqual(kept.usage.requests.map(tokens), metas.map((m) => tokens(m!)));
+        const recomputed = kept.usage.requests.reduce((sum, r) => sum + (r.input_tokens * 1 + r.cache_read_tokens * 0.5 + r.output_tokens * 2) / 1e6, 0);
+        near(kept.usage.costUsd, recomputed, "the kept total, recomputed from the kept tokens");
+      });
+    } finally {
+      await model.close();
+    }
+  });
+
   it("loads only a kept session that isn't open, in its own folder; keeps none when told not to", async () => {
     const sessions = join(dir.path, "refusals");
     const elsewhere = join(dir.path, "elsewhere");

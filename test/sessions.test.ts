@@ -57,6 +57,13 @@ describe("kept sessions", () => {
       assert.deepEqual(keptUsage(kept), { used: 4010, costUsd: 0.00612 });
       assert.deepEqual(keptUsage({ ...kept, usage: { used: 10, costUsd: null } }), { used: 10, costUsd: null }, "a cost that wasn't known stays unknown");
       assert.equal(keptUsage(session(id)), null, "a file from before usage was kept has none");
+      const request = { input_tokens: 600, cache_read_tokens: 400, cache_write_tokens: 0, output_tokens: 100, reasoning_tokens: 0, cost_usd: 0.001 };
+      assert.deepEqual(keptUsage({ ...kept, usage: { used: 1100, costUsd: 0.001, requests: [request] } }), { used: 1100, costUsd: 0.001, requests: [request] }, "each request's usage, kept");
+      assert.deepEqual(
+        keptUsage({ ...kept, usage: { used: 1100, costUsd: 0.001, requests: [{ ...request, output_tokens: -1 }] } }),
+        { used: 1100, costUsd: 0.001 },
+        "a damaged list of requests is dropped, the totals kept",
+      );
       for (const usage of [{ used: "10", costUsd: 0 }, { used: -1, costUsd: 0 }, { used: 10, costUsd: -1 }, { used: 10, costUsd: "1" }, { used: 10 }, null]) {
         assert.equal(keptUsage({ ...kept, usage } as unknown as StoredSession), null, JSON.stringify(usage));
       }

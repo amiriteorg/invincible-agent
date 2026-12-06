@@ -47,7 +47,7 @@ import { ToolRegistry } from "./tools/registry.ts";
 import type { McpConnection, McpServerSpec } from "./mcp/client.ts";
 import { connectServers, serverEnv, sseNotice } from "./mcp/connect.ts";
 import { mcpTools } from "./mcp/tools.ts";
-import { keptUsage, page, SessionStore, type SessionSummary, type SessionUsage, type StoredSession } from "./sessions.ts";
+import { keptUsage, page, SessionStore, type RequestUsage, type SessionSummary, type SessionUsage, type StoredSession } from "./sessions.ts";
 import { ShellSession } from "./tools/shell.ts";
 import type { FileAccess, Permission, PermissionGate } from "./tools/types.ts";
 import { formatDuration, preview } from "./util/text.ts";
@@ -217,12 +217,16 @@ export async function runAcp(config: AgentConfig): Promise<number> {
     remember(s, update);
     notify(s, update);
   };
-  /** A session's usage as the client sees it: the context against its window, and the cost when it's known. */
-  const usageUpdate = (u: SessionUsage, size: number): SessionUpdate => ({
+  /**
+   * A session's usage as the client sees it: the context against its window, and the cost when it's known; after a
+   * model request, that request's own tokens and cost too, in _meta, for a client (or a log) to check the cost by.
+   */
+  const usageUpdate = (u: SessionUsage, size: number, request?: RequestUsage): SessionUpdate => ({
     sessionUpdate: "usage_update",
     used: u.used,
     size,
     ...(u.costUsd !== null ? { cost: { amount: u.costUsd, currency: "USD" } } : {}),
+    ...(request ? { _meta: { "invincible-agent/request": request } } : {}),
   });
 
   /** The session's model as a config option a client can change (category "model"): one of --models. */
@@ -289,12 +293,23 @@ export async function runAcp(config: AgentConfig): Promise<number> {
           // The request's prompt and its reply are what the context holds now. The cost adds up over the session's
           // prompts; once a request's price isn't known, neither is the total. Not kept in the record: a loaded
           // session tells its latest usage once instead.
+          // The request's own tokens and cost are kept with the session (and given in _meta), so the total can be
+          // recomputed from them: the client keeps only the latest usage.
           const cost = s.usage.costUsd;
+          const request: RequestUsage = {
+            input_tokens: event.input_tokens,
+            cache_read_tokens: event.cache_read_tokens,
+            cache_write_tokens: event.cache_write_tokens,
+            output_tokens: event.output_tokens,
+            reasoning_tokens: event.reasoning_tokens,
+            cost_usd: event.cost_usd,
+          };
           s.usage = {
             used: event.input_tokens + event.cache_read_tokens + event.cache_write_tokens + event.output_tokens,
             costUsd: cost === null || event.cost_usd === null ? null : cost + event.cost_usd,
+            requests: [...(s.usage.requests ?? []), request],
           };
-          notify(s, usageUpdate(s.usage, s.contextWindow));
+          notify(s, usageUpdate(s.usage, s.contextWindow, request));
           break;
         }
         default:
