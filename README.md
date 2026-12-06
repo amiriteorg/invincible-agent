@@ -88,7 +88,7 @@ invincible-agent acp --provider openai --base-url https://api.deepseek.com --mod
 | `--api-key-env <NAME>` | `INVINCIBLE_AGENT_API_KEY_ENV` | The environment variable holding the key. Without it, a known host's usual variable is used (`DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `MOONSHOT_API_KEY`, `ZAI_API_KEY`, `DASHSCOPE_API_KEY`, `OPENCODE_API_KEY`, `ANTHROPIC_API_KEY`, …); a local server needs none. |
 | `--max-turns <n>` | | Model turns at most (default 200). |
 | `--timeout <seconds>` | | Time limit for the run (default none). The model is told the limit up front, and how much is left after each tool result; at half time, once, to get a working result in place and checked first. At the limit the model call or command in flight is stopped and the run ends with status `timeout`. |
-| `--max-budget-usd <usd>` | | A spend ceiling for the run, in USD (default none; headless runs only). Before each model request, a compaction's summary too, the run's cost so far plus the most that request could cost must stay within it. The most is the estimated prompt and a fifth more, priced as if none of it were cached (or all of it written to the cache, where that costs more), plus a reply as long as the limit (`--max-output-tokens`), at that hour's price. Otherwise the run stops before the request, with status `max_budget` (exit code 1). So the total never passes the ceiling, at the cost of stopping a little early. After each tool result the model is told what it has spent, and to finish soon once most of it is spent or there's room for one more request at most. A model with no known price is a usage error (`INVINCIBLE_AGENT_PRICE` gives one). A response that gives no usage ends the run with status `error`, since the ceiling can't be held. |
+| `--max-budget-usd <usd>` | | A spend ceiling for the run, in USD (default none; in ACP, each session's unless its client sets one, see [ACP](#acp)). Before each model request, a compaction's summary too, the run's cost so far plus the most that request could cost must stay within it. The most is the estimated prompt and a fifth more, priced as if none of it were cached (or all of it written to the cache, where that costs more), plus a reply as long as the limit (`--max-output-tokens`), at that hour's price. Otherwise the run stops before the request, with status `max_budget` (exit code 1). So the total never passes the ceiling, at the cost of stopping a little early. After each tool result the model is told what it has spent, and to finish soon once most of it is spent or there's room for one more request at most. A model with no known price is a usage error (`INVINCIBLE_AGENT_PRICE` gives one). A response that gives no usage ends the run with status `error`, since the ceiling can't be held. |
 | `--json` | | JSON lines on stdout. |
 | `--transcript <file>` | | A full JSONL transcript. |
 | `--mcp-config <file>` | | MCP servers for the run (see [MCP servers in a headless run](#mcp-servers-in-a-headless-run)). Repeatable. |
@@ -226,6 +226,15 @@ switches a session to another of them between prompts: the same endpoint and key
 and price (as known, unless `--context-window` or `--max-output-tokens` set them for all), and its thinking blocks
 dropped where the new endpoint binds them. A model whose reasoning settings don't suit is refused, saying why. The
 choice is kept with the session, and a loaded one goes on with it while it is still offered.
+**Spend ceiling:** a client sets a session's ceiling in USD with `_meta["invincible-agent/maxBudgetUsd"]` on
+`session/new`, `session/load` or `session/resume`. Without one, the session takes `--max-budget-usd`, if given. Each
+prompt then holds to what is left of it, by the headless rule: no model request starts, a compaction's summary
+included, whose worst case could take the session past the ceiling. A prompt stopped that way ends with one
+`agent_message_chunk` naming the ceiling and the session's spend, and stop reason `max_turn_requests`. The session
+stays usable: a later prompt can carry a raised ceiling in the same `_meta` key. `/compact` is refused when its summary
+could cost more than what is left. Under a ceiling, every `usage_update`'s `_meta["invincible-agent/budget"]` gives
+`{maxBudgetUsd, spentUsd}` (`spentUsd` null when the session's cost isn't known, which leaves nothing to spend). A
+ceiling that isn't a number above 0 is refused with "Invalid params".
 **Slash commands:** a session offers `/compact`, `/init` and `/review` with `available_commands_update`, just after
 `session/new` answers (and before `session/load` or `session/resume` does). A prompt whose first text starts with one
 runs it, the rest of that text being its input; any other text starting with `/` is an ordinary prompt. `/compact`

@@ -56,7 +56,7 @@ import { mcpTools } from "./mcp/tools.ts";
 import { keptUsage, page, SessionStore, type RequestUsage, type SessionSummary, type SessionUsage, type StoredSession } from "./sessions.ts";
 import { ShellSession } from "./tools/shell.ts";
 import type { FileAccess, Permission, PermissionGate } from "./tools/types.ts";
-import { formatDuration, formatInt, plural, preview } from "./util/text.ts";
+import { formatDuration, formatInt, formatUsd, plural, preview } from "./util/text.ts";
 import { imageInfo } from "./util/images.ts";
 import { MAX_IMAGE_BYTES, MAX_IMAGE_SIDE } from "./tools/files.ts";
 import type { ImageBlock } from "./providers/types.ts";
@@ -134,6 +134,8 @@ interface AcpSession {
   contextWindow: number;
   /** The session's model is shown images: those attached to a prompt, and image files the read tool reads. */
   images: boolean;
+  /** The session's spend ceiling in USD (_meta[BUDGET_KEY], else --max-budget-usd), or null for none. */
+  maxBudgetUsd: number | null;
   created: string;
   /** Deleted (session/delete): never written again, though a prompt in flight ends after. */
   deleted?: boolean;
@@ -212,6 +214,19 @@ export function promptParts(blocks: readonly ContentBlock[], showImages: boolean
   return { text: parts.join("\n\n").trim(), images };
 }
 
+/** Where a client sets a session's spend ceiling in USD: _meta of session/new, load, resume, or a prompt (to raise it). */
+const BUDGET_KEY = "invincible-agent/maxBudgetUsd";
+
+/** The spend ceiling a request's _meta sets, or undefined for none; one that isn't a number above 0 is refused. */
+function budgetFrom(meta: unknown): number | undefined {
+  const value = ((meta ?? {}) as Record<string, unknown>)[BUDGET_KEY];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    throw RequestError.invalidParams({ [BUDGET_KEY]: value }, `${BUDGET_KEY} must be a number above 0`);
+  }
+  return value;
+}
+
 function stopReason(status: string): StopReason {
   switch (status) {
     case "done":
@@ -219,6 +234,7 @@ function stopReason(status: string): StopReason {
     case "cancelled":
       return "cancelled";
     case "max_turns":
+    case "max_budget":
       return "max_turn_requests";
     case "refusal":
       return "refusal";
@@ -298,13 +314,21 @@ export async function runAcp(config: AgentConfig): Promise<number> {
    * A session's usage as the client sees it: the context against its window, and the cost when it's known; after a
    * model request, that request's own tokens and cost too, in _meta, for a client (or a log) to check the cost by.
    */
-  const usageUpdate = (u: SessionUsage, size: number, request?: RequestUsage): SessionUpdate => ({
-    sessionUpdate: "usage_update",
-    used: u.used,
-    size,
-    ...(u.costUsd !== null ? { cost: { amount: u.costUsd, currency: "USD" } } : {}),
-    ...(request ? { _meta: { "invincible-agent/request": request } } : {}),
-  });
+  const usageUpdate = (s: AcpSession, request?: RequestUsage): SessionUpdate => {
+    const u = s.usage;
+    // Under a spend ceiling, the ceiling and what the session has spent (null when that isn't known).
+    const meta = {
+      ...(request ? { "invincible-agent/request": request } : {}),
+      ...(s.maxBudgetUsd !== null ? { "invincible-agent/budget": { maxBudgetUsd: s.maxBudgetUsd, spentUsd: u.costUsd } } : {}),
+    };
+    return {
+      sessionUpdate: "usage_update",
+      used: u.used,
+      size: s.contextWindow,
+      ...(u.costUsd !== null ? { cost: { amount: u.costUsd, currency: "USD" } } : {}),
+      ...(Object.keys(meta).length ? { _meta: meta } : {}),
+    };
+  };
 
   /** The session's model as a config option a client can change (category "model"): one of --models. */
   const modelOption = (s: AcpSession): SessionConfigOption => ({
@@ -318,6 +342,10 @@ export async function runAcp(config: AgentConfig): Promise<number> {
 
   const commandsUpdate: SessionUpdate = { sessionUpdate: "available_commands_update", availableCommands: COMMANDS };
 
+  /** What is left of a session's spend ceiling, or undefined without one; nothing, when its spend so far isn't known. */
+  const budgetLeft = (s: AcpSession): number | undefined =>
+    s.maxBudgetUsd === null ? undefined : s.usage.costUsd === null ? 0 : s.maxBudgetUsd - s.usage.costUsd;
+
   /** /compact: the conversation compacted now; the reply says what it came to. */
   const compactNow = async (s: AcpSession, focus: string): Promise<{ stopReason: StopReason }> => {
     const controller = new AbortController();
@@ -327,7 +355,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       let reply: string;
       let kind = "compaction";
       try {
-        done = await s.agent.compact(controller.signal, focus);
+        done = await s.agent.compact(controller.signal, focus, budgetLeft(s));
         if (done) {
           reply = `Compacted: ${plural(done.summarized, "earlier message")} ${done.summarized === 1 ? "is" : "are"} summarized, and the context is about ${formatInt(done.after)} tokens (it was about ${formatInt(done.before)}).`;
         } else {
@@ -343,7 +371,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       if (done) s.usage = { ...s.usage, used: done.after };
       transcript?.emit(tagged({ type: "notice", turn: 0, kind, message: reply }, s.id));
       send(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } });
-      if (done) notify(s, usageUpdate(s.usage, s.contextWindow));
+      if (done) notify(s, usageUpdate(s));
       await s.updates;
       return { stopReason: "end_turn" };
     } finally {
@@ -424,7 +452,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
             costUsd: cost === null || event.cost_usd === null ? null : cost + event.cost_usd,
             requests: [...(s.usage.requests ?? []), request],
           };
-          notify(s, usageUpdate(s.usage, s.contextWindow, request));
+          notify(s, usageUpdate(s, request));
           break;
         }
         default:
@@ -538,6 +566,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       model: settings.model,
       contextWindow: settings.contextWindow,
       images: settings.images,
+      maxBudgetUsd: config.maxBudgetUsd,
       // A new session has cost nothing yet; a kept one from before usage was kept, an unknown amount.
       usage: stored ? (keptUsage(stored) ?? { used: 0, costUsd: null }) : { used: 0, costUsd: 0 },
       created: stored?.created ?? new Date().toISOString(),
@@ -554,6 +583,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       maxTurns: config.maxTurns,
       contextWindow: settings.contextWindow,
       reserveTokens: Math.min(settings.maxOutputTokens, Math.floor(settings.contextWindow / 4)),
+      maxOutputTokens: settings.maxOutputTokens,
       price: settings.price,
       priceSource: settings.priceSource,
       interactive: true,
@@ -586,8 +616,12 @@ export async function runAcp(config: AgentConfig): Promise<number> {
     const cwd = folder(params.cwd);
     const id = params.sessionId;
     const replay = method === "session/load";
+    const cap = budgetFrom(params._meta);
     const live = sessions.get(id);
-    if (live && !replay && live.cwd === cwd) return { modes: { currentModeId: live.mode, availableModes: MODES }, configOptions: [modelOption(live)] };
+    if (live && !replay && live.cwd === cwd) {
+      if (cap !== undefined) live.maxBudgetUsd = cap;
+      return { modes: { currentModeId: live.mode, availableModes: MODES }, configOptions: [modelOption(live)] };
+    }
     if (live || loading.has(id)) throw RequestError.invalidRequest({ sessionId: id }, live && !replay ? `session ${id} is open in ${live.cwd}` : "this session is already open");
     let stored: StoredSession | null;
     try {
@@ -607,8 +641,9 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       loading.delete(id);
     }
     s.client = client;
+    if (cap !== undefined) s.maxBudgetUsd = cap;
     if (replay) for (const update of stored.updates) notify(s, update);
-    if (s.usage.used > 0) notify(s, usageUpdate(s.usage, s.contextWindow));
+    if (s.usage.used > 0) notify(s, usageUpdate(s));
     notify(s, commandsUpdate);
     await s.updates;
     return { modes: { currentModeId: s.mode, availableModes: MODES }, configOptions: [modelOption(s)] };
@@ -634,8 +669,10 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       const cwd = folder(params.cwd);
       const meta = (params._meta ?? {}) as Record<string, unknown>;
       const asked = meta.mode ?? meta.permissionMode;
+      const cap = budgetFrom(params._meta);
       const s = await open(randomUUID(), cwd, isMode(asked) ? asked : config.mode, params.mcpServers ?? []);
       s.client = client;
+      if (cap !== undefined) s.maxBudgetUsd = cap;
       persist(s);
       // Its commands once the client knows its id: just after this answer, which goes out first.
       setImmediate(() => notify(s, commandsUpdate));
@@ -698,6 +735,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
           provider: createProvider(next),
           contextWindow: next.contextWindow,
           reserveTokens: Math.min(next.maxOutputTokens, Math.floor(next.contextWindow / 4)),
+          maxOutputTokens: next.maxOutputTokens,
           price: next.price,
           priceSource: next.priceSource,
           images: next.images,
@@ -721,6 +759,9 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       const s = sessions.get(params.sessionId);
       if (!s) throw RequestError.sessionNotFound(params.sessionId);
       if (s.agent.busy) throw RequestError.invalidRequest(undefined, "a prompt is already running in this session");
+      // A prompt may set the session's spend ceiling anew (raise it, say, after a prompt that stopped at it).
+      const cap = budgetFrom(params._meta);
+      if (cap !== undefined) s.maxBudgetUsd = cap;
       s.client = client;
       if (s.notices.length) {
         send(s, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: `${s.notices.map((n) => `[${n}]`).join("\n")}\n` } });
@@ -739,10 +780,20 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       const controller = new AbortController();
       s.controller = controller;
       try {
-        const result = await s.agent.run(request, { signal: controller.signal, ...(config.timeoutS ? { timeoutMs: config.timeoutS * 1000 } : {}), ...(images.length ? { images } : {}) });
+        // Under a spend ceiling, the run gets what is left of it: no request starts whose worst case could cross it.
+        const left = budgetLeft(s);
+        const result = await s.agent.run(request, {
+          signal: controller.signal,
+          ...(config.timeoutS ? { timeoutMs: config.timeoutS * 1000 } : {}),
+          ...(images.length ? { images } : {}),
+          ...(left !== undefined ? { maxBudgetUsd: left } : {}),
+        });
         transcript?.emit(tagged({ type: "notice", turn: result.turns, kind: "prompt_done", message: `${result.status}${result.error ? `: ${result.error}` : ""}` }, s.id));
         if (result.status === "error" || result.status === "timeout") {
           send(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `\n\n[${result.status === "timeout" ? "Stopped: time limit" : "Stopped by an error"}: ${result.error ?? "unknown"}]` } });
+        } else if (result.status === "max_budget") {
+          const spent = s.usage.costUsd === null ? "an amount not known" : formatUsd(s.usage.costUsd);
+          send(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `\n\n[Stopped: the next model request could take this session past its spend ceiling (${formatUsd(s.maxBudgetUsd!)}); it has cost ${spent}.]` } });
         }
         await s.updates;
         return { stopReason: stopReason(result.status) };
