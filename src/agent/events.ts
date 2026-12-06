@@ -84,6 +84,13 @@ export interface UsageTotals {
   reasoning_tokens: number;
 }
 
+/** Reasoning settings as events record them (see providers/reasoning.ts). */
+export interface ReasoningRecord {
+  thinking: "on" | "off" | null;
+  effort: string | null;
+  budget_tokens: number | null;
+}
+
 export type AgentEvent =
   | {
       type: "start";
@@ -95,6 +102,8 @@ export type AgentEvent =
       max_turns: number;
       timeout_s: number | null;
       context_window: number;
+      /** The reasoning settings asked for: null where the endpoint's default applies. */
+      reasoning: ReasoningRecord;
       task: string;
     }
   | { type: "assistant"; turn: number; text: string; reasoning?: string }
@@ -116,6 +125,7 @@ export type AgentEvent =
       cost_source: string;
       counters: Counters;
       elapsed_ms: number;
+      reasoning: ReasoningRecord;
     }
   // Transcript only: what was sent and what came back, in full.
   | { type: "system"; prompt: string; tools: unknown }
@@ -199,6 +209,12 @@ export class Transcript implements EventSink {
 }
 
 /** Progress for a person, on stderr. */
+/** The reasoning settings in a few words, for the start line: nothing when none was set. */
+function reasoningWords(r: ReasoningRecord): string {
+  const words = [r.thinking ? `thinking ${r.thinking}` : "", r.budget_tokens !== null ? `budget ${formatInt(r.budget_tokens)}` : "", r.effort ? `effort ${r.effort}` : ""].filter(Boolean);
+  return words.length ? ` · ${words.join(", ")}` : "";
+}
+
 export class Pretty implements EventSink {
   private readonly write: (text: string) => void;
 
@@ -209,7 +225,7 @@ export class Pretty implements EventSink {
   emit(event: AgentEvent): void {
     switch (event.type) {
       case "start":
-        this.write(`invincible-agent ${event.version} · ${event.model} (${event.provider}, ${event.base_url}) · ${event.cwd}\n`);
+        this.write(`invincible-agent ${event.version} · ${event.model} (${event.provider}, ${event.base_url})${reasoningWords(event.reasoning)} · ${event.cwd}\n`);
         break;
       case "assistant":
         if (event.text.trim()) this.write(`\n${event.text.trim()}\n\n`);

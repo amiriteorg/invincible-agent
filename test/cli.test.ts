@@ -69,6 +69,10 @@ describe("the command line", () => {
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--transcript", ROOT], /--transcript must be a file, not a folder/],
       [["acp", "-p", "x"], /-p doesn't go with acp/],
       [["acp", "--mcp-config", "mcp.json"], /--mcp-config is for headless runs/],
+      [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--thinking", "maybe"], /--thinking must be on or off, not "maybe"/],
+      [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--effort", "extreme"], /--effort must be one of low, medium, high, xhigh, max, not "extreme"/],
+      [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--thinking-budget", "4096"], /--thinking-budget is for the anthropic provider/],
+      [["-p", "x", "--model", "claude-opus-5-5", "--provider", "anthropic", "--thinking", "off"], /claude-opus-5-5 always thinks: it can't be turned off/],
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--mcp-config", "/no/such/mcp.json"], /--mcp-config: can't read \/no\/such\/mcp\.json \(ENOENT\)/],
       [["do", "it"], /Unexpected argument: do/],
     ] as const) {

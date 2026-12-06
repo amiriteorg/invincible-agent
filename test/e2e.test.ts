@@ -647,6 +647,32 @@ describe("headless runs", () => {
     }
   });
 
+  it("sends the reasoning settings it's given, from flags or the environment, and records them in start and final", async () => {
+    const model = await startFakeModel("openai", [{ text: "Done." }, { text: "Done." }, { text: "Done." }]);
+    try {
+      const set = await runCli(["-p", "Say done.", "--cwd", dir.path, "--json", "--thinking", "off", "--effort", "high", ...modelArgs(model.url)]);
+      expectExit(set, 0, model);
+      const asked = { thinking: "off", effort: "high", budget_tokens: null };
+      assert.deepEqual(ofType(set.events, "start")[0]!.reasoning, asked);
+      assert.deepEqual(final(set.events).reasoning, asked);
+      assert.deepEqual(model.requests[0]!.body.thinking, { type: "disabled" });
+      assert.equal(model.requests[0]!.body.reasoning_effort, "high");
+
+      const fromEnv = await runCli(["-p", "Say done.", "--cwd", dir.path, "--json", ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_EFFORT: "low" }) });
+      expectExit(fromEnv, 0, model);
+      assert.deepEqual(final(fromEnv.events).reasoning, { thinking: null, effort: "low", budget_tokens: null });
+      assert.equal(model.requests[1]!.body.reasoning_effort, "low");
+      assert.equal("thinking" in model.requests[1]!.body, false, "unset: not sent");
+
+      const plain = await runCli(["-p", "Say done.", "--cwd", dir.path, "--json", ...modelArgs(model.url)]);
+      expectExit(plain, 0, model);
+      assert.deepEqual(final(plain.events).reasoning, { thinking: null, effort: null, budget_tokens: null });
+      assert.equal("reasoning_effort" in model.requests[2]!.body, false);
+    } finally {
+      await model.close();
+    }
+  });
+
   it("reads the task from stdin with -p -", async () => {
     const work = join(dir.path, "stdin");
     await import("node:fs").then((fs) => fs.mkdirSync(work));

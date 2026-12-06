@@ -27,6 +27,12 @@ Model:
   --context-window <tokens>  the model's context window (default: known models, else 128000)
   --max-output-tokens <n>    max_tokens of a reply (default: per model; lowered if the endpoint refuses it)
   --temperature <t>          sampling temperature (default: the endpoint's own)
+  --thinking on|off          the model's thinking: DeepSeek's toggle, Claude's adaptive thinking (env
+                             INVINCIBLE_AGENT_THINKING; default: the endpoint's own)
+  --effort <level>           low, medium, high, xhigh or max: Claude's output_config.effort, reasoning_effort for
+                             Chat Completions (env INVINCIBLE_AGENT_EFFORT; default: the endpoint's own)
+  --thinking-budget <tokens> Claude's older models: think with this budget (budget_tokens, at least 1024; env
+                             INVINCIBLE_AGENT_THINKING_BUDGET)
 
 Run:
   -p, --prompt <task>        the task; "-" reads it from stdin
@@ -108,6 +114,9 @@ const OPTIONS = {
   "context-window": { type: "string" },
   "max-output-tokens": { type: "string" },
   temperature: { type: "string" },
+  thinking: { type: "string" },
+  effort: { type: "string" },
+  "thinking-budget": { type: "string" },
   mode: { type: "string" },
   "pass-env": { type: "string", multiple: true },
   "mcp-config": { type: "string", multiple: true },

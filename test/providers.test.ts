@@ -60,6 +60,21 @@ describe("OpenAI-compatible provider", () => {
     }
   });
 
+  it("sends DeepSeek's thinking toggle and reasoning_effort when asked, and neither when not", async () => {
+    const model = await startFakeModel("openai", [{ text: "a" }, { text: "b" }]);
+    try {
+      await new OpenAIProvider(config(model.url)).complete(request());
+      await new OpenAIProvider(config(model.url, { reasoning: { thinking: "off", effort: "high", budgetTokens: null } })).complete(request());
+      const [plain, set] = model.requests.map((q) => q.body);
+      assert.equal("thinking" in plain!, false);
+      assert.equal("reasoning_effort" in plain!, false);
+      assert.deepEqual(set!.thinking, { type: "disabled" });
+      assert.equal(set!.reasoning_effort, "high");
+    } finally {
+      await model.close();
+    }
+  });
+
   it("reads deltas without an index, and arguments sent as objects", async () => {
     const model = await startFakeModel("openai", [
       { noIndex: true, chunk: 3, toolCalls: [{ id: "a", name: "bash", arguments: { command: "one" } }, { id: "b", name: "bash", arguments: { command: "two" } }] },
@@ -263,6 +278,27 @@ describe("Anthropic provider", () => {
       const tools = req.body.tools as { name: string; cache_control?: unknown; input_schema: unknown }[];
       assert.ok(tools.at(-1)!.cache_control);
       assert.equal(req.body.max_tokens, 4096);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("sends thinking and effort the way each model takes them, and neither when not asked", async () => {
+    const model = await startFakeModel("anthropic", [{ text: "a" }, { text: "b" }, { text: "c" }, { text: "d" }]);
+    try {
+      const ask = (model_: string, reasoning?: { thinking: "on" | "off" | null; effort: "max" | null; budgetTokens: number | null }) =>
+        new AnthropicProvider(config(model.url, { model: model_, ...(reasoning ? { reasoning } : {}) })).complete(request());
+      await ask("claude-opus-5-5");
+      await ask("claude-haiku-4-5", { thinking: null, effort: null, budgetTokens: 2048 });
+      await ask("claude-opus-5-5", { thinking: null, effort: "max", budgetTokens: null });
+      await ask("claude-sonnet-5-5", { thinking: "off", effort: null, budgetTokens: null });
+      const [plain, budget, effort, off] = model.requests.map((q) => q.body);
+      assert.equal("thinking" in plain!, false);
+      assert.equal("output_config" in plain!, false);
+      assert.deepEqual(budget!.thinking, { type: "enabled", budget_tokens: 2048 });
+      assert.deepEqual(effort!.output_config, { effort: "max" });
+      assert.equal("thinking" in effort!, false);
+      assert.deepEqual(off!.thinking, { type: "between_tools" });
     } finally {
       await model.close();
     }

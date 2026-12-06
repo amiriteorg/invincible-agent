@@ -1,4 +1,5 @@
 import { fittingMaxTokens, lowerMaxTokens } from "./http.ts";
+import type { Reasoning } from "./reasoning.ts";
 import { withRetries, type RetryPolicy } from "./retry.ts";
 import { ProviderError, type FinishReason, type ModelRequest, type StreamHandlers } from "./types.ts";
 
@@ -9,6 +10,8 @@ export interface ProviderConfig {
   /** max_tokens to ask for; lowered for the session if the endpoint refuses it. */
   maxOutputTokens: number;
   temperature?: number;
+  /** Thinking, effort and a thinking budget, sent as each API takes them; none when unset. */
+  reasoning?: Reasoning;
   retry: RetryPolicy;
   /** Give up on a response that sends nothing for this long. */
   idleTimeoutMs: number;
