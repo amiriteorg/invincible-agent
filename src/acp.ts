@@ -249,13 +249,16 @@ export async function runAcp(config: AgentConfig): Promise<number> {
           const content: ToolCallContent[] = [];
           if (!event.is_error) for (const d of full?.diffs ?? (full?.diff ? [full.diff] : [])) content.push({ type: "diff", path: d.path, oldText: d.oldText, newText: d.newText });
           content.push({ type: "content", content: { type: "text", text: event.content } });
+          // A command's output goes in its raw output too: clients that show commands as such (Invincible Wrangler's
+          // command cards) read it from there, not from the content.
+          const command = s.tools.get(event.name)?.kind === "execute";
           send(s, {
             sessionUpdate: "tool_call_update",
             toolCallId: event.id,
             status: event.is_error ? "failed" : "completed",
             content,
             ...(full?.locations?.length ? { locations: full.locations } : {}),
-            rawOutput: { is_error: event.is_error, ...(event.exit_code !== undefined ? { exit_code: event.exit_code } : {}) },
+            rawOutput: { is_error: event.is_error, ...(event.exit_code !== undefined ? { exit_code: event.exit_code } : {}), ...(command ? { output: event.content } : {}) },
           });
           break;
         }
