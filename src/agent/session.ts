@@ -22,6 +22,7 @@ import { formatDuration, formatInt, plural, preview, truncateMiddle } from "../u
 import { historyChars, isGarbled, keepFrom, pruneToolResults, renderTranscript, TokenEstimator } from "./context.ts";
 import { newCounters, type Counters, type EventSink, type RunStatus, type UsageTotals } from "./events.ts";
 import { isUnifiedDiff, patchInCommand } from "../tools/patch-apply.ts";
+import { replayedReasoningChars } from "../providers/openai.ts";
 import { SUMMARY_SYSTEM, summaryRequest, systemPrompt } from "./prompt.ts";
 
 export interface SessionOptions {
@@ -418,6 +419,8 @@ export class AgentSession {
   private async callModel(signal: AbortSignal, deadline: number | undefined, messages: readonly ChatMessage[] = this.messages, system = this.system, tools: readonly ToolSpec[] = this.specs): Promise<ModelResponse> {
     const chars = system.length + JSON.stringify(tools).length + historyChars(messages);
     this.options.sink.emit({ type: "model_request", turn: this.turn, messages: messages.length, estimated_tokens: this.estimator.tokens(chars) });
+    // Reasoning sent back with the history (Chat Completions): paid for as input in every request that carries it.
+    if (this.options.provider.name === "openai") this.counters.reasoning_chars_replayed += replayedReasoningChars(messages);
     const response = await this.options.provider.complete(
       { system, messages, tools, signal, ...(deadline !== undefined ? { deadline } : {}) },
       {
