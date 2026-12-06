@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { newCounters } from "../src/agent/events.ts";
 import { systemPrompt } from "../src/agent/prompt.ts";
-import { AgentSession } from "../src/agent/session.ts";
+import { AgentSession, type SessionSnapshot } from "../src/agent/session.ts";
 import { namedPaths } from "../src/agent/task-paths.ts";
 import { cgroupCpuLimit } from "../src/util/cpus.ts";
 import type { ModelRequest, ModelResponse, Provider } from "../src/providers/types.ts";
@@ -418,6 +418,29 @@ describe("a session", () => {
     const running = s.run("again");
     assert.throws(() => s.switchModel({ provider: before, contextWindow: 128_000, reserveTokens: 1000, price: null, priceSource: "none" }), /only between runs/);
     await running;
+  });
+
+  it("can be kept in the middle of a turn: as its calls start and after each one ends, the calls not done marked interrupted", async () => {
+    const snapshots: SessionSnapshot[] = [];
+    const provider = stub((r) =>
+      r.messages.length === 1
+        ? { toolCalls: [{ id: "a", name: "bash", arguments: { command: "echo one" } }, { id: "b", name: "bash", arguments: { command: "echo two" } }] }
+        : { text: "done" },
+    );
+    const s: AgentSession = session(provider, 128_000, { onCheckpoint: () => snapshots.push(s.snapshot()) });
+    await s.run("two commands");
+    const turns = snapshots.map((snapshot) => snapshot.messages.slice(1).map((m) => `${m.role}: ${String(m.content).split("\n")[0]}`));
+    const interrupted = "tool: [Interrupted: the agent stopped before this call finished. Its effect is unknown: check before running it again.]";
+    assert.deepEqual(turns, [
+      ["assistant: ", interrupted, interrupted],
+      ["assistant: ", "tool: one", interrupted],
+      ["assistant: ", "tool: one", "tool: two"],
+    ]);
+    assert.deepEqual(
+      s.snapshot().messages.map((m) => m.role),
+      ["user", "assistant", "tool", "tool", "assistant"],
+      "between runs, as it always was",
+    );
   });
 
   it("keeps the first request and the latest ones, the current one above all, when it compacts", async () => {

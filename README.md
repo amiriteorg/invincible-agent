@@ -270,7 +270,12 @@ Its thinking blocks are left out, since the model reading the history now may no
 its own folder only, and not while it is open. Each session is one file, written after every prompt, readable by its
 owner only (mode 0600, in a 0700 folder): it holds command output and file contents, and its `usage` holds every
 model request's own usage (`requests`, as in `usage_update`'s `_meta`; from this version on), the series a total can be
-recomputed from. The folder is
+recomputed from. It is also written, each time atomically, as a prompt's tool calls start and as each one ends.
+
+So an agent stopped in the middle of a prompt (killed, out of memory, a machine restarting) loses no finished work.
+The session loads from there: the calls done with their results, and one that hadn't ended marked interrupted (its
+effect unknown). The client is told the last prompt was interrupted, and the next prompt tells the model too, before
+its request. The folder is
 `INVINCIBLE_AGENT_SESSIONS`, by default `$XDG_STATE_HOME/invincible-agent/sessions` (`~/.local/state/…`). With
 `INVINCIBLE_AGENT_SESSIONS=off` none are kept, and `session/load`, `session/resume`, `session/list` and
 `session/delete` aren't offered.

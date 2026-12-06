@@ -25,6 +25,8 @@ export interface StoredSession {
   title?: string;
   /** What usage_update last told the client. Files written before it was kept have none: their cost is unknown. */
   usage?: SessionUsage;
+  /** Written in the middle of a prompt (as a tool call started or ended): if it's still set when loaded, the prompt was cut off. */
+  running?: true;
   /** Everything above comes before this in the file, so a list reads only the head. */
   history: SessionSnapshot;
   /** What the client was sent, in order, with streamed text joined, and the user's prompts. */
@@ -243,8 +245,8 @@ export class SessionStore {
     const path = join(this.dir, `${session.id}.json`);
     const temp = `${path}.${process.pid}.tmp`;
     // In this order, whatever the caller's: session/list reads what comes before the history.
-    const { version, id, cwd, mode, model, created, updated, title, usage, history, updates } = session;
-    const ordered = { version, id, cwd, mode, ...(model !== undefined ? { model } : {}), created, updated, ...(title !== undefined ? { title } : {}), ...(usage !== undefined ? { usage } : {}), history, updates };
+    const { version, id, cwd, mode, model, created, updated, title, usage, running, history, updates } = session;
+    const ordered = { version, id, cwd, mode, ...(model !== undefined ? { model } : {}), created, updated, ...(title !== undefined ? { title } : {}), ...(usage !== undefined ? { usage } : {}), ...(running ? { running } : {}), history, updates };
     const fd = openSync(temp, "w", 0o600);
     try {
       fchmodSync(fd, 0o600);
