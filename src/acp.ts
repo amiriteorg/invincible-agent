@@ -40,6 +40,7 @@ import {
 import { configForModel, type AgentConfig, type PermissionMode } from "./config.ts";
 import { Transcript, type AgentEvent, type EventSink } from "./agent/events.ts";
 import { AgentSession } from "./agent/session.ts";
+import { findInstructions } from "./agent/instructions.ts";
 import { createProvider } from "./providers/index.ts";
 import { defaultTools } from "./tools/index.ts";
 import { localFiles } from "./tools/paths.ts";
@@ -428,6 +429,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       interactive: true,
       defaultTimeoutS: config.bashTimeoutS,
       serverInstructions,
+      ...(config.instructions ? { instructions: findInstructions(cwd) } : {}),
       sink: bridge(s),
       stream: {
         onText: (text) => send(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } }),

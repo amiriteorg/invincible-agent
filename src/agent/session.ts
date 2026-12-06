@@ -25,6 +25,7 @@ import { newCounters, type Counters, type EventSink, type RunStatus, type UsageT
 import { isUnifiedDiff, patchInCommand } from "../tools/patch-apply.ts";
 import { replayedReasoningChars } from "../providers/openai.ts";
 import { SUMMARY_SYSTEM, summaryRequest, systemPrompt, FINAL_CHECK } from "./prompt.ts";
+import type { ProjectInstructions } from "./instructions.ts";
 
 export interface SessionOptions {
   provider: Provider;
@@ -57,6 +58,8 @@ export interface SessionOptions {
   date?: string;
   /** MCP servers' notes on their tools, for the system prompt. */
   serverInstructions?: Record<string, string>;
+  /** The project's instruction files (AGENTS.md, CLAUDE.md), for the system prompt. */
+  instructions?: ProjectInstructions;
 }
 
 export interface RunOptions {
@@ -140,6 +143,7 @@ export class AgentSession {
       defaultTimeoutS: options.defaultTimeoutS,
       ...(options.timeLimitS ? { timeLimitS: options.timeLimitS } : {}),
       ...(options.serverInstructions ? { serverInstructions: options.serverInstructions } : {}),
+      ...(options.instructions ? { instructions: options.instructions } : {}),
     });
     this.specs = options.tools.specs();
     this.fixedChars = this.system.length + JSON.stringify(this.specs).length;

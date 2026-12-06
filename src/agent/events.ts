@@ -119,6 +119,10 @@ export type AgentEvent =
       context_window: number;
       /** The reasoning settings asked for: null where the endpoint's default applies. */
       reasoning: ReasoningRecord;
+      /** The project's instruction files the prompt holds, by path from the working directory (cut short: marked so). */
+      instructions: string[];
+      /** Instruction files neither read nor named, with why: "AGENTS.md (links outside the repository)". */
+      instructions_skipped: string[];
       task: string;
     }
   | { type: "assistant"; turn: number; text: string; reasoning?: string }

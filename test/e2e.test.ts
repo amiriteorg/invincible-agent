@@ -327,6 +327,31 @@ describe("headless runs", () => {
     }
   });
 
+  it("reads the project's instruction files into the system prompt, the repository's root first, unless told not to", async () => {
+    const repo = join(dir.path, "instructed");
+    const pkg = join(repo, "pkg");
+    await import("node:fs").then((fs) => fs.mkdirSync(join(repo, ".git"), { recursive: true }) && fs.mkdirSync(pkg, { recursive: true }));
+    writeFileSync(join(repo, "AGENTS.md"), "ROOT-RULE: run the tests with `make check`.\n");
+    writeFileSync(join(pkg, "CLAUDE.md"), "PKG-RULE: never edit pkg/generated/.\n");
+    const systemOf = (req: RecordedRequest): string => String(openAIMessages(req)[0]!.content);
+    const model = await startFakeModel("openai", [{ text: "Nothing to do." }, { text: "Nothing to do." }]);
+    try {
+      const run = await runCli(["-p", "Say whether there is anything to do.", "--cwd", pkg, "--json", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
+      const system = systemOf(model.requests[0]!);
+      assert.match(system, /^# Project instructions$/m);
+      assert.ok(system.indexOf("ROOT-RULE") > 0 && system.indexOf("ROOT-RULE") < system.indexOf("PKG-RULE"), "the root's first, then the working directory's");
+      assert.deepEqual(ofType(run.events, "start")[0]!.instructions, ["../AGENTS.md", "CLAUDE.md"]);
+      assert.deepEqual(ofType(run.events, "start")[0]!.instructions_skipped, []);
+      const off = await runCli(["-p", "Say whether there is anything to do.", "--cwd", pkg, "--json", ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_INSTRUCTIONS: "off" }) });
+      expectExit(off, 0, model);
+      assert.doesNotMatch(systemOf(model.requests[1]!), /ROOT-RULE|PKG-RULE|Project instructions/);
+      assert.deepEqual(ofType(off.events, "start")[0]!.instructions, []);
+    } finally {
+      await model.close();
+    }
+  });
+
   it("writes a transcript that is the same for the same replies, but for timings", async () => {
     const work = join(dir.path, "transcript");
     const script = () => [
