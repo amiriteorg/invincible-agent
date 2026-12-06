@@ -6,12 +6,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { McpConnection } from "../src/mcp/client.ts";
+import { MCP_PROTOCOL_VERSION, McpConnection } from "../src/mcp/client.ts";
 import { contentText, mcpToolName, mcpTools } from "../src/mcp/tools.ts";
 import { localFiles } from "../src/tools/paths.ts";
 import { ShellSession } from "../src/tools/shell.ts";
 import { newWorkState, type ToolContext } from "../src/tools/types.ts";
-import { startHttpMcp, STDIO_FIXTURE } from "./helpers/mcp.ts";
+import { serve, startHttpMcp, STDIO_FIXTURE } from "./helpers/mcp.ts";
 import { tempDir } from "./helpers/run.ts";
 
 describe("the MCP client", () => {
@@ -77,12 +77,160 @@ describe("the MCP client", () => {
     }
   });
 
+  it("puts a stdio message that arrives in pieces back together, a character cut between them too", async () => {
+    const mcp = await McpConnection.connect({ name: "pieces", transport: "stdio", command: process.execPath, args: [STDIO_FIXTURE], env: { ...process.env, MCP_FIXTURE_SPLIT: "100000" } });
+    try {
+      assert.equal(mcp.instructions, "é".repeat(100_000));
+    } finally {
+      await mcp.close();
+    }
+  });
+
+  it("puts an HTTP event that arrives in pieces back together, a character cut between them too", async () => {
+    const server = await serve((_req, res, body) => {
+      if (body?.id === undefined) {
+        res.writeHead(202).end();
+        return;
+      }
+      const result = body.method === "initialize" ? { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, serverInfo: { name: "pieces" }, instructions: "é".repeat(100_000) } : { tools: [] };
+      const bytes = Buffer.from(`data: ${JSON.stringify({ jsonrpc: "2.0", id: body.id, result })}\n\n`);
+      const cut = bytes.indexOf(0xc3, bytes.length >> 1) + 1;
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(bytes.subarray(0, cut));
+      setTimeout(() => res.end(bytes.subarray(cut)), 50);
+    });
+    try {
+      const mcp = await McpConnection.connect({ name: "pieces", transport: "http", url: server.url });
+      assert.equal(mcp.instructions, "é".repeat(100_000));
+      await mcp.close();
+    } finally {
+      await server.close();
+    }
+  });
+
   it("says which server didn't start, and why", async () => {
     await assert.rejects(
       McpConnection.connect({ name: "broken", transport: "stdio", command: "/no/such/mcp-server" }),
       /MCP server "broken" didn't start: could not run \/no\/such\/mcp-server/,
     );
     await assert.rejects(McpConnection.connect({ name: "nobody", transport: "http", url: "http://127.0.0.1:9/mcp" }), /MCP server "nobody" didn't start: could not reach/);
+  });
+});
+
+describe("an MCP server that misbehaves", () => {
+  let dir: ReturnType<typeof tempDir>;
+  before(() => {
+    dir = tempDir();
+  });
+  after(() => dir.cleanup());
+
+  const limit = { timeoutMs: 5000, maxMessageBytes: 64 * 1024 };
+  const alive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const gone = async (pid: number): Promise<boolean> => {
+    for (let waited = 0; waited < 3000 && alive(pid); waited += 50) await new Promise((r) => setTimeout(r, 50));
+    return !alive(pid);
+  };
+  /** A stdio fixture that starts a child of its own (a sleep), and that child's pid. */
+  const withChild = async (name: string): Promise<{ mcp: McpConnection; child: number }> => {
+    const logFile = join(dir.path, `${name}.log`);
+    const mcp = await McpConnection.connect({
+      name,
+      transport: "stdio",
+      command: process.execPath,
+      args: [STDIO_FIXTURE],
+      env: { ...process.env, MCP_FIXTURE_LOG: logFile, MCP_FIXTURE_CHILD: "1" },
+    });
+    return { mcp, child: Number(/^child (\d+)$/m.exec(readFileSync(logFile, "utf8"))![1]) };
+  };
+
+  it("doesn't follow a redirect, which would take the client's headers elsewhere", async () => {
+    const elsewhere = await startHttpMcp();
+    const moved = await serve((_req, res) => res.writeHead(307, { location: elsewhere.url }).end());
+    try {
+      await assert.rejects(
+        McpConnection.connect({ name: "moved", transport: "http", url: moved.url, headers: { "x-api-key": "test-key" } }, limit),
+        /MCP server "moved" didn't start: .*answered with a redirect, which isn't followed/,
+      );
+      assert.deepEqual(elsewhere.requests, [], "nothing reached where it pointed");
+    } finally {
+      await moved.close();
+      await elsewhere.close();
+    }
+  });
+
+  it("fails a stdio server's connection when a line runs past the limit", async () => {
+    await assert.rejects(
+      McpConnection.connect(
+        { name: "flood", transport: "stdio", command: process.execPath, args: [STDIO_FIXTURE], env: { ...process.env, MCP_FIXTURE_FLOOD: String(1024 * 1024) } },
+        limit,
+      ),
+      /MCP server "flood" didn't start: the server sent a message over 64 KB, so the connection was closed/,
+    );
+  });
+
+  it("fails an HTTP server's connection when a reply runs past the limit", async () => {
+    const big = await serve((_req, res, body) => {
+      if (body?.id === undefined) {
+        res.writeHead(202).end();
+        return;
+      }
+      const result = body.method === "initialize" ? { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, serverInfo: { name: "big" }, instructions: "x".repeat(1024 * 1024) } : { tools: [] };
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }));
+    });
+    try {
+      await assert.rejects(
+        McpConnection.connect({ name: "big", transport: "http", url: big.url }, limit),
+        /MCP server "big" didn't start: the server sent a message over 64 KB, so the connection was closed/,
+      );
+    } finally {
+      await big.close();
+    }
+  });
+
+  it("fails an HTTP server's connection when an event runs past the limit", async () => {
+    const endless = await serve((_req, res) => {
+      // An event that never ends: line after line of data, and no blank line.
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      for (let i = 0; i < 1024; i++) res.write(`data: ${"x".repeat(1000)}\n`);
+    });
+    try {
+      await assert.rejects(
+        McpConnection.connect({ name: "endless", transport: "http", url: endless.url }, limit),
+        /MCP server "endless" didn't start: the server sent a message over 64 KB, so the connection was closed/,
+      );
+    } finally {
+      await endless.close();
+    }
+  });
+
+  it("stops what a stdio server started when it closes", async () => {
+    const { mcp, child } = await withChild("closes");
+    try {
+      assert.equal(alive(child), true);
+      await mcp.close();
+      assert.equal(await gone(child), true, "the server's own child is stopped with it");
+    } finally {
+      if (alive(child)) process.kill(child, "SIGKILL");
+    }
+  });
+
+  it("stops what a stdio server started when the server exits on its own", async () => {
+    const { mcp, child } = await withChild("exits");
+    try {
+      assert.equal(alive(child), true);
+      await assert.rejects(mcp.callTool("exit", {}), /the server exited \(code 3\)/);
+      assert.equal(await gone(child), true, "what it left behind is stopped");
+    } finally {
+      await mcp.close();
+      if (alive(child)) process.kill(child, "SIGKILL");
+    }
   });
 });
 

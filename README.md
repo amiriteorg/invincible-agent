@@ -153,7 +153,10 @@ transport is left out). Their tools join the session's own as `mcp__<server>__<t
 `instructions` join the system prompt. A tool the server doesn't mark read-only asks permission in the modes that
 ask before commands. A stdio server gets the agent's environment without the keys the shell doesn't see, plus the
 variables the client gives it. A server that can't start (or uses SSE) is left out, and the client hears so at the
-first prompt.
+first prompt. A stdio server runs in a process group of its own, and stopping it (or its exiting) stops what it
+started too. One message from a server (a stdio line, an HTTP reply, one event of a stream) may take at most 32 MB:
+one that runs past that fails the server's connection. An HTTP server's redirect isn't followed, as it would take
+the request's headers along.
 
 ## How it keeps going
 

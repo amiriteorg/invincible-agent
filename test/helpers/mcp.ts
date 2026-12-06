@@ -1,5 +1,5 @@
-/** MCP servers for tests: the stdio fixture's path, and a Streamable HTTP server. */
-import { createServer, type IncomingHttpHeaders } from "node:http";
+/** MCP servers for tests: the stdio fixture's path, a Streamable HTTP server, and a bare HTTP server for one test. */
+import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { MCP_PROTOCOL_VERSION } from "../../src/mcp/client.ts";
@@ -70,3 +70,20 @@ export async function startHttpMcp(): Promise<HttpMcp> {
   };
 }
 
+/** An HTTP server for one test: `handle` gets each request with its JSON body. */
+export async function serve(handle: (req: IncomingMessage, res: ServerResponse, body: Record<string, unknown> | null) => void): Promise<{ url: string; close(): Promise<void> }> {
+  const server = createServer((req, res) => {
+    let raw = "";
+    req.on("data", (d: Buffer) => (raw += d.toString()));
+    req.on("end", () => handle(req, res, raw ? (JSON.parse(raw) as Record<string, unknown>) : null));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`,
+    close: () =>
+      new Promise<void>((r) => {
+        server.closeAllConnections();
+        server.close(() => r());
+      }),
+  };
+}
