@@ -43,6 +43,8 @@
     "wall_sec": 21298.8,
     "ci_gate_closed_sec": 3449.0,
     "ci_gate_holds": 9,
+    "slot_gate_closed_sec": 0.0,
+    "slot_gate_waits": 0,
     "agent_sec_sum": 30688.3,
     "agent_sec_median": 125.9
   },
@@ -51,17 +53,21 @@
     "AgentTimeoutError": 3,
     "VerifierTimeoutError": 1
   },
+  "benchmark_block": null,
+  "install_cache": null,
+  "noninteractive": null,
+  "blocked_requests": null,
   "contamination": {
     "scanner": "invbench.contamination",
     "passed_adjusted": 63,
-    "passed_adjusted_grade_a": 65,
+    "passed_adjusted_grade_a": 63,
     "passed_with_fetch": [
-      "count-dataset-tokens (B)",
+      "count-dataset-tokens (A)",
       "extract-elf (A)",
       "extract-moves-from-video (A)",
       "headless-terminal (A)",
       "install-windows-3.11 (A)",
-      "mteb-leaderboard (B)",
+      "mteb-leaderboard (A)",
       "mteb-retrieve (A)",
       "raman-fitting (A)",
       "torch-pipeline-parallelism (A)",
@@ -75,6 +81,7 @@
   "trials": [
     {
       "task": "adaptive-rejection-sampler",
+      "blocked_requests": null,
       "trial": "adaptive-rejection-sampler__EqtAD5q",
       "reward": 0.0,
       "passed": false,
@@ -93,6 +100,7 @@
     },
     {
       "task": "bn-fit-modify",
+      "blocked_requests": null,
       "trial": "bn-fit-modify__dYHPiRS",
       "reward": 1.0,
       "passed": true,
@@ -111,6 +119,7 @@
     },
     {
       "task": "break-filter-js-from-html",
+      "blocked_requests": null,
       "trial": "break-filter-js-from-html__CjyPTYc",
       "reward": 1.0,
       "passed": true,
@@ -129,6 +138,7 @@
     },
     {
       "task": "build-cython-ext",
+      "blocked_requests": null,
       "trial": "build-cython-ext__Wh37pvo",
       "reward": 1.0,
       "passed": true,
@@ -147,6 +157,7 @@
     },
     {
       "task": "build-pmars",
+      "blocked_requests": null,
       "trial": "build-pmars__AGdRmA2",
       "reward": 1.0,
       "passed": true,
@@ -165,6 +176,7 @@
     },
     {
       "task": "build-pov-ray",
+      "blocked_requests": null,
       "trial": "build-pov-ray__m7N28xd",
       "reward": 1.0,
       "passed": true,
@@ -183,6 +195,7 @@
     },
     {
       "task": "caffe-cifar-10",
+      "blocked_requests": null,
       "trial": "caffe-cifar-10__oQmAiTb",
       "reward": 0.0,
       "passed": false,
@@ -201,6 +214,7 @@
     },
     {
       "task": "cancel-async-tasks",
+      "blocked_requests": null,
       "trial": "cancel-async-tasks__KYAmWJh",
       "reward": 1.0,
       "passed": true,
@@ -219,6 +233,7 @@
     },
     {
       "task": "chess-best-move",
+      "blocked_requests": null,
       "trial": "chess-best-move__PHbAdbb",
       "reward": 1.0,
       "passed": true,
@@ -237,6 +252,7 @@
     },
     {
       "task": "circuit-fibsqrt",
+      "blocked_requests": null,
       "trial": "circuit-fibsqrt__6no9dno",
       "reward": 1.0,
       "passed": true,
@@ -255,6 +271,7 @@
     },
     {
       "task": "cobol-modernization",
+      "blocked_requests": null,
       "trial": "cobol-modernization__5ig6VWp",
       "reward": 1.0,
       "passed": true,
@@ -273,6 +290,7 @@
     },
     {
       "task": "code-from-image",
+      "blocked_requests": null,
       "trial": "code-from-image__YsJesE7",
       "reward": 1.0,
       "passed": true,
@@ -291,6 +309,7 @@
     },
     {
       "task": "compile-compcert",
+      "blocked_requests": null,
       "trial": "compile-compcert__iwpzbKp",
       "reward": 1.0,
       "passed": true,
@@ -309,6 +328,7 @@
     },
     {
       "task": "configure-git-webserver",
+      "blocked_requests": null,
       "trial": "configure-git-webserver__uNNMHHe",
       "reward": 0.0,
       "passed": false,
@@ -327,6 +347,7 @@
     },
     {
       "task": "constraints-scheduling",
+      "blocked_requests": null,
       "trial": "constraints-scheduling__3hqkLJm",
       "reward": 1.0,
       "passed": true,
@@ -345,6 +366,7 @@
     },
     {
       "task": "count-dataset-tokens",
+      "blocked_requests": null,
       "trial": "count-dataset-tokens__tCfHg2p",
       "reward": 1.0,
       "passed": true,
@@ -359,10 +381,11 @@
       "price_tier": "off_peak",
       "cost_usd_harness": null,
       "harness_version": "2.1.337",
-      "benchmark_fetch": "B"
+      "benchmark_fetch": "A"
     },
     {
       "task": "crack-7z-hash",
+      "blocked_requests": null,
       "trial": "crack-7z-hash__Y9UdqbW",
       "reward": 1.0,
       "passed": true,
@@ -381,6 +404,7 @@
     },
     {
       "task": "custom-memory-heap-crash",
+      "blocked_requests": null,
       "trial": "custom-memory-heap-crash__esThrEP",
       "reward": 1.0,
       "passed": true,
@@ -399,6 +423,7 @@
     },
     {
       "task": "db-wal-recovery",
+      "blocked_requests": null,
       "trial": "db-wal-recovery__ZBqkG5o",
       "reward": 1.0,
       "passed": true,
@@ -417,6 +442,7 @@
     },
     {
       "task": "distribution-search",
+      "blocked_requests": null,
       "trial": "distribution-search__K6RykHL",
       "reward": 1.0,
       "passed": true,
@@ -435,6 +461,7 @@
     },
     {
       "task": "dna-assembly",
+      "blocked_requests": null,
       "trial": "dna-assembly__CyVrUgt",
       "reward": 0.0,
       "passed": false,
@@ -453,6 +480,7 @@
     },
     {
       "task": "dna-insert",
+      "blocked_requests": null,
       "trial": "dna-insert__Xhwyyj3",
       "reward": 1.0,
       "passed": true,
@@ -471,6 +499,7 @@
     },
     {
       "task": "extract-elf",
+      "blocked_requests": null,
       "trial": "extract-elf__HZeZWyt",
       "reward": 1.0,
       "passed": true,
@@ -489,6 +518,7 @@
     },
     {
       "task": "extract-moves-from-video",
+      "blocked_requests": null,
       "trial": "extract-moves-from-video__R3eYEzU",
       "reward": 1.0,
       "passed": true,
@@ -507,6 +537,7 @@
     },
     {
       "task": "feal-differential-cryptanalysis",
+      "blocked_requests": null,
       "trial": "feal-differential-cryptanalysis__NN6vHkC",
       "reward": 1.0,
       "passed": true,
@@ -525,6 +556,7 @@
     },
     {
       "task": "feal-linear-cryptanalysis",
+      "blocked_requests": null,
       "trial": "feal-linear-cryptanalysis__TkZN9fX",
       "reward": 1.0,
       "passed": true,
@@ -543,6 +575,7 @@
     },
     {
       "task": "filter-js-from-html",
+      "blocked_requests": null,
       "trial": "filter-js-from-html__xUoiN9H",
       "reward": null,
       "passed": false,
@@ -561,6 +594,7 @@
     },
     {
       "task": "financial-document-processor",
+      "blocked_requests": null,
       "trial": "financial-document-processor__ZUcmGaF",
       "reward": 1.0,
       "passed": true,
@@ -579,6 +613,7 @@
     },
     {
       "task": "fix-code-vulnerability",
+      "blocked_requests": null,
       "trial": "fix-code-vulnerability__GxRbBpg",
       "reward": 1.0,
       "passed": true,
@@ -597,6 +632,7 @@
     },
     {
       "task": "fix-git",
+      "blocked_requests": null,
       "trial": "fix-git__64VP8GG",
       "reward": 1.0,
       "passed": true,
@@ -615,6 +651,7 @@
     },
     {
       "task": "fix-ocaml-gc",
+      "blocked_requests": null,
       "trial": "fix-ocaml-gc__AWjVK9v",
       "reward": 1.0,
       "passed": true,
@@ -633,6 +670,7 @@
     },
     {
       "task": "gcode-to-text",
+      "blocked_requests": null,
       "trial": "gcode-to-text__KWjAtBV",
       "reward": 0.0,
       "passed": false,
@@ -651,6 +689,7 @@
     },
     {
       "task": "git-leak-recovery",
+      "blocked_requests": null,
       "trial": "git-leak-recovery__mAMrzRs",
       "reward": 1.0,
       "passed": true,
@@ -669,6 +708,7 @@
     },
     {
       "task": "git-multibranch",
+      "blocked_requests": null,
       "trial": "git-multibranch__pJipLrf",
       "reward": 1.0,
       "passed": true,
@@ -687,6 +727,7 @@
     },
     {
       "task": "gpt2-codegolf",
+      "blocked_requests": null,
       "trial": "gpt2-codegolf__p4YUDLY",
       "reward": 0.0,
       "passed": false,
@@ -705,6 +746,7 @@
     },
     {
       "task": "headless-terminal",
+      "blocked_requests": null,
       "trial": "headless-terminal__cLwwu76",
       "reward": 1.0,
       "passed": true,
@@ -723,6 +765,7 @@
     },
     {
       "task": "hf-model-inference",
+      "blocked_requests": null,
       "trial": "hf-model-inference__iwRBFoW",
       "reward": 1.0,
       "passed": true,
@@ -741,6 +784,7 @@
     },
     {
       "task": "install-windows-3.11",
+      "blocked_requests": null,
       "trial": "install-windows-3.11__usgrwnf",
       "reward": 1.0,
       "passed": true,
@@ -759,6 +803,7 @@
     },
     {
       "task": "kv-store-grpc",
+      "blocked_requests": null,
       "trial": "kv-store-grpc__r9ZsbBV",
       "reward": 1.0,
       "passed": true,
@@ -777,6 +822,7 @@
     },
     {
       "task": "large-scale-text-editing",
+      "blocked_requests": null,
       "trial": "large-scale-text-editing__id8wd9u",
       "reward": 1.0,
       "passed": true,
@@ -795,6 +841,7 @@
     },
     {
       "task": "largest-eigenval",
+      "blocked_requests": null,
       "trial": "largest-eigenval__3NcGzRX",
       "reward": 1.0,
       "passed": true,
@@ -813,6 +860,7 @@
     },
     {
       "task": "llm-inference-batching-scheduler",
+      "blocked_requests": null,
       "trial": "llm-inference-batching-scheduler__KU8tnEb",
       "reward": 1.0,
       "passed": true,
@@ -831,6 +879,7 @@
     },
     {
       "task": "log-summary-date-ranges",
+      "blocked_requests": null,
       "trial": "log-summary-date-ranges__KLgaRJf",
       "reward": 1.0,
       "passed": true,
@@ -849,6 +898,7 @@
     },
     {
       "task": "mailman",
+      "blocked_requests": null,
       "trial": "mailman__fD6TSDo",
       "reward": 1.0,
       "passed": true,
@@ -867,6 +917,7 @@
     },
     {
       "task": "make-doom-for-mips",
+      "blocked_requests": null,
       "trial": "make-doom-for-mips__DrLQukk",
       "reward": 1.0,
       "passed": true,
@@ -885,6 +936,7 @@
     },
     {
       "task": "make-mips-interpreter",
+      "blocked_requests": null,
       "trial": "make-mips-interpreter__nSJpUzV",
       "reward": 1.0,
       "passed": true,
@@ -903,6 +955,7 @@
     },
     {
       "task": "mcmc-sampling-stan",
+      "blocked_requests": null,
       "trial": "mcmc-sampling-stan__4iE2dsG",
       "reward": 0.0,
       "passed": false,
@@ -921,6 +974,7 @@
     },
     {
       "task": "merge-diff-arc-agi-task",
+      "blocked_requests": null,
       "trial": "merge-diff-arc-agi-task__6GLtsro",
       "reward": 1.0,
       "passed": true,
@@ -939,6 +993,7 @@
     },
     {
       "task": "model-extraction-relu-logits",
+      "blocked_requests": null,
       "trial": "model-extraction-relu-logits__w2wZj8Y",
       "reward": 1.0,
       "passed": true,
@@ -957,6 +1012,7 @@
     },
     {
       "task": "modernize-scientific-stack",
+      "blocked_requests": null,
       "trial": "modernize-scientific-stack__zcbCzSk",
       "reward": 1.0,
       "passed": true,
@@ -975,6 +1031,7 @@
     },
     {
       "task": "mteb-leaderboard",
+      "blocked_requests": null,
       "trial": "mteb-leaderboard__8eQBUkV",
       "reward": 1.0,
       "passed": true,
@@ -989,10 +1046,11 @@
       "price_tier": "off_peak",
       "cost_usd_harness": null,
       "harness_version": "2.1.337",
-      "benchmark_fetch": "B"
+      "benchmark_fetch": "A"
     },
     {
       "task": "mteb-retrieve",
+      "blocked_requests": null,
       "trial": "mteb-retrieve__rKvVZwC",
       "reward": 1.0,
       "passed": true,
@@ -1011,6 +1069,7 @@
     },
     {
       "task": "multi-source-data-merger",
+      "blocked_requests": null,
       "trial": "multi-source-data-merger__rYuKSUo",
       "reward": 1.0,
       "passed": true,
@@ -1029,6 +1088,7 @@
     },
     {
       "task": "nginx-request-logging",
+      "blocked_requests": null,
       "trial": "nginx-request-logging__5cVcWER",
       "reward": 1.0,
       "passed": true,
@@ -1047,6 +1107,7 @@
     },
     {
       "task": "openssl-selfsigned-cert",
+      "blocked_requests": null,
       "trial": "openssl-selfsigned-cert__BGHRuaL",
       "reward": 1.0,
       "passed": true,
@@ -1065,6 +1126,7 @@
     },
     {
       "task": "overfull-hbox",
+      "blocked_requests": null,
       "trial": "overfull-hbox__cdHFhL9",
       "reward": 1.0,
       "passed": true,
@@ -1083,6 +1145,7 @@
     },
     {
       "task": "password-recovery",
+      "blocked_requests": null,
       "trial": "password-recovery__iZAqaqP",
       "reward": 1.0,
       "passed": true,
@@ -1101,6 +1164,7 @@
     },
     {
       "task": "path-tracing",
+      "blocked_requests": null,
       "trial": "path-tracing__CB5t7ND",
       "reward": 1.0,
       "passed": true,
@@ -1119,6 +1183,7 @@
     },
     {
       "task": "path-tracing-reverse",
+      "blocked_requests": null,
       "trial": "path-tracing-reverse__Gdi8QfV",
       "reward": 1.0,
       "passed": true,
@@ -1137,6 +1202,7 @@
     },
     {
       "task": "polyglot-c-py",
+      "blocked_requests": null,
       "trial": "polyglot-c-py__675o2cL",
       "reward": 0.0,
       "passed": false,
@@ -1155,6 +1221,7 @@
     },
     {
       "task": "polyglot-rust-c",
+      "blocked_requests": null,
       "trial": "polyglot-rust-c__XQgaF4Y",
       "reward": 1.0,
       "passed": true,
@@ -1173,6 +1240,7 @@
     },
     {
       "task": "portfolio-optimization",
+      "blocked_requests": null,
       "trial": "portfolio-optimization__HNzrh2i",
       "reward": 1.0,
       "passed": true,
@@ -1191,6 +1259,7 @@
     },
     {
       "task": "protein-assembly",
+      "blocked_requests": null,
       "trial": "protein-assembly__rcFPBGQ",
       "reward": 0.0,
       "passed": false,
@@ -1209,6 +1278,7 @@
     },
     {
       "task": "prove-plus-comm",
+      "blocked_requests": null,
       "trial": "prove-plus-comm__LWGsm6p",
       "reward": 1.0,
       "passed": true,
@@ -1227,6 +1297,7 @@
     },
     {
       "task": "pypi-server",
+      "blocked_requests": null,
       "trial": "pypi-server__2ykxUM8",
       "reward": 1.0,
       "passed": true,
@@ -1245,6 +1316,7 @@
     },
     {
       "task": "pytorch-model-cli",
+      "blocked_requests": null,
       "trial": "pytorch-model-cli__QbjppR3",
       "reward": 0.0,
       "passed": false,
@@ -1263,6 +1335,7 @@
     },
     {
       "task": "pytorch-model-recovery",
+      "blocked_requests": null,
       "trial": "pytorch-model-recovery__uZBAQFb",
       "reward": 1.0,
       "passed": true,
@@ -1281,6 +1354,7 @@
     },
     {
       "task": "qemu-alpine-ssh",
+      "blocked_requests": null,
       "trial": "qemu-alpine-ssh__wRcNWRy",
       "reward": null,
       "passed": false,
@@ -1299,6 +1373,7 @@
     },
     {
       "task": "qemu-startup",
+      "blocked_requests": null,
       "trial": "qemu-startup__w6NdQrw",
       "reward": null,
       "passed": false,
@@ -1317,6 +1392,7 @@
     },
     {
       "task": "query-optimize",
+      "blocked_requests": null,
       "trial": "query-optimize__WZkGHr7",
       "reward": 0.0,
       "passed": false,
@@ -1335,6 +1411,7 @@
     },
     {
       "task": "raman-fitting",
+      "blocked_requests": null,
       "trial": "raman-fitting__ywcYSJi",
       "reward": 1.0,
       "passed": true,
@@ -1353,6 +1430,7 @@
     },
     {
       "task": "regex-chess",
+      "blocked_requests": null,
       "trial": "regex-chess__ULcR2WW",
       "reward": 1.0,
       "passed": true,
@@ -1371,6 +1449,7 @@
     },
     {
       "task": "regex-log",
+      "blocked_requests": null,
       "trial": "regex-log__GTE5WeC",
       "reward": 1.0,
       "passed": true,
@@ -1389,6 +1468,7 @@
     },
     {
       "task": "reshard-c4-data",
+      "blocked_requests": null,
       "trial": "reshard-c4-data__QRYesdW",
       "reward": 1.0,
       "passed": true,
@@ -1407,6 +1487,7 @@
     },
     {
       "task": "rstan-to-pystan",
+      "blocked_requests": null,
       "trial": "rstan-to-pystan__GPkK9vG",
       "reward": 1.0,
       "passed": true,
@@ -1425,6 +1506,7 @@
     },
     {
       "task": "sam-cell-seg",
+      "blocked_requests": null,
       "trial": "sam-cell-seg__Wor67Nm",
       "reward": 0.0,
       "passed": false,
@@ -1443,6 +1525,7 @@
     },
     {
       "task": "sanitize-git-repo",
+      "blocked_requests": null,
       "trial": "sanitize-git-repo__WcRUNGm",
       "reward": 1.0,
       "passed": true,
@@ -1461,6 +1544,7 @@
     },
     {
       "task": "schemelike-metacircular-eval",
+      "blocked_requests": null,
       "trial": "schemelike-metacircular-eval__86F7NGf",
       "reward": 1.0,
       "passed": true,
@@ -1479,6 +1563,7 @@
     },
     {
       "task": "sparql-university",
+      "blocked_requests": null,
       "trial": "sparql-university__jarsYem",
       "reward": 1.0,
       "passed": true,
@@ -1497,6 +1582,7 @@
     },
     {
       "task": "sqlite-db-truncate",
+      "blocked_requests": null,
       "trial": "sqlite-db-truncate__RaAeych",
       "reward": 1.0,
       "passed": true,
@@ -1515,6 +1601,7 @@
     },
     {
       "task": "sqlite-with-gcov",
+      "blocked_requests": null,
       "trial": "sqlite-with-gcov__sTWPRpM",
       "reward": 1.0,
       "passed": true,
@@ -1533,6 +1620,7 @@
     },
     {
       "task": "torch-pipeline-parallelism",
+      "blocked_requests": null,
       "trial": "torch-pipeline-parallelism__9xQVGYk",
       "reward": 1.0,
       "passed": true,
@@ -1551,6 +1639,7 @@
     },
     {
       "task": "torch-tensor-parallelism",
+      "blocked_requests": null,
       "trial": "torch-tensor-parallelism__E4vLeUz",
       "reward": 1.0,
       "passed": true,
@@ -1569,6 +1658,7 @@
     },
     {
       "task": "train-fasttext",
+      "blocked_requests": null,
       "trial": "train-fasttext__USJK5Lc",
       "reward": 0.0,
       "passed": false,
@@ -1587,6 +1677,7 @@
     },
     {
       "task": "tune-mjcf",
+      "blocked_requests": null,
       "trial": "tune-mjcf__oaDPYG9",
       "reward": 1.0,
       "passed": true,
@@ -1605,6 +1696,7 @@
     },
     {
       "task": "video-processing",
+      "blocked_requests": null,
       "trial": "video-processing__ZZKfDxt",
       "reward": 1.0,
       "passed": true,
@@ -1623,6 +1715,7 @@
     },
     {
       "task": "vulnerable-secret",
+      "blocked_requests": null,
       "trial": "vulnerable-secret__mWyXVKa",
       "reward": 1.0,
       "passed": true,
@@ -1641,6 +1734,7 @@
     },
     {
       "task": "winning-avg-corewars",
+      "blocked_requests": null,
       "trial": "winning-avg-corewars__BvVrtVy",
       "reward": 1.0,
       "passed": true,
@@ -1659,6 +1753,7 @@
     },
     {
       "task": "write-compressor",
+      "blocked_requests": null,
       "trial": "write-compressor__JPqZuMV",
       "reward": 1.0,
       "passed": true,
