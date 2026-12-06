@@ -19,6 +19,7 @@ import type { ShellSession } from "../tools/shell.ts";
 import { fail, newWorkState, type FileAccess, type PermissionGate, type PlanItem, type ToolContext, type ToolResult, type WorkState } from "../tools/types.ts";
 import { extractTextToolCalls } from "../util/textcalls.ts";
 import { formatDuration, formatInt, plural, preview, truncateMiddle } from "../util/text.ts";
+import { missingPaths } from "./task-paths.ts";
 import { dropOldImages, historyChars, isGarbled, keepFrom, pruneToolResults, renderTranscript, TokenEstimator } from "./context.ts";
 import { newCounters, type Counters, type EventSink, type RunStatus, type UsageTotals } from "./events.ts";
 import { isUnifiedDiff, patchInCommand } from "../tools/patch-apply.ts";
@@ -328,7 +329,7 @@ export class AgentSession {
         workedSinceNudge = true;
         const outcomes = await this.runCalls(prepared, signal, deadline);
         outcomes.forEach((o, i) => {
-          const note = i === outcomes.length - 1 ? this.budgetNote(deadline, options.timeoutMs) : "";
+          const note = i === outcomes.length - 1 ? this.budgetNote(deadline, options.timeoutMs, request) : "";
           this.messages.push({ role: "tool", toolCallId: o.id, name: o.name, content: `${o.content}${note}`, ...(o.isError ? { isError: true } : {}), ...(o.images?.length ? { images: o.images } : {}) });
         });
         if (outcomes.some((o) => o.images?.length)) dropOldImages(this.messages, IMAGES_KEPT);
@@ -362,8 +363,10 @@ export class AgentSession {
       if (this.options.finalCheck && !finalChecked && this.counters.tool_calls > 0 && !tight) {
         finalChecked = true;
         workedSinceNudge = false;
-        this.notice("final_check", "Asking the model to check its result against the task, as the task's checker would, before it finishes.");
-        this.messages.push({ role: "user", content: FINAL_CHECK });
+        // First what the harness knows for certain: outputs the task names that don't exist, jobs still running.
+        const facts = [this.missingNote(request, false), this.runningNote()].filter(Boolean).join(" ");
+        this.notice("final_check", `Asking the model to check its result against the task, as the task's checker would, before it finishes.${facts ? ` ${facts}` : ""}`);
+        this.messages.push({ role: "user", content: facts ? `${facts}\n\n${FINAL_CHECK}` : FINAL_CHECK });
         continue;
       }
       return finish("done");
@@ -415,7 +418,25 @@ export class AgentSession {
   /** Whether this run's notes have said that half its time is used (they say it once). */
   private halfNoted = false;
 
-  private budgetNote(deadline: number | undefined, limitMs: number | undefined): string {
+  /** The paths the task names that don't exist, said near the end of a run (`soon`: little budget left); "" if none. */
+  private missingNote(request: string, soon: boolean): string {
+    const missing = missingPaths(request);
+    if (!missing.length) return "";
+    const one = missing.length === 1;
+    const list = missing.join(", ");
+    return soon
+      ? `The task names ${list}, which ${one ? "doesn't" : "don't"} exist yet: if ${one ? "it's an output" : "they are outputs"}, write your best result to ${one ? "it" : "them"} now.`
+      : `The task names ${list}, which ${one ? "doesn't" : "don't"} exist: if the task asks for ${one ? "it" : "them"}, make ${one ? "it" : "them"}.`;
+  }
+
+  /** The background jobs still running, said near the end of a run (a test run left going can spoil the checker's); "" if none. */
+  private runningNote(): string {
+    const running = this.options.shell.jobList.filter((job) => !job.done);
+    if (!running.length) return "";
+    return `Still running in the background: ${running.map((job) => `${job.id} (${preview(job.command, 60)}, started ${formatDuration(Date.now() - job.startedAt)} ago)`).join(", ")}. Stop with bash_kill any the task doesn't need running at the end.`;
+  }
+
+  private budgetNote(deadline: number | undefined, limitMs: number | undefined, request: string): string {
     const left = this.options.maxTurns - this.turn;
     const parts = [`turn ${this.turn} of ${this.options.maxTurns}`];
     let low = left <= 5;
@@ -427,12 +448,9 @@ export class AgentSession {
       else if (limitMs && ms <= limitMs / 2 && !this.halfNoted) half = true;
     }
     if (low) {
-      // A test run left going at the end can spoil the checker's own run: name what still runs, to stop it in time.
-      const running = this.options.shell.jobList.filter((job) => !job.done);
-      const jobs = running.length
-        ? `. Still running in the background: ${running.map((job) => `${job.id} (${preview(job.command, 60)}, started ${formatDuration(Date.now() - job.startedAt)} ago)`).join(", ")}. Stop with bash_kill any the task doesn't need running at the end.`
-        : "";
-      return `\n\n[${parts.join(", ")}: little budget is left; make sure the work is verified and finish with your summary soon${jobs}]`;
+      // Near the end, what would otherwise be lost: an output never written, a test run left going.
+      const facts = [this.missingNote(request, true), this.runningNote()].filter(Boolean).join(" ");
+      return `\n\n[${parts.join(", ")}: little budget is left; make sure the work is verified and finish with your summary soon${facts ? `. ${facts}` : ""}]`;
     }
     if (half) {
       // Midway, a run still polishing (or still exploring) is steered to have something that passes first.
