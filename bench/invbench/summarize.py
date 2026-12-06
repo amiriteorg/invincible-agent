@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from invbench.contamination import scan_job
-from invbench.usage import goose_session_usage
+from invbench.usage import dsh_usage, goose_session_usage
 
 SCHEMA = "invincible-bench/run-summary@1"
 DEFAULT_PRICES = Path(__file__).resolve().parent.parent / "prices.json"
@@ -239,6 +239,14 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
         n_cache = agent_result.get("n_cache_tokens")
         n_out = agent_result.get("n_output_tokens")
         usage_source = None
+        if agent_info.get("name") == "dsh":
+            # One usage per model response: the adapter before this fix counted each response's
+            # usage twice (the message's and its stream's last chunk), and a run killed before the
+            # driver wrote its event log had none; dsh's own logs give the right count for both.
+            recount = dsh_usage(trial_dir / "agent")
+            if recount is not None and (n_in, n_cache, n_out) != (recount.input, recount.cache_read, recount.output):
+                n_in, n_cache, n_out = recount.input, recount.cache_read, recount.output
+                usage_source = "dsh-recount"
         if not n_in and not n_out:
             # A Goose run cut off by its time limit or an error leaves Harbor no usage line, but
             # Goose's own session store has the totals.
@@ -388,6 +396,7 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
         "usage_from_goose_store": sorted(
             t["task"] for t in trials if t.get("usage_source") == "goose-session-store"
         ),
+        "usage_recounted_dsh": sorted(t["task"] for t in trials if t.get("usage_source") == "dsh-recount"),
         "noninteractive": meta.get("noninteractive"),
         "blocked_run_settings": meta.get("blocked_run_settings"),
         "blocked_requests": {
@@ -485,6 +494,12 @@ def render_markdown(s: dict[str, Any]) -> str:
             f"- Token counts of {len(s['usage_from_goose_store'])} runs cut off by the time limit or "
             "an error come from Goose's own session store (Harbor's usage line is written only at "
             f"a run's end): {', '.join(s['usage_from_goose_store'])}.\n"
+        )
+    if s.get("usage_recounted_dsh"):
+        out.append(
+            f"- Token counts of {len(s['usage_recounted_dsh'])} runs recounted from dsh's own logs, one "
+            "usage per model response: the adapter counted each response's usage twice (the "
+            "message's and its stream's last chunk), and runs killed before the end had none.\n"
         )
     if s.get("peak_window_trials"):
         out.append(

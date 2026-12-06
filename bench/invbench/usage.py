@@ -154,6 +154,34 @@ def goose_session_usage(trial_dir: Path) -> Usage | None:
     return total if total.seen else None
 
 
+def dsh_usage(agent_dir: Path) -> Usage | None:
+    """DeepSeek Harness's token totals: one usage block per model response.
+
+    Each response is an ``assistant/message`` event whose ``data.usage`` is the response's usage;
+    the same block appears again inside the event's streamed chunks, so counting every block
+    found doubles it. Read from the driver's ``dsh-events.jsonl``; a run killed before the driver
+    wrote that file still has dsh's own session log (``dsh-home/sessions/*/*/session.v4.jsonl``),
+    written as it goes, with the same events.
+    """
+    agent_dir = Path(agent_dir)
+    total = Usage()
+    for record in iter_json_lines(agent_dir / "dsh-events.jsonl"):
+        data = record.get("data") if record.get("kind") == "event" else None
+        if isinstance(data, dict) and data.get("type") == "assistant/message":
+            parsed = usage_from_dict(data.get("usage") or {})
+            if parsed:
+                total.add(parsed)
+    if total.seen:
+        return total
+    for log in sorted(agent_dir.glob("dsh-home/sessions/*/*/session.v4.jsonl")):
+        for record in iter_json_lines(log):
+            if record.get("type") == "assistant/message" and isinstance(record.get("data"), dict):
+                parsed = usage_from_dict(record["data"].get("usage") or {})
+                if parsed:
+                    total.add(parsed)
+    return total if total.seen else None
+
+
 def usage_from_events(events: list[dict[str, Any]]) -> tuple[Usage, float | None]:
     """Invincible-agent ``--json`` lines: total usage and cost.
 

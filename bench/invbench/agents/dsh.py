@@ -30,14 +30,11 @@ from harbor.models.agent.context import AgentContext
 from invbench.agents._common import (
     INSTRUCTION_PATH,
     NEUTRAL_NAMES,
-    Usage,
-    find_usage_blocks,
-    iter_json_lines,
     model_connection_spec,
     resolve_endpoint,
     upload_text,
-    usage_from_dict,
 )
+from invbench.usage import dsh_usage
 
 DEFAULT_VERSION = "0.2.2rc2"
 UV_VERSION = "0.13.12"
@@ -131,18 +128,12 @@ class DeepSeekHarness(BaseInstalledAgent):
 
     @override
     def populate_context_post_run(self, context: AgentContext) -> None:
-        # Each model response is an event carrying its own usage, e.g. assistant/message
-        # {"usage": {"inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"}}.
-        # Notifications repeat the same events, so only events are counted.
-        total = Usage()
-        for record in iter_json_lines(self.logs_dir / "dsh-events.jsonl"):
-            if record.get("kind") != "event":
-                continue
-            for block in find_usage_blocks(record.get("data")):
-                parsed = usage_from_dict(block)
-                if parsed:
-                    total.add(parsed)
-        if total.seen:
+        # One usage block per model response: the assistant/message event's own
+        # {"usage": {"inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"}}. The
+        # event's streamed chunks repeat it, and notifications repeat the events, so neither is
+        # counted (invbench.usage.dsh_usage, which also reads dsh's session log for a killed run).
+        total = dsh_usage(self.logs_dir)
+        if total is not None:
             context.n_input_tokens = total.input
             context.n_cache_tokens = total.cache_read
             context.n_output_tokens = total.output

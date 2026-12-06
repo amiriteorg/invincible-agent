@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -16,6 +17,7 @@ from invbench.redact import scrub  # noqa: E402
 from invbench.usage import (  # noqa: E402
     GOOSE_SESSIONS,
     Usage,
+    dsh_usage,
     find_usage_blocks,
     goose_session_usage,
     iter_json_lines,
@@ -116,6 +118,38 @@ class GooseStoreTest(unittest.TestCase):
             self.assertIsNone(goose_session_usage(Path(tmp)))
             make_goose_store(Path(tmp), [("s1", None, None, None)])
             self.assertIsNone(goose_session_usage(Path(tmp)))
+
+
+def dsh_message(n_in, n_cache, n_out):
+    usage = {"inputTokens": n_in, "outputTokens": n_out, "cacheReadTokens": n_cache, "cacheWriteTokens": 0}
+    # As dsh writes it: the message's usage, and the same block again in its stream's last chunk.
+    return {"type": "assistant/message", "usage": usage,
+            "stream": [{"chunk": {"type": "text"}}, {"chunk": {"type": "finish", "usage": dict(usage)}}]}
+
+
+class DshUsageTest(unittest.TestCase):
+    def test_one_usage_per_response(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            agent = Path(tmp)
+            lines = [{"kind": "event", "data": dsh_message(595, 384, 141)},
+                     {"kind": "notification", "data": {"payload": {"event": dsh_message(595, 384, 141)}}},
+                     {"kind": "event", "data": dsh_message(196, 1024, 93)},
+                     {"kind": "event", "data": {"type": "tool/call", "callId": "k1"}}]
+            (agent / "dsh-events.jsonl").write_text("\n".join(json.dumps(l) for l in lines) + "\n")
+            u = dsh_usage(agent)
+            self.assertEqual((u.input, u.cache_read, u.output), (595 + 384 + 196 + 1024, 384 + 1024, 141 + 93))
+
+    def test_killed_run_read_from_the_session_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            agent = Path(tmp)
+            self.assertIsNone(dsh_usage(agent))
+            log = agent / "dsh-home" / "sessions" / "--app--" / "task"
+            log.mkdir(parents=True)
+            lines = [{"type": "session", "version": 4},
+                     {"type": "assistant/message", "seq": 3, "data": dsh_message(416, 384, 197)}]
+            (log / "session.v4.jsonl").write_text("\n".join(json.dumps(l) for l in lines) + "\n")
+            u = dsh_usage(agent)
+            self.assertEqual((u.input, u.cache_read, u.output), (800, 384, 197))
 
 
 class RedactTest(unittest.TestCase):
