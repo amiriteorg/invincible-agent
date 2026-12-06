@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run one coding-agent harness on Terminal-Bench 2.0 through Harbor, and record the result.
+# Run one coding-agent harness on Terminal-Bench 2.0 or SWE-bench Verified through Harbor, and
+# record the result.
 #
 #   bench/run.sh <harness> <model> [--tasks N] [options] [-- <extra harbor run args>]
 #
@@ -7,7 +8,7 @@
 # Model:     provider/model, e.g. deepseek/deepseek-flash. Use "none" for oracle and nop.
 #
 # Options:
-#   --tasks N          run the first N tasks of bench/datasets/terminal-bench-2.0.order (default: all 89)
+#   --tasks N          run the first N tasks of the benchmark's order file (default: all of them)
 #   --task NAME        run this task; repeatable, replaces --tasks
 #   --concurrency C    tasks at once, 1..4 (default and host maximum: 4)
 #   --job-name NAME    Harbor job name (default: <UTC time>__<harness>__<model>__<tasks>)
@@ -38,6 +39,13 @@
 # for an answer no one can give (opencode: web search off, all permissions allowed, its question
 # tool denied; claude-code: removals no longer need approval; goose: GOOSE_MODE=auto). The others
 # never ask in the way the rig runs them. Recorded in the run's metadata.
+# INVBENCH_BENCHMARK: terminal-bench-2.0 (default; 89 tasks, bench/datasets/registry.json and
+# terminal-bench-2.0.order) or swe-bench-verified (500 tasks, pinned by content digest in
+# bench/datasets/swe-bench-verified.json, order in swe-bench-verified.order, task images pinned by
+# digest in swe-bench-verified.images.json and pulled beforehand with python -m invbench.swebench
+# images pull, outside any task slot; this script checks them). SWE-bench runs also save each
+# trial's final patch (invbench.final_patch), and blocked SWE-bench runs use their own filter
+# (bench/filter.sh, compose/swe-bench-block.yaml).
 # INVBENCH_INSTALL_CACHE=1: the installs that download from GitHub in every task container (nvm for
 # opencode and invincible-agent, the Goose CLI) take those files from the rig's cache instead
 # (bench/setup-ultra.sh --install-cache); the run records the cache lock's hash
@@ -50,9 +58,23 @@ BENCH_ROOT="${BENCH_ROOT:-/srv/invincible-bench}"
 KEY_DIR="${INVBENCH_KEY_DIR:-/root/invincible-bench/keys}"
 VENV="$BENCH_ROOT/tools/venv"
 HARBOR="$VENV/bin/harbor"
-DATASET="terminal-bench@2.0"
-REGISTRY="$RIG_DIR/datasets/registry.json"
-ORDER_FILE="$RIG_DIR/datasets/terminal-bench-2.0.order"
+BENCHMARK=${INVBENCH_BENCHMARK:-terminal-bench-2.0}
+case $BENCHMARK in
+  terminal-bench-2.0)
+    DATASET="terminal-bench@2.0" REGISTRY="$RIG_DIR/datasets/registry.json"
+    ORDER_FILE="$RIG_DIR/datasets/terminal-bench-2.0.order" TASK_PREFIX=""
+    BLOCK_OVERLAY="$RIG_DIR/compose/benchmark-block.yaml"
+    FILTER_NAME=invbench-filter FILTER_NET=invbench-filter-net FILTER_STATE=filter ;;
+  swe-bench-verified)
+    PIN="$RIG_DIR/datasets/swe-bench-verified.json"
+    DATASET="$(sed -n 's/^ *"harbor_dataset": "\(.*\)",$/\1/p' "$PIN")@$(sed -n 's/^ *"version": "\(.*\)",$/\1/p' "$PIN")"
+    REGISTRY="" ORDER_FILE="$RIG_DIR/datasets/swe-bench-verified.order" TASK_PREFIX="swe-bench/"
+    BLOCK_OVERLAY="$RIG_DIR/compose/swe-bench-block.yaml"
+    FILTER_NAME=invbench-filter-swebv FILTER_NET=invbench-filter-swebv-net FILTER_STATE=filter-swebv ;;
+  *) printf '[run] error: unknown INVBENCH_BENCHMARK %s (terminal-bench-2.0, swe-bench-verified)\n' "$BENCHMARK" >&2
+     exit 2 ;;
+esac
+export INVBENCH_BENCHMARK=$BENCHMARK    # bench/filter.sh picks this benchmark's filter
 LABELS="$RIG_DIR/compose/labels.yaml"
 AGENT_REPO_URL="https://github.com/amiriteorg/invincible-agent.git"
 MAX_CONCURRENCY=4
@@ -181,12 +203,12 @@ fi
 # ------------------------------------------------------------------------------------ tasks
 TASK_ARGS=() TASK_LABEL=all
 if (( ${#TASK_NAMES[@]} )); then
-  for t in "${TASK_NAMES[@]}"; do TASK_ARGS+=(-i "$t"); done
+  for t in "${TASK_NAMES[@]}"; do TASK_ARGS+=(-i "$TASK_PREFIX${t#"$TASK_PREFIX"}"); done
   TASK_LABEL="named${#TASK_NAMES[@]}"
 elif [[ -n $TASKS ]]; then
   mapfile -t picked < <(grep -v -e '^#' -e '^[[:space:]]*$' "$ORDER_FILE" | head -n "$TASKS")
   (( ${#picked[@]} == TASKS )) || die "--tasks $TASKS: the order file lists only ${#picked[@]} tasks"
-  for t in "${picked[@]}"; do TASK_ARGS+=(-i "$t"); done
+  for t in "${picked[@]}"; do TASK_ARGS+=(-i "$TASK_PREFIX$t"); done
   TASK_NAMES=("${picked[@]}") TASK_LABEL="t$TASKS"
 fi
 [[ -n $JOB_NAME ]] || JOB_NAME="$(date -u +%Y%m%dT%H%MZ)__${HARNESS}__${MODEL//\//-}__${TASK_LABEL}"
@@ -222,6 +244,18 @@ if (( ! DRY_RUN )); then
     log "CI is running ($reason); checking again in ${CI_POLL_SEC}s"
     sleep "$CI_POLL_SEC"
   done
+fi
+
+# ------------------------------------------------------------------------------------ task images
+# SWE-bench: every task image must already be on the host at its pinned digest; pulling is a
+# separate step (python -m invbench.swebench images pull), so no task slot ever waits on a download.
+if [[ $BENCHMARK == swe-bench-verified ]] && (( ! DRY_RUN )); then
+  image_args=()
+  if (( ${#TASK_NAMES[@]} )); then
+    for t in "${TASK_NAMES[@]}"; do image_args+=(--task "${t#"$TASK_PREFIX"}"); done
+  fi
+  PYTHONPATH="$RIG_DIR" "$VENV/bin/python" -m invbench.swebench images verify "${image_args[@]}" >&2 \
+    || die "task images missing or not at their pinned digests; pull them first, outside any task slot: PYTHONPATH=$RIG_DIR $VENV/bin/python -m invbench.swebench images pull ${image_args[*]}"
 fi
 
 # ------------------------------------------------------------------------------------ invincible-agent build
@@ -301,11 +335,11 @@ if [[ ${INVBENCH_BLOCK_BENCHMARK:-0} == 1 ]] && (( ! DRY_RUN )); then
       || die "the filter failed its tests (logs/$JOB_NAME-filter-test.log); not running"
     export INVBENCH_FILTER_OWNED=1
   fi
-  [[ $(docker inspect -f '{{.State.Running}}' invbench-filter 2>/dev/null) == true ]] \
-    || die "INVBENCH_BLOCK_BENCHMARK=1 but the filter is not running"
-  export INVBENCH_FILTER_CA="$BENCH_ROOT/state/filter/ca.crt"
-  label() { docker inspect -f "{{index .Config.Labels \"$1\"}}" invbench-filter; }
-  BLOCK_RECORD="filter-config=$(label cc.invincible-bench.filter-config) ca-sha256=$(label cc.invincible-bench.filter-ca-sha256) image=$(docker inspect -f '{{.Config.Image}}' invbench-filter)"
+  [[ $(docker inspect -f '{{.State.Running}}' "$FILTER_NAME" 2>/dev/null) == true ]] \
+    || die "INVBENCH_BLOCK_BENCHMARK=1 but the filter ($FILTER_NAME) is not running"
+  export INVBENCH_FILTER_CA="$BENCH_ROOT/state/$FILTER_STATE/ca.crt"
+  label() { docker inspect -f "{{index .Config.Labels \"$1\"}}" "$FILTER_NAME"; }
+  BLOCK_RECORD="filter-config=$(label cc.invincible-bench.filter-config) ca-sha256=$(label cc.invincible-bench.filter-ca-sha256) image=$(docker inspect -f '{{.Config.Image}}' "$FILTER_NAME")"
   log "benchmark sources blocked through the filter ($BLOCK_RECORD)"
 fi
 
@@ -322,18 +356,23 @@ elif [[ ${INVBENCH_INSTALL_CACHE:-0} == 1 ]] && (( ! DRY_RUN )); then
   log "harness installs take their GitHub downloads from the install cache ($CACHE_RECORD)"
 fi
 
-CMD=("$HARBOR" run -d "$DATASET" --registry-path "$REGISTRY" -a "$AGENT"
+CMD=("$HARBOR" run -d "$DATASET" -a "$AGENT"
      --n-concurrent "$CONCURRENCY" --jobs-dir "$BENCH_ROOT/jobs" --job-name "$JOB_NAME"
      --plugin invbench.ci_gate:CiGate --pk "invbench.ci_gate:CiGate.poll_sec=$CI_POLL_SEC"
      --plugin invbench.slot_gate:SlotGate
      --pk "invbench.slot_gate:SlotGate.lock_dir=$BENCH_ROOT/state/slots"
      --pk "invbench.slot_gate:SlotGate.limit_file=$BENCH_ROOT/state/host-slots.json"
      --extra-docker-compose "$LABELS" --yes -q)
+[[ -z $REGISTRY ]] || CMD+=(--registry-path "$REGISTRY")
+# SWE-bench: keep each trial's final patch (the diff the agent left in /testbed) for the scan.
+[[ $BENCHMARK != swe-bench-verified ]] || CMD+=(--plugin invbench.final_patch:FinalPatch)
 EXTRA_COMPOSE=()
 IFS=: read -r -a EXTRA_COMPOSE <<<"${INVBENCH_EXTRA_COMPOSE:-}"
 if [[ -n $BLOCK_RECORD ]]; then
-  EXTRA_COMPOSE+=("$RIG_DIR/compose/benchmark-block.yaml")
-  CMD+=(--plugin invbench.block_log:BlockLog)   # refused requests, per trial
+  EXTRA_COMPOSE+=("$BLOCK_OVERLAY")
+  CMD+=(--plugin invbench.block_log:BlockLog     # refused requests, per trial
+        --pk "invbench.block_log:BlockLog.filter_name=$FILTER_NAME"
+        --pk "invbench.block_log:BlockLog.network=$FILTER_NET")
 fi
 for overlay in "${EXTRA_COMPOSE[@]}"; do
   [[ -z $overlay ]] && continue
@@ -374,14 +413,18 @@ git -C "$REPO_DIR" diff --quiet HEAD -- bench 2>/dev/null || rig_commit="$rig_co
   "$DATASET" "$REGISTRY" "$TASK_LABEL" "$CONCURRENCY" "$("$HARBOR" --version 2>/dev/null | tail -n 1)" \
   "$rig_commit" "$(hostname -s)" "$AGENT_COMMIT" "$STARTED" "$FINISHED" "$rc" \
   "$(IFS=:; echo "${EXTRA_COMPOSE[*]}")" "$BLOCK_RECORD" "$CACHE_RECORD" "$NONINTERACTIVE_RECORD" \
-  "$BLOCKED_SETTINGS" <<'EOF'
+  "$BLOCKED_SETTINGS" "$BENCHMARK" <<'EOF'
 import json, sys
 (out, harness, agent, model, route, dataset, registry, tasks, concurrency, harbor_version,
  rig_commit, host, agent_commit, started, finished, rc, extra_compose, block, cache,
- noninteractive, blocked_settings) = sys.argv[1:]
-with open(registry, encoding="utf-8") as fh:
-    dataset_commit = json.load(fh)[0]["tasks"][0]["git_commit_id"]
+ noninteractive, blocked_settings, benchmark) = sys.argv[1:]
+if registry:   # Terminal-Bench: tasks at a commit of its repository (datasets/registry.json)
+    with open(registry, encoding="utf-8") as fh:
+        dataset_commit = json.load(fh)[0]["tasks"][0]["git_commit_id"]
+else:          # a package dataset: its version is the digest of its content
+    dataset_commit = dataset.rsplit("@", 1)[-1]
 record = {
+    "benchmark": benchmark,
     "harness": harness, "harbor_agent": agent, "model": None if model == "none" else model,
     "route": route, "dataset": dataset, "dataset_commit": dataset_commit,
     "tasks_requested": tasks, "concurrency": int(concurrency), "harbor_version": harbor_version,

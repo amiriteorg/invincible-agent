@@ -1,0 +1,81 @@
+# Compose overlay that keeps a SWE-bench task container away from its task's fix: the projects'
+# repositories (and repositories of the same name), their pull requests and issues, Django's
+# tracker, later releases of their packages, rendered source on their documentation sites, and
+# SWE-bench's own data and its derivatives (filter/nginx-swe-bench-verified.conf). These hosts
+# resolve to the rig's SWE-bench filter (bench/filter.sh with INVBENCH_BENCHMARK=swe-bench-verified:
+# nginx on invbench-filter-swebv-net, 172.31.241.2), which refuses those requests and passes every
+# other one to the real host; the container trusts the filter's CA. All other traffic, the model API
+# included, is untouched. The same for every harness. Added by bench/run.sh when
+# INVBENCH_BLOCK_BENCHMARK=1 and INVBENCH_BENCHMARK=swe-bench-verified. Keep the host list in step
+# with filter.sh (its test compares them).
+services:
+  main:
+    networks:
+      - default
+      - invbench-filter-swebv
+    extra_hosts:
+      - "github.com:172.31.241.2"
+      - "api.github.com:172.31.241.2"
+      - "raw.githubusercontent.com:172.31.241.2"
+      - "codeload.github.com:172.31.241.2"
+      - "patch-diff.githubusercontent.com:172.31.241.2"
+      - "gist.github.com:172.31.241.2"
+      - "gist.githubusercontent.com:172.31.241.2"
+      - "huggingface.co:172.31.241.2"
+      - "hf.co:172.31.241.2"
+      - "datasets-server.huggingface.co:172.31.241.2"
+      - "www.kaggle.com:172.31.241.2"
+      - "kaggle.com:172.31.241.2"
+      - "swebench.com:172.31.241.2"
+      - "www.swebench.com:172.31.241.2"
+      - "cdn.jsdelivr.net:172.31.241.2"
+      - "fastly.jsdelivr.net:172.31.241.2"
+      - "gcore.jsdelivr.net:172.31.241.2"
+      - "testingcf.jsdelivr.net:172.31.241.2"
+      - "data.jsdelivr.com:172.31.241.2"
+      - "r.jina.ai:172.31.241.2"
+      - "s.jina.ai:172.31.241.2"
+      - "grep.app:172.31.241.2"
+      - "sourcegraph.com:172.31.241.2"
+      - "searchcode.com:172.31.241.2"
+      - "web.archive.org:172.31.241.2"
+      - "archive.softwareheritage.org:172.31.241.2"
+      - "sources.debian.org:172.31.241.2"
+      - "codesearch.debian.net:172.31.241.2"
+      - "fossies.org:172.31.241.2"
+      - "gitee.com:172.31.241.2"
+      - "gitlab.com:172.31.241.2"
+      - "codeberg.org:172.31.241.2"
+      - "bitbucket.org:172.31.241.2"
+      - "code.djangoproject.com:172.31.241.2"
+      - "pypi.org:172.31.241.2"
+      - "files.pythonhosted.org:172.31.241.2"
+      - "conda.anaconda.org:172.31.241.2"
+      - "repo.anaconda.com:172.31.241.2"
+      - "www.sphinx-doc.org:172.31.241.2"
+      - "docs.astropy.org:172.31.241.2"
+      - "docs.pytest.org:172.31.241.2"
+      - "pylint.readthedocs.io:172.31.241.2"
+      - "pylint.pycqa.org:172.31.241.2"
+      - "docs.sympy.org:172.31.241.2"
+      - "matplotlib.org:172.31.241.2"
+      - "docs.xarray.dev:172.31.241.2"
+      - "scikit-learn.org:172.31.241.2"
+      - "seaborn.pydata.org:172.31.241.2"
+      - "flask.palletsprojects.com:172.31.241.2"
+      - "docs.djangoproject.com:172.31.241.2"
+      - "requests.readthedocs.io:172.31.241.2"
+      - "docs.python-requests.org:172.31.241.2"
+    volumes:
+      - ${INVBENCH_FILTER_CA:?run through bench/run.sh}:/usr/local/share/ca-certificates/egress-proxy.crt:ro
+      - ${INVBENCH_RIG_DIR:?run through bench/run.sh}/compose/task-init.sh:/usr/local/sbin/task-init:ro
+    environment:
+      NODE_EXTRA_CA_CERTS: /usr/local/share/ca-certificates/egress-proxy.crt
+      REQUESTS_CA_BUNDLE: /etc/ssl/certs/ca-certificates.crt
+      SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
+      PIP_CERT: /etc/ssl/certs/ca-certificates.crt
+    command: ["/bin/sh", "/usr/local/sbin/task-init"]
+networks:
+  invbench-filter-swebv:
+    external: true
+    name: invbench-filter-swebv-net

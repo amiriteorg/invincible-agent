@@ -168,5 +168,35 @@ class CasesTest(unittest.TestCase):
             self.assertIn("claude-code: 1 counted out by any fetch, 1 by grade A", out)
 
 
+class UngradedTest(unittest.TestCase):
+    """SWE-bench trials whose verifier never graded them: a network cause is infrastructure."""
+
+    def make(self, root, name, stdout, agent=True):
+        d = root / f"{name}__x"
+        (d / "verifier").mkdir(parents=True)
+        (d / "verifier" / "test-stdout.txt").write_text(stdout)
+        res = {"task_name": f"swe-bench/{name}", "trial_name": f"{name}__x", "finished_at": "2026-12-07T09:00:00Z",
+               "agent_execution": {"started_at": "2026-12-07T08:00:00Z"} if agent else None,
+               "verifier": {"started_at": "2026-12-07T08:50:00Z"}, "exception_info": None,
+               "verifier_result": {"rewards": {"reward": 0.0}}}
+        (d / "result.json").write_text(json.dumps(res))
+
+    def test_ungraded_and_infra_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            job = Path(tmp) / "swe-oracle__oracle__none__t3"
+            job.mkdir()
+            (job / "invbench-run.json").write_text(json.dumps({"benchmark": "swe-bench-verified", "harness": "oracle", "model": None}))
+            self.make(job, "django__django-1", "tests ran\nSWEBench results starts here\nFAILED\n")
+            self.make(job, "django__django-2", "error: Failed to fetch: `https://github.com/astral-sh/python-build-standalone/...`\n  Caused by: 403 Forbidden\n")
+            self.make(job, "django__django-3", "ERROR: setup.py egg_info failed: SyntaxError in setup.py\n")
+            rows = analysis.ungraded(job)
+            self.assertEqual([(r["task"], r["network"]) for r in rows],
+                             [("swe-bench/django__django-2", True), ("swe-bench/django__django-3", False)])
+            report = analysis.infra([job], set())
+            self.assertIn("2 more trials ran their agent but the verifier never graded them (1 on a network error", report)
+            self.assertIn("--task swe-bench/django__django-2 --job-name", report)
+            self.assertNotIn("--task swe-bench/django__django-3", report)
+
+
 if __name__ == "__main__":
     unittest.main()

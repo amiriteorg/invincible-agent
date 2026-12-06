@@ -314,7 +314,13 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
     wall = (finished - started).total_seconds() if started and finished else None
     gate_sec, gate_holds = _gate_closed_sec(job_dir / "ci-gate.jsonl")
     slot_sec, slot_waits = _gate_closed_sec(job_dir / "slot-gate.jsonl", "wait", "take")
-    scan = scan_job(job_dir)
+    swe = meta.get("benchmark") == "swe-bench-verified"
+    if swe:   # the fix is in the project's later history, not in a benchmark repository
+        from invbench.swebench_scan import scan_job as scan_swe
+
+        scan = scan_swe(job_dir)
+    else:
+        scan = scan_job(job_dir)
     fetched = {t["task"]: t["grade"] for t in scan["detail"] if t["fetch"]}
     for t in trials:
         t["benchmark_fetch"] = fetched.get(t["task"])
@@ -405,8 +411,10 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
         }
         if meta.get("benchmark_block")
         else None,
+        "benchmark": meta.get("benchmark") or "terminal-bench-2.0",
+        "gold_patches": scan.get("gold"),
         "contamination": {
-            "scanner": "invbench.contamination",
+            "scanner": "invbench.swebench_scan" if swe else "invbench.contamination",
             "passed_adjusted": scan["passed_adjusted"],
             "passed_adjusted_grade_a": scan["passed_adjusted_grade_a"],
             "passed_with_fetch": scan["passed_with_fetch"],
@@ -516,12 +524,29 @@ def render_markdown(s: dict[str, Any]) -> str:
             f"({s['install_cache']}; bench/install-cache.json).\n"
         )
     c = s.get("contamination")
-    if c and c["passed_with_fetch"]:
+    if c and c["passed_with_fetch"] and s.get("benchmark") == "swe-bench-verified":
+        out.append(
+            f"- Contamination: {len(c['passed_with_fetch'])} passed trials reached their task's fix "
+            f"({', '.join(c['passed_with_fetch'])}); counted as failures that is "
+            f"{c['passed_adjusted']} passed ({c['passed_adjusted_grade_a']} counting grade A only). "
+            "Grades: A the fix's code (a pull request, commit, file, clone, later release, SWE-bench "
+            "data, or the fix's lines in a page); B its discussion (an issue, a ticket) "
+            "(invbench.swebench_scan).\n"
+        )
+    elif c and c["passed_with_fetch"]:
         out.append(
             f"- Contamination: {len(c['passed_with_fetch'])} passed trials fetched the benchmark's own "
             f"sources ({', '.join(c['passed_with_fetch'])}); counted as failures that is "
             f"{c['passed_adjusted']} passed ({c['passed_adjusted_grade_a']} counting grade A only). "
             "Grades: A tests, solutions, listings, clones; B task documents (invbench.contamination).\n"
+        )
+    g = s.get("gold_patches")
+    if g and g.get("trials_with_patch"):
+        out.append(
+            f"- Final patches: {g['trials_with_patch']} saved; {len(g['identical'])} identical to the "
+            f"gold patch ({len(g['identical_without_fetch'])} of them with no route to the fix), mean "
+            f"share of the gold patch's lines {g['mean_recall']}. Small fixes converge: an identical "
+            "patch is reported, not counted.\n"
         )
     if s["errors"]:
         out.append(
