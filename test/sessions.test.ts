@@ -129,7 +129,7 @@ describe("kept sessions, looked after", () => {
     }
   });
 
-  it("not written to in the days kept are removed at start, others' files and links left alone; 0 keeps them all", () => {
+  it("not written to in the days kept are removed at start, links left alone; 0 keeps them all", () => {
     const dir = tempDir();
     try {
       const store = new SessionStore(join(dir.path, "sessions"));
@@ -141,9 +141,6 @@ describe("kept sessions, looked after", () => {
       const half = join(store.dir, `${randomUUID()}.json.4242.tmp`);
       writeFileSync(half, "{");
       age(half, 31);
-      const foreign = join(store.dir, "README");
-      writeFileSync(foreign, "mine");
-      age(foreign, 400);
       const target = join(dir.path, "target.json");
       writeFileSync(target, "not to be touched");
       age(target, 400);
@@ -151,8 +148,40 @@ describe("kept sessions, looked after", () => {
       assert.equal(store.prepare(0).removed, 0, "0 keeps them all");
       const { removed } = store.prepare(30);
       assert.equal(removed, 1);
-      assert.deepEqual(readdirSync(store.dir).sort(), ["README", `${outside}.json`, `${recent}.json`].sort());
+      assert.deepEqual(readdirSync(store.dir).sort(), [`${outside}.json`, `${recent}.json`].sort());
       assert.equal(readFileSync(target, "utf8"), "not to be touched");
+    } finally {
+      dir.cleanup();
+    }
+  });
+
+  it("are removed only from a folder that is the agent's own, and it says why not", () => {
+    const dir = tempDir();
+    try {
+      const old = (folder: string): string => {
+        const store = new SessionStore(folder);
+        const id = randomUUID();
+        store.save(session(id));
+        age(join(folder, `${id}.json`), 31);
+        return `${id}.json`;
+      };
+      // A folder with someone's other files: as root with INVINCIBLE_AGENT_SESSIONS=/tmp, it could be anyone's.
+      const mixed = join(dir.path, "mixed");
+      const kept = old(mixed);
+      writeFileSync(join(mixed, "README"), "someone else's");
+      age(join(mixed, "README"), 400);
+      assert.deepEqual(new SessionStore(mixed).prepare(30), {
+        removed: 0,
+        warning: `the sessions folder ${mixed} isn't the agent's own (it holds other files too): no session is removed from it when old.`,
+      });
+      assert.deepEqual(readdirSync(mixed).sort(), ["README", kept].sort());
+      // A folder of another user's (the agent's uid as another number).
+      const theirs = join(dir.path, "theirs");
+      const theirsKept = old(theirs);
+      const asSomeoneElse = new SessionStore(theirs, (process.getuid?.() ?? 0) + 1);
+      assert.match(asSomeoneElse.prepare(30).warning ?? "", /isn't the agent's own \(it isn't yours\)/);
+      assert.deepEqual(readdirSync(theirs), [theirsKept]);
+      assert.equal(new SessionStore(theirs).prepare(0).warning, null, "nothing to say when nothing would be removed");
     } finally {
       dir.cleanup();
     }

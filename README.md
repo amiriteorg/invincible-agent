@@ -205,9 +205,10 @@ offered.
 `session/list` gives the kept sessions, the latest first (by folder, when the client asks for one), titled with their
 first request, in pages of 100. `session/delete` removes one; an open one is closed first. When the agent starts it
 removes the sessions not written to in 30 days: `INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS` sets the days, and `0` keeps
-them forever. It also tightens an existing sessions folder to 0700 (creating one already does). It does that only
-when the folder is the agent's own: yours, not shared (a sticky folder like `/tmp`), and holding only session files.
-Otherwise it leaves the folder as it is, and says so on stderr.
+them forever. It also tightens an existing sessions folder to 0700 (creating one already does). It does both only in a
+folder that is the agent's own: yours, not shared (a sticky folder like `/tmp`), and holding only session files. A
+session file it removes must be yours too. Otherwise it leaves the folder and its files as they are, and says so on
+stderr.
 
 ## How it keeps going
 

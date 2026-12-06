@@ -67,15 +67,18 @@ export function page<T>(items: readonly T[], cursor: string | null | undefined, 
 
 export class SessionStore {
   readonly dir: string;
+  /** The user the agent runs as: the folder and the files it removes must be theirs. (A parameter for tests.) */
+  private readonly uid: number | undefined;
 
-  constructor(dir: string) {
+  constructor(dir: string, uid: number | undefined = process.getuid?.()) {
     this.dir = dir;
+    this.uid = uid;
   }
 
   /**
-   * At the agent's start: removes the sessions not written to in `keepDays` days (0 keeps them all), and tightens an
-   * existing folder to 0700 (making it does that only for a new one). Says how many it removed, and why it left the
-   * folder as it was, if it did.
+   * At the agent's start, in a folder that is the agent's own only: removes the sessions not written to in `keepDays`
+   * days (0 keeps them all), and tightens the folder to 0700 (making it does that only for a new one). Says how many
+   * it removed, and why it left the folder as it was, if it did.
    */
   prepare(keepDays: number, now = Date.now()): { removed: number; warning: string | null } {
     let stat;
@@ -84,27 +87,27 @@ export class SessionStore {
     } catch {
       return { removed: 0, warning: null };
     }
-    return { removed: this.sweep(keepDays, now), warning: stat.mode & 0o077 ? this.tighten(stat.mode, stat.uid) : null };
-  }
-
-  /** Sets the folder to 0700, only when it's the agent's own: a folder of someone else's, a shared one or one with other files keeps its mode. */
-  private tighten(mode: number, uid: number): string | null {
-    const why =
-      uid !== process.getuid?.()
-        ? "it isn't yours"
-        : mode & 0o1000
-          ? "it's a shared folder (sticky)"
-          : readdirSync(this.dir).some((name) => !SESSION_FILE.test(name))
-            ? "it holds other files too"
-            : null;
-    if (why === null) {
-      chmodSync(this.dir, 0o700);
-      return null;
+    const loose = (stat.mode & 0o077) !== 0;
+    const why = this.notOwn(stat.mode, stat.uid);
+    if (why !== null) {
+      // Neither swept nor tightened: what's in it, and who may read it, isn't the agent's to decide.
+      if (loose) return { removed: 0, warning: `the sessions folder ${this.dir} is open to others (mode ${(stat.mode & 0o777).toString(8)}), and was left so: ${why}. Each session's file is its owner's only, and none is removed from it when old.` };
+      return { removed: 0, warning: keepDays > 0 ? `the sessions folder ${this.dir} isn't the agent's own (${why}): no session is removed from it when old.` : null };
     }
-    return `the sessions folder ${this.dir} is open to others (mode ${(mode & 0o777).toString(8)}), and was left so: ${why}. Each session's file is its owner's only.`;
+    const removed = this.sweep(keepDays, now);
+    if (loose) chmodSync(this.dir, 0o700);
+    return { removed, warning: null };
   }
 
-  /** Removes the session files (and half-written ones) not written to in `days` days. Never follows a link. */
+  /** Why the folder isn't the agent's own (someone else's, a shared one, or one with other files), or null if it is. */
+  private notOwn(mode: number, uid: number): string | null {
+    if (uid !== this.uid) return "it isn't yours";
+    if (mode & 0o1000) return "it's a shared folder (sticky)";
+    if (readdirSync(this.dir).some((name) => !SESSION_FILE.test(name))) return "it holds other files too";
+    return null;
+  }
+
+  /** Removes the user's own session files (and half-written ones) not written to in `days` days. Never follows a link. */
   private sweep(days: number, now: number): number {
     if (days <= 0) return 0;
     let removed = 0;
@@ -114,7 +117,7 @@ export class SessionStore {
       const path = join(this.dir, name);
       try {
         const stat = lstatSync(path);
-        if (!stat.isFile() || now - stat.mtimeMs <= days * 86_400_000) continue;
+        if (!stat.isFile() || stat.uid !== this.uid || now - stat.mtimeMs <= days * 86_400_000) continue;
         unlinkSync(path);
         if (!match[2]) removed++;
       } catch {
