@@ -24,6 +24,8 @@ Model:
                              https://api.anthropic.com)
   --api-key-env <NAME>       the environment variable that holds the API key (env INVINCIBLE_AGENT_API_KEY_ENV).
                              A key is never taken as an argument, and never printed.
+  --models <a,b,…>           acp only: the other models a client may switch a session to, on the same endpoint (env
+                             INVINCIBLE_AGENT_MODELS)
   --context-window <tokens>  the model's context window (default: known models, else 128000)
   --max-output-tokens <n>    max_tokens of a reply (default: per model; lowered if the endpoint refuses it)
   --temperature <t>          sampling temperature (default: the endpoint's own)
@@ -113,6 +115,7 @@ const OPTIONS = {
   "allow-outside": { type: "boolean" },
   "context-window": { type: "string" },
   "max-output-tokens": { type: "string" },
+  models: { type: "string" },
   temperature: { type: "string" },
   thinking: { type: "string" },
   effort: { type: "string" },

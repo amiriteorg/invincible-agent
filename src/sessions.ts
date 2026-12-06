@@ -17,6 +17,8 @@ export interface StoredSession {
   /** The session's folder, its real path. */
   cwd: string;
   mode: PermissionMode;
+  /** The session's model when the client chose one of --models (session/set_config_option). */
+  model?: string;
   created: string;
   updated: string;
   /** The first request, on one line, for session/list. A session without a prompt has none. */
@@ -210,8 +212,8 @@ export class SessionStore {
     const path = join(this.dir, `${session.id}.json`);
     const temp = `${path}.${process.pid}.tmp`;
     // In this order, whatever the caller's: session/list reads what comes before the history.
-    const { version, id, cwd, mode, created, updated, title, usage, history, updates } = session;
-    const ordered = { version, id, cwd, mode, created, updated, ...(title !== undefined ? { title } : {}), ...(usage !== undefined ? { usage } : {}), history, updates };
+    const { version, id, cwd, mode, model, created, updated, title, usage, history, updates } = session;
+    const ordered = { version, id, cwd, mode, ...(model !== undefined ? { model } : {}), created, updated, ...(title !== undefined ? { title } : {}), ...(usage !== undefined ? { usage } : {}), history, updates };
     const fd = openSync(temp, "w", 0o600);
     try {
       fchmodSync(fd, 0o600);

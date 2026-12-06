@@ -371,6 +371,28 @@ describe("a session", () => {
     assert.throws(() => second.restore(first.snapshot()), /only before its first run/);
   });
 
+  it("switches its model between runs: the new model and its price from then on, thinking dropped where its endpoint binds it", async () => {
+    const before = stub(() => ({ text: "noted", thinking: [{ type: "thinking", thinking: "remember it", signature: "sig" }] }));
+    const s = session(before);
+    assert.equal((await s.run("remember 42")).costUsd, null, "no price known for the first model");
+    const after = { ...stub(() => ({ text: "42" })), bindsThinking: true };
+    s.switchModel({ provider: after, contextWindow: 256_000, reserveTokens: 1000, price: { input: 1, output: 2 }, priceSource: "table" });
+    const result = await s.run("what was it?");
+    assert.equal(result.summary, "42");
+    assert.equal(before.requests.length, 1, "the first model had the first run only");
+    const sent = after.requests[0]!.messages;
+    assert.deepEqual(
+      sent.map((m) => `${m.role}: ${m.content}`),
+      ["user: remember 42", "assistant: noted", "user: what was it?"],
+      "the conversation goes on with the new model",
+    );
+    assert.ok(sent.every((m) => m.role !== "assistant" || !m.thinking), "thinking blocks aren't sent back to a model that didn't write them, where its endpoint binds them");
+    assert.ok(typeof result.costUsd === "number" && result.costUsd > 0, "priced at the new model's price");
+    const running = s.run("again");
+    assert.throws(() => s.switchModel({ provider: before, contextWindow: 128_000, reserveTokens: 1000, price: null, priceSource: "none" }), /only between runs/);
+    await running;
+  });
+
   it("keeps the first request and the latest ones, the current one above all, when it compacts", async () => {
     const provider = stub((r) => (r.tools.length === 0 ? { text: "SUMMARY OF EARLIER WORK" } : { text: "ok" }));
     const s = session(provider, 12_000);
