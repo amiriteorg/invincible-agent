@@ -27,23 +27,43 @@ export class TokenEstimator {
   }
 }
 
+/** Anthropic's high-resolution tier (Claude 4.7 and later): the longest side an image keeps, and the most it costs. */
+const IMAGE_EDGE = 2576;
+const IMAGE_TOKENS_MAX = 4784;
+
 /**
- * An image's share of the window, in characters at the starting ratio: the tokens a model bills for it (about one per
- * 750 pixels, at most about 1,600 as providers scale large images down), not its base64, which is never counted.
+ * The tokens an image costs: ⌈w/28⌉ × ⌈h/28⌉ once scaled down to fit 2576 px, at most 4784 (Anthropic's vision page,
+ * high-resolution tier). Older Claude models cost less, and DeepSeek publishes no formula: over-counting only makes
+ * compaction come early.
  */
-export const imageChars = (image: ImageBlock): number => Math.ceil(Math.min(1600, Math.max(85, (image.width * image.height) / 750)) / 0.3);
+export function imageTokens(width: number, height: number): number {
+  const scale = Math.min(1, IMAGE_EDGE / Math.max(width, height, 1));
+  const w = Math.max(1, Math.round(width * scale));
+  const h = Math.max(1, Math.round(height * scale));
+  return Math.min(IMAGE_TOKENS_MAX, Math.ceil(w / 28) * Math.ceil(h / 28));
+}
+
+/** An image's share of the window, in characters at the starting ratio: its tokens, never its base64. */
+export const imageChars = (image: ImageBlock): number => Math.ceil(imageTokens(image.width, image.height) / 0.3);
 
 const DROPPED_IMAGE = "[the image was dropped from the conversation to save context; read the file again to see it]";
 
-/** Drops the images of all but the latest `keep` from the history, with a note in their place. Returns how many. */
-export function dropOldImages(messages: ChatMessage[], keep: number): number {
+/**
+ * Drops from the history the images of all but the latest `keep`, and of any past `maxBytes` of base64 in all, newest
+ * kept first, with a note in their place: every request resends them, and APIs limit a request's size (128 MB on
+ * Anthropic's, less on Bedrock, unknown on DeepSeek's). Returns how many were dropped.
+ */
+export function dropOldImages(messages: ChatMessage[], keep: number, maxBytes = Infinity): number {
   let seen = 0;
+  let bytes = 0;
   let dropped = 0;
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]!;
     if (m.role !== "tool" || !m.images?.length) continue;
-    if (seen + m.images.length <= keep) {
+    const size = m.images.reduce((n, image) => n + image.data.length, 0);
+    if (seen + m.images.length <= keep && bytes + size <= maxBytes) {
       seen += m.images.length;
+      bytes += size;
       continue;
     }
     const { images, ...rest } = m;

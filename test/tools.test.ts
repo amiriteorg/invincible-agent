@@ -95,6 +95,18 @@ describe("read", () => {
     assert.match((await call("read", { path: "wide.png" }, context({ images: true }))).content, /9000×20 PNG image .*too large to show/);
   });
 
+  it("asks for a smaller copy of an image over 2576 pixels a side, the most a current model is shown", async () => {
+    writeFileSync(join(dir.path, "tall.png"), Buffer.concat([pngHeader(20, 3000), Buffer.alloc(100)]));
+    const tall = await call("read", { path: "tall.png" }, context({ images: true }));
+    assert.ok(tall.isError);
+    assert.equal(
+      tall.content,
+      "tall.png is a 20×3000 PNG image too large to show (more than 2576 pixels a side): make a smaller copy, at most 2576 pixels a side (python3 with PIL: Image.thumbnail((2576, 2576)); ffmpeg -i in -vf scale=2576:2576:force_original_aspect_ratio=decrease out.png; convert in -resize 2576x2576 out.png), and read that.",
+    );
+    writeFileSync(join(dir.path, "edge.png"), Buffer.concat([pngHeader(2576, 10), Buffer.alloc(100)]));
+    assert.equal((await call("read", { path: "edge.png" }, context({ images: true }))).isError, false, "2576 itself is shown");
+  });
+
   it("shows a real JPEG, progressive, as an image of its kind and size, byte for byte", async () => {
     const file = readFileSync(join(ROOT, "test", "fixtures", "images", "progressive.jpg"));
     writeFileSync(join(dir.path, "photo.jpg"), file);

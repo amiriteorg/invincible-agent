@@ -13,8 +13,11 @@ const READ_CHARS = 60_000;
 const MAX_TEXT_BYTES = 20 * 1024 * 1024;
 /** The largest image shown: base64 adds a third, and APIs refuse an image over 5 MB. */
 const MAX_IMAGE_BYTES = 3_750_000;
-/** The most pixels an image's side may have: APIs refuse larger ones. */
-const MAX_IMAGE_SIDE = 8000;
+/**
+ * The most pixels an image's side may have: current models (Anthropic's high-resolution tier) scale anything larger
+ * down to it anyway, and over 20 images a request each must be at most 3000 px or the API refuses the request.
+ */
+const MAX_IMAGE_SIDE = 2576;
 const IMAGE_LABEL: Record<ImageInfo["mediaType"], string> = { "image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF", "image/webp": "WebP" };
 
 /** An image file's type and size, from its first bytes (a JPEG's size can come after a large EXIF block). */
@@ -37,8 +40,9 @@ function readImage(ctx: ToolContext, path: ResolvedPath, size: number, info: Ima
   }
   if (size > MAX_IMAGE_BYTES || info.width > MAX_IMAGE_SIDE || info.height > MAX_IMAGE_SIDE) {
     const why = size > MAX_IMAGE_BYTES ? `of ${formatInt(size)} bytes, too large to show` : `too large to show (more than ${MAX_IMAGE_SIDE} pixels a side)`;
+    const side = MAX_IMAGE_SIDE;
     return fail(
-      `${path.display} is ${what} ${why}: make a smaller copy (python3 with PIL: Image.thumbnail((1568, 1568)); ffmpeg -i in -vf scale=1568:-2 out.png; convert in -resize 1568x1568 out.png) and read that.`,
+      `${path.display} is ${what} ${why}: make a smaller copy, at most ${side} pixels a side (python3 with PIL: Image.thumbnail((${side}, ${side})); ffmpeg -i in -vf scale=${side}:${side}:force_original_aspect_ratio=decrease out.png; convert in -resize ${side}x${side} out.png), and read that.`,
     );
   }
   const data = readFileSync(path.abs).toString("base64");
