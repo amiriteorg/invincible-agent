@@ -111,6 +111,13 @@ export interface Provider {
   readonly name: "openai" | "anthropic";
   readonly model: string;
   readonly baseUrl: string;
+  /**
+   * The endpoint binds a thinking block to the system prompt, the tools and every message before it, and refuses one
+   * sent back after an edited prefix (Anthropic's API, and the clouds that host Claude): the session drops them when
+   * it edits the history. Elsewhere they are kept: DeepSeek's Anthropic endpoint needs them back and checks no prefix,
+   * and on an unknown host a refusal shows where a silent drop wouldn't.
+   */
+  readonly bindsThinking: boolean;
   complete(request: ModelRequest, handlers?: StreamHandlers): Promise<ModelResponse>;
 }
 

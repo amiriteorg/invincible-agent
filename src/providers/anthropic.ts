@@ -98,6 +98,16 @@ interface OpenBlock {
   input: unknown;
 }
 
+/** Hosts that bind thinking blocks to their prefix: Anthropic's API, and Claude on Bedrock, Vertex AI and Microsoft Foundry. */
+export function bindsThinkingAt(host: string): boolean {
+  return (
+    host === "api.anthropic.com" ||
+    /^bedrock-runtime(-fips)?\.[\w-]+\.amazonaws\.com$/.test(host) ||
+    /(^|[.-])aiplatform\.googleapis\.com$/.test(host) ||
+    /\.services\.ai\.azure\.com$/.test(host)
+  );
+}
+
 export class AnthropicProvider implements Provider {
   readonly name = "anthropic" as const;
   readonly model: string;
@@ -105,6 +115,7 @@ export class AnthropicProvider implements Provider {
   private readonly config: ProviderConfig;
   private readonly state: Adaptable;
   private readonly official: boolean;
+  readonly bindsThinking: boolean;
 
   constructor(config: ProviderConfig) {
     this.config = config;
@@ -118,6 +129,7 @@ export class AnthropicProvider implements Provider {
       // reported when the request is made
     }
     this.official = host === "api.anthropic.com";
+    this.bindsThinking = bindsThinkingAt(host);
   }
 
   private url(): string {

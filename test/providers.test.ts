@@ -353,6 +353,19 @@ describe("Anthropic provider", () => {
     assert.equal(out[2]!.content[0]!.is_error, true);
   });
 
+  it("says whether its endpoint binds thinking blocks to what comes before them", () => {
+    // Anthropic's API and the clouds that host Claude refuse a block sent back after an edited prefix; DeepSeek's
+    // endpoint needs them back and checks no prefix; an unknown host keeps them (a refusal shows, a silent drop doesn't).
+    const at = (baseUrl: string) => new AnthropicProvider(config(baseUrl)).bindsThinking;
+    assert.equal(at("https://api.anthropic.com"), true);
+    assert.equal(at("https://bedrock-runtime.us-east-1.amazonaws.com"), true);
+    assert.equal(at("https://us-east5-aiplatform.googleapis.com/v1/projects/p/locations/us-east5/publishers/anthropic/models/m:streamRawPredict"), true);
+    assert.equal(at("https://my-resource.services.ai.azure.com/anthropic"), true);
+    assert.equal(at("https://api.deepseek.com/anthropic"), false);
+    assert.equal(at("https://llm.example.com/v1"), false);
+    assert.equal(new OpenAIProvider(config("https://api.deepseek.com")).bindsThinking, false, "Chat Completions sends no thinking blocks");
+  });
+
   it("sends a tool result's images as image blocks inside it, after its text", () => {
     const out = toAnthropicMessages([
       { role: "user", content: "look" },

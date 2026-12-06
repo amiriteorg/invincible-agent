@@ -35,6 +35,7 @@ function stub(reply: (request: ModelRequest) => Partial<ModelResponse>): Provide
     name: "openai",
     model: "stub",
     baseUrl: "http://stub",
+    bindsThinking: false,
     requests,
     async complete(request) {
       requests.push({ ...request, messages: [...request.messages] });
@@ -238,12 +239,13 @@ describe("thinking blocks sent back", () => {
   // that sends one back after an edited prefix is refused (400), the same way on every retry. The stub signs each
   // response's block with the index of the request that produced it; every later request must either carry that block
   // after exactly that request's messages, or not carry it at all.
-  function thinker(reply: (k: number, request: ModelRequest) => Partial<ModelResponse>): Provider & { requests: ModelRequest[] } {
+  function thinker(reply: (k: number, request: ModelRequest) => Partial<ModelResponse>, binds = true): Provider & { requests: ModelRequest[] } {
     const requests: ModelRequest[] = [];
     return {
       name: "anthropic",
       model: "stub",
       baseUrl: "http://stub",
+      bindsThinking: binds,
       requests,
       async complete(request) {
         const k = requests.length;
@@ -301,6 +303,29 @@ describe("thinking blocks sent back", () => {
     assert.ok(provider.requests.some((r) => r.tools.length === 0) || s.messages.some((m) => m.role === "tool" && /output removed to save context/.test(String(m.content))), "the history was pruned or summarized");
     assertBound(provider.requests);
   });
+
+  it("are all kept after an edit where the endpoint doesn't bind them: DeepSeek's needs them back, and checks no prefix", async () => {
+    // Probed 2026-12-06: DeepSeek's Anthropic endpoint takes a request without them only for tool calls it still knows;
+    // otherwise (a session carried on later) it refuses one: "content[].thinking … must be passed back to the API".
+    const everyTurnThinks = (requests: readonly ModelRequest[]) =>
+      requests.forEach((request, k) => {
+        if (!request.tools.length) return;
+        const turns = request.messages.filter((m) => m.role === "assistant");
+        assert.ok(turns.every((m) => m.role === "assistant" && m.thinking?.length), `request ${k} lost a thinking block`);
+      });
+    for (let i = 0; i < 6; i++) writeFileSync(join(dir.path, `pic${i}.png`), png(8, 8));
+    const images = thinker((k) => (k < 6 ? { toolCalls: [{ id: `look${k}`, name: "read", arguments: { path: `pic${k}.png` } }] } : { text: "Six images seen." }), false);
+    const s = session(images, 128_000, { images: true });
+    assert.equal((await s.run("Look at the six pictures.")).status, "done");
+    assert.ok(s.messages.some((m) => m.role === "tool" && /dropped from the conversation/.test(String(m.content))), "an image was dropped");
+    everyTurnThinks(images.requests);
+    let calls = 0;
+    const outputs = thinker((k, r) => (r.tools.length === 0 ? { text: "SUMMARY" } : ++calls <= 8 ? { toolCalls: [{ id: `big${k}`, name: "bash", arguments: { command: "seq 100000 101200" } }] } : { text: "done" }), false);
+    const t = session(outputs, 12_000);
+    assert.equal((await t.run("Print a lot.")).status, "done");
+    assert.ok(outputs.requests.some((r) => r.tools.length === 0) || t.messages.some((m) => m.role === "tool" && /output removed/.test(String(m.content))), "pruned or summarized");
+    everyTurnThinks(outputs.requests);
+  });
 });
 
 describe("a session", () => {
@@ -318,12 +343,13 @@ describe("a session", () => {
     assert.deepEqual(second.counters, newCounters());
   });
 
-  it("carries on from another's snapshot, without its thinking blocks, and only before a run of its own", async () => {
+  it("carries on from another's snapshot, its thinking dropped where the endpoint binds it, kept where it needs it, and only before a run of its own", async () => {
     const first = session(stub(() => ({ text: "noted", thinking: [{ type: "thinking", thinking: "remember it", signature: "sig" }] })));
     await first.run("remember 42");
     const snapshot = first.snapshot();
     assert.ok(snapshot.messages.some((m) => m.role === "assistant" && m.thinking?.length), "the snapshot has what the session had");
-    const provider = stub(() => ({ text: "42" }));
+    // Anthropic's API binds a block to everything before it, and the model reading it now may not be the one that wrote it.
+    const provider = { ...stub(() => ({ text: "42" })), bindsThinking: true };
     const second = session(provider);
     second.restore(snapshot);
     snapshot.messages.length = 0;
@@ -335,6 +361,13 @@ describe("a session", () => {
       "the conversation so far (a copy: emptying the snapshot changed nothing), then the new request",
     );
     assert.ok(sent.every((m) => m.role !== "assistant" || !m.thinking), "thinking blocks aren't sent back to a model that may not have written them");
+    // DeepSeek's Anthropic endpoint refuses a turn without its block once it no longer knows its tool calls, as in a
+    // session carried on later: there they are kept.
+    const keeping = stub(() => ({ text: "42" }));
+    const third = session(keeping);
+    third.restore(first.snapshot());
+    await third.run("what was it?");
+    assert.ok(keeping.requests[0]!.messages.some((m) => m.role === "assistant" && m.thinking?.length), "kept where the endpoint doesn't bind them");
     assert.throws(() => second.restore(first.snapshot()), /only before its first run/);
   });
 
