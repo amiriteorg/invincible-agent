@@ -4,7 +4,7 @@
  * most of the bulk and can be re-run); if that isn't enough, the model summarizes the older turns and the history
  * becomes the request, the summary and the latest turns.
  */
-import type { ChatMessage } from "../providers/types.ts";
+import type { ChatMessage, ImageBlock } from "../providers/types.ts";
 import { formatInt, truncateMiddle } from "../util/text.ts";
 
 export class TokenEstimator {
@@ -27,6 +27,32 @@ export class TokenEstimator {
   }
 }
 
+/**
+ * An image's share of the window, in characters at the starting ratio: the tokens a model bills for it (about one per
+ * 750 pixels, at most about 1,600 as providers scale large images down), not its base64, which is never counted.
+ */
+export const imageChars = (image: ImageBlock): number => Math.ceil(Math.min(1600, Math.max(85, (image.width * image.height) / 750)) / 0.3);
+
+const DROPPED_IMAGE = "[the image was dropped from the conversation to save context; read the file again to see it]";
+
+/** Drops the images of all but the latest `keep` from the history, with a note in their place. Returns how many. */
+export function dropOldImages(messages: ChatMessage[], keep: number): number {
+  let seen = 0;
+  let dropped = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!;
+    if (m.role !== "tool" || !m.images?.length) continue;
+    if (seen + m.images.length <= keep) {
+      seen += m.images.length;
+      continue;
+    }
+    const { images, ...rest } = m;
+    dropped += images.length;
+    messages[i] = { ...rest, content: `${m.content}\n${DROPPED_IMAGE}` };
+  }
+  return dropped;
+}
+
 export function messageChars(m: ChatMessage): number {
   if (m.role === "assistant") {
     let n = m.content.length + 20;
@@ -35,7 +61,7 @@ export function messageChars(m: ChatMessage): number {
     for (const t of m.thinking ?? []) n += (t.thinking?.length ?? 0) + (t.data?.length ?? 0);
     return n;
   }
-  return m.content.length + 20;
+  return m.content.length + 20 + (m.role === "tool" ? (m.images ?? []).reduce((n, image) => n + imageChars(image), 0) : 0);
 }
 
 export const historyChars = (messages: readonly ChatMessage[]): number => messages.reduce((n, m) => n + messageChars(m), 0);
@@ -51,6 +77,13 @@ export function pruneToolResults(messages: ChatMessage[], keep: number): { prune
   let saved = 0;
   for (const i of old) {
     const m = messages[i]!;
+    if (m.role === "tool" && m.images?.length) {
+      const { images, ...rest } = m;
+      saved += images.reduce((n, image) => n + imageChars(image), 0);
+      messages[i] = { ...rest, content: `${m.content}\n${DROPPED_IMAGE}` };
+      pruned++;
+      continue;
+    }
     if (m.role !== "tool" || m.content.length <= 600 || m.content.startsWith("[output removed")) continue;
     const note = `[output removed to save context: ${m.name} returned ${formatInt(m.content.length)} characters here; run it again if you need it]`;
     saved += m.content.length - note.length;
@@ -71,7 +104,8 @@ export function renderTranscript(messages: readonly ChatMessage[], maxChars: num
       for (const c of m.toolCalls ?? []) lines.push(`CALL ${c.name} ${truncateMiddle(c.arguments, 800).text}`);
       if (lines.length) parts.push(lines.join("\n"));
     } else {
-      parts.push(`RESULT of ${m.name}${m.isError ? " (error)" : ""}:\n${truncateMiddle(m.content, 2000).text}`);
+      const images = m.images?.length ? `\n[${m.images.length === 1 ? "1 image" : `${m.images.length} images`}]` : "";
+      parts.push(`RESULT of ${m.name}${m.isError ? " (error)" : ""}:\n${truncateMiddle(m.content, 2000).text}${images}`);
     }
   }
   return truncateMiddle(parts.join("\n\n"), maxChars).text;

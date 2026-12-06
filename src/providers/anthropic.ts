@@ -35,7 +35,11 @@ export function toAnthropicMessages(messages: readonly ChatMessage[]): Anthropic
   for (const m of messages) {
     if (m.role === "user") push("user", [{ type: "text", text: m.content.trim() ? m.content : "(empty)" }]);
     else if (m.role === "tool") {
-      push("user", [{ type: "tool_result", tool_use_id: m.toolCallId, content: m.content || "(no output)", ...(m.isError ? { is_error: true } : {}) }]);
+      const text = m.content || "(no output)";
+      const content = m.images?.length
+        ? [{ type: "text", text }, ...m.images.map((image) => ({ type: "image", source: { type: "base64", media_type: image.mediaType, data: image.data } }))]
+        : text;
+      push("user", [{ type: "tool_result", tool_use_id: m.toolCallId, content, ...(m.isError ? { is_error: true } : {}) }]);
     } else {
       const blocks: Block[] = (m.thinking ?? []).map((t) => ({ ...t }) as Block);
       if (m.content.trim()) blocks.push({ type: "text", text: m.content });

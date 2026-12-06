@@ -247,6 +247,23 @@ describe("OpenAI-compatible provider", () => {
     ]);
   });
 
+  it("sends a tool result's images as image parts after its text", () => {
+    const image = { mediaType: "image/png" as const, data: "iVBORw0K", width: 2, height: 2 };
+    const messages = toOpenAIMessages("sys", [
+      { role: "user", content: "look" },
+      { role: "assistant", content: "", toolCalls: [{ id: "c1", name: "read", arguments: '{"path":"a.png"}' }] },
+      { role: "tool", toolCallId: "c1", name: "read", content: "a.png: a 2×2 PNG image", images: [image] },
+    ]);
+    assert.deepEqual(messages[3], {
+      role: "tool",
+      tool_call_id: "c1",
+      content: [
+        { type: "text", text: "a.png: a 2×2 PNG image" },
+        { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0K" } },
+      ],
+    });
+  });
+
   it("reads usage in its several dialects", () => {
     assert.deepEqual(openAIUsage({ prompt_tokens: 100, completion_tokens: 10, prompt_cache_hit_tokens: 60 }), { inputTokens: 40, cacheReadTokens: 60, cacheWriteTokens: 0, outputTokens: 10, reasoningTokens: 0 });
     assert.deepEqual(openAIUsage({ prompt_tokens: 100, completion_tokens: 10, completion_tokens_details: { reasoning_tokens: 4 }, cost: 0.0012 }), {
@@ -334,6 +351,24 @@ describe("Anthropic provider", () => {
       ["tool_result", "tool_result", "text"],
     );
     assert.equal(out[2]!.content[0]!.is_error, true);
+  });
+
+  it("sends a tool result's images as image blocks inside it, after its text", () => {
+    const out = toAnthropicMessages([
+      { role: "user", content: "look" },
+      { role: "assistant", content: "", toolCalls: [{ id: "a", name: "read", arguments: '{"path":"a.jpg"}' }] },
+      { role: "tool", toolCallId: "a", name: "read", content: "a.jpg: a 2×2 JPEG image", images: [{ mediaType: "image/jpeg", data: "/9j/4AAQ", width: 2, height: 2 }] },
+    ]);
+    assert.deepEqual(out[2]!.content, [
+      {
+        type: "tool_result",
+        tool_use_id: "a",
+        content: [
+          { type: "text", text: "a.jpg: a 2×2 JPEG image" },
+          { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "/9j/4AAQ" } },
+        ],
+      },
+    ]);
   });
 
   it("reads a prompt too long, sent inside the stream, as a context overflow", async () => {
