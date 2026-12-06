@@ -213,7 +213,9 @@ describe("terminal tools", { skip: noPty }, () => {
       }
     };
     assert.deepEqual(pids.map(alive), [true, true]);
-    await call("terminal_close", { id });
+    const closed = await call("terminal_close", { id });
+    // The helper put the program in a session of its own, so the close reached the whole session, not the fallback.
+    assert.doesNotMatch(closed.content, /confirmed/);
     await new Promise((r) => setTimeout(r, 300));
     assert.deepEqual(pids.map(alive), [false, false], `still alive: ${pids.filter(alive).join(", ")}`);
   });
