@@ -41,8 +41,9 @@ Run:
   --cwd <dir>                the working directory (default: the current one)
   --max-turns <n>            model turns at most (default 200)
   --timeout <seconds>        time limit for the run (default: none)
-  --max-budget-usd <usd>     spend ceiling for the run: it stops, exit 1, before a model request whose most cost
-                             could take the total past this; needs the model's price (default: none)
+  --max-budget-usd <usd>     spend ceiling: a run stops, exit 1, before a model request whose most cost could take
+                             the total past it (in ACP, each session's unless its client sets one); needs the
+                             model's price (default: none)
   --allow-outside            let the file tools read and write outside the working directory
   --pass-env <NAME>          let the shell see this key variable; by default the key in use and every key
                              variable known for a provider are hidden from commands (repeatable; env
@@ -90,7 +91,6 @@ async function main(argv: string[]): Promise<number> {
     if (values.prompt !== undefined) throw new UsageError("-p doesn't go with acp: in ACP mode the client sends the prompts.");
     if (values.json) process.stderr.write(`${NAME}: --json is ignored in ACP mode (stdout carries the protocol).\n`);
     if (values["mcp-config"]?.length) throw new UsageError("--mcp-config is for headless runs: in ACP mode the client names each session's MCP servers.");
-    if (values["max-budget-usd"] !== undefined) throw new UsageError("--max-budget-usd is for headless runs: ACP sessions have no spend ceiling.");
     const config = resolveConfig(cli);
     const { runAcp } = await import("./acp.ts");
     return runAcp({ ...config, json: false });
