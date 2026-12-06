@@ -105,7 +105,7 @@ error saying what to do instead: a thinking budget on Claude 4.7 and later (they
 model that always thinks (Claude Opus 5.5, Fable), or an effort level the model doesn't have. Models the agent doesn't
 know, newer Claude ones included, get the settings as given.
 
-Tuning, by environment only: `INVINCIBLE_AGENT_BASH_TIMEOUT` (a command's default timeout, 120 s),
+Tuning, by environment only: `INVINCIBLE_AGENT_FINAL_CHECK=off` (see below), `INVINCIBLE_AGENT_BASH_TIMEOUT` (a command's default timeout, 120 s),
 `INVINCIBLE_AGENT_RETRY_MAX_WAIT` (the longest single retry wait, 60 s), `INVINCIBLE_AGENT_RETRY_BUDGET` (all retry
 waits of one model call, 600 s), `INVINCIBLE_AGENT_RETRY_ATTEMPTS` (10), `INVINCIBLE_AGENT_RETRY_BASE` (the first
 backoff, 2 s), `INVINCIBLE_AGENT_STREAM_IDLE_TIMEOUT` (give up on a silent response, 300 s), and
@@ -132,7 +132,7 @@ an error the retries couldn't fix, a refusal, cancelled); `2` a usage error, fou
 | `tool_result` | `turn`, `id`, `name`, `is_error`, `exit_code`? (bash), `content` (what the model was told), `ms` |
 | `usage` | `turn`, `input_tokens` (not cached), `cache_read_tokens`, `cache_write_tokens`, `output_tokens`, `reasoning_tokens`, `cost_usd` (null when the price isn't known) |
 | `retry` | `turn`, `attempt`, `wait_ms`, `kind` (`rate_limit`, `server`, `network`, `stream`, `timeout`), `status`?, `reason` |
-| `notice` | `turn`, `kind`, `message`: compaction, a nudge, half the time limit used (`half_time`), tool calls read from text, max_tokens lowered, background jobs left running, an MCP server left out (`mcp`) … |
+| `notice` | `turn`, `kind`, `message`: compaction, a nudge, half the time limit used (`half_time`), the final check (`final_check`), tool calls read from text, max_tokens lowered, background jobs left running, an MCP server left out (`mcp`) … |
 | `plan` | `turn`, `items` (`text`, `status`: `pending`, `in_progress`, `completed`) |
 | `final` | `status` (`done`, `max_turns`, `timeout`, `cancelled`, `error`, `refusal`), `exit_code`, `summary`, `error`?, `turns`, `usage`, `cost_usd`, `cost_source` (`table`, `env`, `provider` or `unknown`), `counters`, `elapsed_ms`, `reasoning` (as in `start`) |
 
@@ -152,6 +152,11 @@ it again as input.
 `model_response` (the model's text, reasoning and raw tool calls), each with `seq` and `t_ms`. Given the same model
 replies and tool output, two transcripts differ only in `t_ms`, `ms` and `elapsed_ms`. It is written readable by its
 owner only (mode 0600), since it holds command output and file contents.
+
+**The final check:** when a headless run that used tools first means to finish, the model is asked once to check its
+result the way the task's checker will, one requirement at a time: the task's exact wording, its outputs read back as a
+program would parse them, fresh inputs when the checker may bring its own, defaults left alone, nothing retyped by hand.
+It is skipped with under two minutes or three turns left, and `INVINCIBLE_AGENT_FINAL_CHECK=off` turns it off.
 
 **Background processes** started with `run_in_background` outlive a headless run (a server the task asked for must
 still be up when the task is checked); a `notice` of kind `background_jobs` lists them before `final`. A command run in
