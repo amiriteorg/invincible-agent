@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Set up (or check) the benchmark rig on Ultra, or any Linux host with Docker. Idempotent: run it
+# again after pulling a new rig commit; it only changes what is missing or out of date.
+#
+#   bench/setup-ultra.sh [--prefetch-images] [--relock]
+#
+#   --prefetch-images  pull every Terminal-Bench 2.0 task image now, one at a time, while no CI job
+#                      runs (Docker Hub allows 100 anonymous pulls an hour; there are 89 images)
+#   --relock           re-resolve bench/requirements.lock from bench/requirements.in (maintainers)
+#
+# Everything lives under BENCH_ROOT (default /srv/invincible-bench, root-owned, mode 700):
+#   tools/   uv-managed Python 3.13 and the Harbor venv      cache/  uv cache, harness downloads
+#   home/    HOME for Harbor (task cache, config)            jobs/   Harbor job output
+#   results/ run summaries (JSON, Markdown, index.md)        logs/   run logs
+#   src/     invincible-agent checkout used for its builds   state/  setup state, pulled-image list
+# Nothing is written to root's home or to the system Python. Model keys are not touched here.
+set -euo pipefail
+
+RIG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BENCH_ROOT="${BENCH_ROOT:-/srv/invincible-bench}"
+PYTHON_VERSION=3.13
+VENV="$BENCH_ROOT/tools/venv"
+DATASET="terminal-bench@2.0"
+PREFETCH=0 RELOCK=0
+
+log() { printf '[setup %s] %s\n' "$(date -u +%H:%M:%SZ)" "$*"; }
+die() { printf '[setup] error: %s\n' "$*" >&2; exit 1; }
+
+for arg in "$@"; do
+  case $arg in
+    --prefetch-images) PREFETCH=1 ;;
+    --relock) RELOCK=1 ;;
+    -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"; exit 0 ;;
+    *) die "unknown option: $arg" ;;
+  esac
+done
+
+[[ $(id -u) -eq 0 ]] || die "run as root"
+for cmd in docker git pgrep ionice nice curl; do
+  command -v "$cmd" >/dev/null || die "$cmd is required"
+done
+docker info >/dev/null 2>&1 || die "the Docker daemon is not reachable"
+command -v uv >/dev/null || die "uv is required: https://docs.astral.sh/uv/getting-started/installation/"
+log "uv $(uv --version | awk '{print $2}'), docker $(docker version --format '{{.Server.Version}}')"
+
+# Directories --------------------------------------------------------------------------------
+install -d -m 0700 -o root -g root "$BENCH_ROOT"
+for d in tools cache home jobs results logs src state; do install -d -m 0700 "$BENCH_ROOT/$d"; done
+
+# uv keeps its cache, its Python builds and their links inside the rig.
+export UV_CACHE_DIR="$BENCH_ROOT/cache/uv"
+export UV_PYTHON_INSTALL_DIR="$BENCH_ROOT/tools/python"
+export UV_PYTHON_BIN_DIR="$BENCH_ROOT/tools/bin"
+export UV_PYTHON_PREFERENCE=only-managed
+export UV_NO_PROGRESS=1
+LOWPRI=(nice -n 19 ionice -c 3)
+
+# Python and Harbor ---------------------------------------------------------------------------
+if (( RELOCK )); then
+  log "re-resolving requirements.lock for Python $PYTHON_VERSION on x86_64 Linux"
+  "${LOWPRI[@]}" uv pip compile --quiet --python-version "$PYTHON_VERSION" \
+    --python-platform x86_64-unknown-linux-gnu --generate-hashes \
+    --output-file "$RIG_DIR/requirements.lock" "$RIG_DIR/requirements.in"
+fi
+"${LOWPRI[@]}" uv python install --no-bin "$PYTHON_VERSION" >/dev/null
+if [[ ! -x $VENV/bin/python ]]; then
+  log "creating $VENV"
+  "${LOWPRI[@]}" uv venv --quiet --python "$PYTHON_VERSION" "$VENV"
+fi
+"${LOWPRI[@]}" uv pip sync --quiet --require-hashes --python "$VENV/bin/python" "$RIG_DIR/requirements.lock"
+HARBOR_VERSION=$("$VENV/bin/harbor" --version 2>/dev/null | tail -n 1)
+log "Harbor $HARBOR_VERSION in $VENV"
+
+# The rig's own package must import inside Harbor's Python.
+PYTHONPATH="$RIG_DIR" "$VENV/bin/python" -c '
+import invbench.ci_gate, invbench.summarize, invbench.redact
+import invbench.agents.droid, invbench.agents.dsh, invbench.agents.invincible' \
+  || die "the rig's Harbor adapters do not import; see the error above"
+
+# Dataset -------------------------------------------------------------------------------------
+export HOME="$BENCH_ROOT/home" HARBOR_TELEMETRY=off
+log "caching $DATASET task definitions (pinned in bench/datasets/registry.json)"
+"${LOWPRI[@]}" "$VENV/bin/harbor" datasets download "$DATASET" --cache \
+  --registry-path "$RIG_DIR/datasets/registry.json" >/dev/null
+n_tasks=$(find "$HOME/.cache/harbor/tasks" -mindepth 2 -maxdepth 2 -type d | wc -l)
+log "$n_tasks task definitions cached under $HOME/.cache/harbor/tasks"
+
+# Task images (optional) -----------------------------------------------------------------------
+if (( PREFETCH )); then
+  mapfile -t images < <(grep -rhoE '^docker_image *= *"[^"]+"' "$HOME/.cache/harbor/tasks" \
+    | sed -E 's/.*"([^"]+)"/\1/' | sort -u)
+  log "prefetching ${#images[@]} task images"
+  for image in "${images[@]}"; do
+    if docker image inspect "$image" >/dev/null 2>&1; then continue; fi
+    while pgrep -x Runner.Worker >/dev/null; do
+      log "CI job running; pausing image pulls for 60s"; sleep 60
+    done
+    "${LOWPRI[@]}" docker pull --quiet "$image" >/dev/null
+    grep -qxF "$image" "$BENCH_ROOT/state/images.txt" 2>/dev/null || echo "$image" >>"$BENCH_ROOT/state/images.txt"
+    log "pulled $image"
+  done
+fi
+
+log "ready: $BENCH_ROOT (run: bench/run.sh oracle none --tasks 5)"

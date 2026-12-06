@@ -1,0 +1,27 @@
+{
+  "_comment": "List prices the summary uses to price token counts. USD per 1M tokens. Update with a dated source when a provider changes them.",
+  "models": {
+    "deepseek/deepseek-flash": {
+      "source": "https://api-docs.deepseek.com/quick_start/pricing (read 2026-12-06)",
+      "aliases": ["deepseek/deepseek-v4-flash"],
+      "schedule": "deepseek",
+      "peak": {"input_cache_hit": 0.006, "input_cache_miss": 0.30, "output": 1.20},
+      "off_peak": {"input_cache_hit": 0.003, "input_cache_miss": 0.15, "output": 0.60}
+    },
+    "deepseek/deepseek-v4-pro": {
+      "source": "https://api-docs.deepseek.com/quick_start/pricing (read 2026-12-06)",
+      "aliases": [],
+      "schedule": "deepseek",
+      "peak": {"input_cache_hit": 0.044, "input_cache_miss": 1.32, "output": 3.96},
+      "off_peak": {"input_cache_hit": 0.022, "input_cache_miss": 0.66, "output": 1.98}
+    }
+  },
+  "schedules": {
+    "deepseek": {
+      "source": "https://api-docs.deepseek.com/quick_start/pricing (read 2026-12-06)",
+      "peak_weekdays": [0, 1, 2, 3, 4],
+      "peak_hours_utc": [[1, 4], [6, 10]],
+      "note": "Peak is 01:00-04:00 and 06:00-10:00 UTC, Monday to Friday, except Chinese public holidays (not modelled: a holiday weekday is priced as peak, an overestimate)."
+    }
+  }
+}

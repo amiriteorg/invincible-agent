@@ -1,0 +1,115 @@
+"""Token usage from harness output, in Harbor's convention (input tokens include cached ones).
+
+Standard library only, so it can be tested without Harbor.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterable, Iterator
+
+
+def iter_json_lines(path: Path) -> Iterator[dict[str, Any]]:
+    """Yield the JSON objects in a JSON-lines file, skipping anything else."""
+    if not path.is_file():
+        return
+    with path.open(encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict):
+                yield obj
+
+
+@dataclass
+class Usage:
+    """Token totals with Harbor's convention: ``input`` includes cached input."""
+
+    input: int = 0
+    cache_read: int = 0
+    output: int = 0
+    seen: bool = False
+
+    def add(self, other: "Usage") -> None:
+        self.input += other.input
+        self.cache_read += other.cache_read
+        self.output += other.output
+        self.seen = self.seen or other.seen
+
+
+def _int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+# camelCase spellings (DeepSeek Harness, AI SDK) mapped to the snake_case names below.
+_CAMEL = {
+    "inputTokens": "input_tokens",
+    "outputTokens": "output_tokens",
+    "cacheReadTokens": "cache_read_tokens",
+    "cacheReadInputTokens": "cache_read_input_tokens",
+    "cacheWriteTokens": "cache_write_tokens",
+    "cacheCreationInputTokens": "cache_creation_input_tokens",
+    "promptTokens": "prompt_tokens",
+    "completionTokens": "completion_tokens",
+}
+
+
+def usage_from_dict(usage: dict[str, Any]) -> Usage | None:
+    """Read one usage block in Anthropic, OpenAI/DeepSeek or camelCase field names.
+
+    Anthropic style (input_tokens, cache_read_input_tokens, cache_creation_input_tokens) counts
+    cached input separately; OpenAI style (prompt_tokens, with prompt_tokens_details.cached_tokens
+    or DeepSeek's prompt_cache_hit_tokens) includes it. camelCase blocks such as DeepSeek
+    Harness's {inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens} follow the
+    Anthropic split. All become Harbor's convention.
+    """
+    if not isinstance(usage, dict):
+        return None
+    if any(key in usage for key in _CAMEL):
+        usage = {_CAMEL.get(key, key): value for key, value in usage.items()}
+    if "prompt_tokens" in usage or "completion_tokens" in usage:
+        details = usage.get("prompt_tokens_details") or {}
+        cached = _int(usage.get("prompt_cache_hit_tokens")) or _int(details.get("cached_tokens"))
+        return Usage(
+            input=_int(usage.get("prompt_tokens")),
+            cache_read=cached,
+            output=_int(usage.get("completion_tokens")),
+            seen=True,
+        )
+    if "input_tokens" in usage or "output_tokens" in usage:
+        cache_read = _int(usage.get("cache_read_input_tokens")) or _int(
+            usage.get("cache_read_tokens")
+        )
+        cache_write = _int(usage.get("cache_creation_input_tokens")) or _int(
+            usage.get("cache_write_tokens")
+        )
+        return Usage(
+            input=_int(usage.get("input_tokens")) + cache_read + cache_write,
+            cache_read=cache_read,
+            output=_int(usage.get("output_tokens")),
+            seen=True,
+        )
+    return None
+
+
+def find_usage_blocks(obj: Any) -> Iterable[dict[str, Any]]:
+    """Every dict stored under a ``usage`` key anywhere inside ``obj``."""
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            if key == "usage" and isinstance(value, dict):
+                yield value
+            else:
+                yield from find_usage_blocks(value)
+    elif isinstance(obj, list):
+        for item in obj:
+            yield from find_usage_blocks(item)

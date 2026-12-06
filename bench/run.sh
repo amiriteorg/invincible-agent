@@ -1,0 +1,278 @@
+#!/usr/bin/env bash
+# Run one coding-agent harness on Terminal-Bench 2.0 through Harbor, and record the result.
+#
+#   bench/run.sh <harness> <model> [--tasks N] [options] [-- <extra harbor run args>]
+#
+# Harnesses: oracle nop terminus-2 claude-code opencode goose droid dsh invincible-agent
+# Model:     provider/model, e.g. deepseek/deepseek-flash. Use "none" for oracle and nop.
+#
+# Options:
+#   --tasks N          run the first N tasks of bench/datasets/terminal-bench-2.0.order (default: all 89)
+#   --task NAME        run this task; repeatable, replaces --tasks
+#   --concurrency C    tasks at once, 1..4 (default and host maximum: 4)
+#   --job-name NAME    Harbor job name (default: <UTC time>__<harness>__<model>__<tasks>)
+#   --agent-ref REF    invincible-agent only: git ref of amiriteorg/invincible-agent to build (default: core)
+#   --agent-package F  invincible-agent only: install this npm tarball instead of building --agent-ref
+#   --dry-run          resolve the job and the model routing; start nothing
+#   --no-wait          exit 75 instead of waiting while a CI job runs
+#   -h, --help         show this help
+#
+# Records: <BENCH_ROOT>/jobs/<job>/ (Harbor's full output), <BENCH_ROOT>/results/<job>.json and .md,
+# and <BENCH_ROOT>/results/index.md (every run). Run as root on the rig host after setup-ultra.sh.
+# Environment: BENCH_ROOT (default /srv/invincible-bench), INVBENCH_KEY_DIR (default
+# /root/invincible-bench/keys; one file per provider, e.g. keys/deepseek, read only by this script).
+set -euo pipefail
+
+RIG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$RIG_DIR/.." && pwd)"
+BENCH_ROOT="${BENCH_ROOT:-/srv/invincible-bench}"
+KEY_DIR="${INVBENCH_KEY_DIR:-/root/invincible-bench/keys}"
+VENV="$BENCH_ROOT/tools/venv"
+HARBOR="$VENV/bin/harbor"
+DATASET="terminal-bench@2.0"
+REGISTRY="$RIG_DIR/datasets/registry.json"
+ORDER_FILE="$RIG_DIR/datasets/terminal-bench-2.0.order"
+LABELS="$RIG_DIR/compose/labels.yaml"
+AGENT_REPO_URL="https://github.com/amiriteorg/invincible-agent.git"
+MAX_CONCURRENCY=4
+CI_POLL_SEC=60
+MIN_FREE_GB=50
+
+log() { printf '[run %s] %s\n' "$(date -u +%H:%M:%SZ)" "$*" >&2; }
+die() { printf '[run] error: %s\n' "$1" >&2; exit "${2:-2}"; }
+usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"; }
+
+# ------------------------------------------------------------------------------------ arguments
+if [[ $# -ge 1 && ( $1 == -h || $1 == --help ) ]]; then usage; exit 0; fi
+[[ $# -ge 2 ]] || { usage >&2; exit 2; }
+HARNESS=$1 MODEL=$2
+shift 2
+TASKS="" CONCURRENCY=$MAX_CONCURRENCY JOB_NAME="" AGENT_REF="core" AGENT_PACKAGE="" DRY_RUN=0 WAIT=1
+TASK_NAMES=() EXTRA=()
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --tasks) TASKS=${2:?--tasks needs a value}; shift 2 ;;
+    --task) TASK_NAMES+=("${2:?--task needs a value}"); shift 2 ;;
+    --concurrency) CONCURRENCY=${2:?--concurrency needs a value}; shift 2 ;;
+    --job-name) JOB_NAME=${2:?--job-name needs a value}; shift 2 ;;
+    --agent-ref) AGENT_REF=${2:?--agent-ref needs a value}; shift 2 ;;
+    --agent-package) AGENT_PACKAGE=${2:?--agent-package needs a value}; shift 2 ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    --no-wait) WAIT=0; shift ;;
+    -h|--help) usage; exit 0 ;;
+    --) shift; EXTRA=("$@"); break ;;
+    *) die "unknown option: $1 (see --help)" ;;
+  esac
+done
+[[ -z $TASKS || $TASKS =~ ^[1-9][0-9]*$ ]] || die "--tasks needs a positive integer"
+if ! [[ $CONCURRENCY =~ ^[1-9][0-9]*$ ]] || (( CONCURRENCY > MAX_CONCURRENCY )); then
+  die "--concurrency must be 1..$MAX_CONCURRENCY (the host's limit)"
+fi
+
+# ------------------------------------------------------------------------------------ harness
+# shellcheck source=versions.env
+source "$RIG_DIR/versions.env"
+NEEDS_MODEL=1 ROUTE=native AGENT="" AGENT_ARGS=()
+case $HARNESS in
+  oracle)           AGENT=oracle NEEDS_MODEL=0 ;;
+  nop)              AGENT=nop NEEDS_MODEL=0 ;;
+  terminus-2)       AGENT=terminus-2 ;;
+  claude-code)      AGENT=claude-code ROUTE=anthropic
+                    AGENT_ARGS+=(--ak "version=$CLAUDE_CODE_VERSION") ;;
+  opencode)         AGENT=invbench.agents.opencode:OpenCode   # Harbor's opencode-v2, reasoning counted
+                    AGENT_ARGS+=(--ak "version=$OPENCODE_VERSION") ;;
+  goose)            AGENT=goose ROUTE=openai
+                    AGENT_ARGS+=(--ak "version=$GOOSE_VERSION") ;;
+  droid)            # Anthropic route: Droid's chat-completions provider drops DeepSeek's reasoning_content
+                    AGENT=invbench.agents.droid:Droid ROUTE=anthropic
+                    if [[ -n ${DROID_VERSION:-} ]]; then AGENT_ARGS+=(--ak "version=$DROID_VERSION"); fi ;;
+  dsh)              AGENT=invbench.agents.dsh:DeepSeekHarness
+                    AGENT_ARGS+=(--ak "version=$DSH_SDK_VERSION") ;;
+  invincible-agent) AGENT=invbench.agents.invincible:InvincibleAgent ROUTE=openai ;;
+  *) die "unknown harness '$HARNESS' (see --help)" ;;
+esac
+
+# ------------------------------------------------------------------------------------ model
+# Each provider: where its key lives on the host, the variable Harbor reads it from, and its
+# OpenAI-compatible and Anthropic-compatible endpoints. Add Kimi, Qwen, GLM here when needed.
+KEY_FILE="" KEY_ENV="" OPENAI_BASE="" ANTHROPIC_BASE=""
+if (( NEEDS_MODEL )); then
+  [[ $MODEL != none ]] || die "$HARNESS needs a model, e.g. deepseek/deepseek-flash"
+  [[ $MODEL == */* ]] || MODEL="${MODEL%%-*}/$MODEL"   # deepseek-flash -> deepseek/deepseek-flash
+  [[ $MODEL =~ ^[A-Za-z0-9][A-Za-z0-9._:@+/-]*$ ]] || die "model '$MODEL' has unexpected characters"
+  case ${MODEL%%/*} in
+    deepseek)
+      KEY_FILE="$KEY_DIR/deepseek" KEY_ENV=DEEPSEEK_API_KEY
+      OPENAI_BASE="https://api.deepseek.com" ANTHROPIC_BASE="https://api.deepseek.com/anthropic" ;;
+    *) die "provider '${MODEL%%/*}' is not set up in bench/run.sh yet (README: Adding a provider)" ;;
+  esac
+  case $ROUTE in
+    openai)    ROUTE_ARGS=(--api-format openai_chat_completions --base-url "$OPENAI_BASE") ;;
+    anthropic) ROUTE_ARGS=(--api-format anthropic_messages --base-url "$ANTHROPIC_BASE") ;;
+    *)         ROUTE_ARGS=() ;;
+  esac
+else
+  [[ $MODEL == none ]] || log "$HARNESS uses no model; ignoring '$MODEL'"
+  MODEL=none ROUTE_ARGS=()
+fi
+
+# ------------------------------------------------------------------------------------ tasks
+TASK_ARGS=() TASK_LABEL=all
+if (( ${#TASK_NAMES[@]} )); then
+  for t in "${TASK_NAMES[@]}"; do TASK_ARGS+=(-i "$t"); done
+  TASK_LABEL="named${#TASK_NAMES[@]}"
+elif [[ -n $TASKS ]]; then
+  mapfile -t picked < <(grep -v -e '^#' -e '^[[:space:]]*$' "$ORDER_FILE" | head -n "$TASKS")
+  (( ${#picked[@]} == TASKS )) || die "--tasks $TASKS: the order file lists only ${#picked[@]} tasks"
+  for t in "${picked[@]}"; do TASK_ARGS+=(-i "$t"); done
+  TASK_NAMES=("${picked[@]}") TASK_LABEL="t$TASKS"
+fi
+[[ -n $JOB_NAME ]] || JOB_NAME="$(date -u +%Y%m%dT%H%MZ)__${HARNESS}__${MODEL//\//-}__${TASK_LABEL}"
+[[ $JOB_NAME =~ ^[A-Za-z0-9._-]+$ ]] || die "job name may use only letters, digits, '.', '_' and '-'"
+JOB_DIR="$BENCH_ROOT/jobs/$JOB_NAME"
+[[ ! -e $JOB_DIR ]] || die "job $JOB_NAME already exists in $BENCH_ROOT/jobs"
+
+# ------------------------------------------------------------------------------------ host checks
+[[ $(id -u) -eq 0 ]] || die "run as root: the rig lives in $BENCH_ROOT (root-owned)"
+[[ -x $HARBOR ]] || die "Harbor is not installed in $VENV; run bench/setup-ultra.sh first"
+command -v pgrep >/dev/null || die "pgrep (procps) is required for the CI gate"
+free_gb=$(df --output=avail -BG "$BENCH_ROOT" | tail -n 1 | tr -dc '0-9')
+(( free_gb >= MIN_FREE_GB )) || die "only ${free_gb}G free under $BENCH_ROOT (need $MIN_FREE_GB)"
+
+ci_busy() {   # prints the reason and succeeds when CI work is running (same check as the plugin)
+  "$VENV/bin/python" -I -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from invbench.ci_gate import ci_busy
+reason = ci_busy()
+print(reason or "")
+sys.exit(0 if reason else 1)' "$RIG_DIR"
+}
+if (( ! DRY_RUN )); then
+  while reason=$(ci_busy); do
+    (( WAIT )) || die "CI is running ($reason); not starting" 75
+    log "CI is running ($reason); checking again in ${CI_POLL_SEC}s"
+    sleep "$CI_POLL_SEC"
+  done
+fi
+
+# ------------------------------------------------------------------------------------ invincible-agent build
+# Builds an npm tarball of the requested ref once per commit, in a throwaway node:22 container
+# (no Node on the host); the adapter installs that tarball in each task container.
+build_invincible_agent() {
+  local src="$BENCH_ROOT/src/invincible-agent" out sha
+  if [[ ! -d $src/.git ]]; then git clone --quiet "$AGENT_REPO_URL" "$src"; fi
+  git -C "$src" fetch --quiet --prune origin '+refs/heads/*:refs/remotes/origin/*'
+  sha=$(git -C "$src" rev-parse --verify --quiet "origin/$AGENT_REF^{commit}" \
+        || git -C "$src" rev-parse --verify --quiet "$AGENT_REF^{commit}") \
+    || die "invincible-agent: ref '$AGENT_REF' not found in $AGENT_REPO_URL"
+  git -C "$src" -c advice.detachedHead=false checkout --quiet --detach "$sha"
+  if [[ ! -f $src/package.json ]]; then
+    die "invincible-agent is not buildable at $AGENT_REF ($sha): no package.json yet. The adapter is ready (bench/invbench/agents/invincible.py); rerun once the CLI lands." 3
+  fi
+  out="$BENCH_ROOT/cache/invincible-agent/$sha"
+  if ! compgen -G "$out/*.tgz" >/dev/null; then
+    install -d -m 0700 "$out"
+    log "building invincible-agent $sha with npm in node:22-bookworm"
+    nice -n 19 ionice -c 3 docker run --rm --label "cc.invincible-bench.rig=amiriteorg/invincible-agent bench" \
+      --cpus 4 --memory 6g -v "$src:/src:ro" -v "$out:/out" node:22-bookworm bash -euo pipefail -c '
+        mkdir -p /build && cp -a /src/. /build/ && rm -rf /build/.git && cd /build
+        if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+        npm pack --pack-destination /out' >&2
+  fi
+  PACKAGE=$(compgen -G "$out/*.tgz" | head -n 1)
+  grep -qxF node:22-bookworm "$BENCH_ROOT/state/images.txt" 2>/dev/null \
+    || echo node:22-bookworm >>"$BENCH_ROOT/state/images.txt"
+  AGENT_ARGS+=(--ak "package=$PACKAGE" --ak "source_commit=$sha")
+  AGENT_COMMIT=$sha
+}
+AGENT_COMMIT=""
+if [[ $HARNESS == invincible-agent ]] && (( ! DRY_RUN )); then
+  if [[ -n $AGENT_PACKAGE ]]; then
+    [[ -f $AGENT_PACKAGE ]] || die "--agent-package: no such file: $AGENT_PACKAGE"
+    AGENT_PACKAGE=$(realpath "$AGENT_PACKAGE")
+    AGENT_ARGS+=(--ak "package=$AGENT_PACKAGE")
+    AGENT_COMMIT="package:$(sha256sum "$AGENT_PACKAGE" | cut -c1-16)"
+  else
+    build_invincible_agent
+  fi
+fi
+
+# ------------------------------------------------------------------------------------ key
+# The key goes from its file into this process's environment, and from there Harbor passes it to
+# the agent. It is never printed, never on a command line, never written outside the key folder.
+if (( NEEDS_MODEL )) && (( ! DRY_RUN )); then
+  [[ -r $KEY_FILE ]] || die "no key for ${MODEL%%/*}: $KEY_FILE is missing or unreadable"
+  IFS= read -r key_value <"$KEY_FILE" || true
+  key_value=${key_value//[[:space:]]/}            # a stray CR or space would break auth
+  [[ -n $key_value ]] || die "$KEY_FILE is empty"
+  printf -v "${KEY_ENV?}" '%s' "$key_value"
+  export "${KEY_ENV?}"
+  unset key_value
+elif (( NEEDS_MODEL )); then
+  export "${KEY_ENV}=dry-run-placeholder"
+fi
+
+# ------------------------------------------------------------------------------------ run
+export HOME="$BENCH_ROOT/home"          # Harbor's cache and config stay inside the rig
+export DOCKER_CONFIG="${DOCKER_CONFIG:-/root/.docker}"
+export HARBOR_TELEMETRY=off
+export PYTHONPATH="$RIG_DIR${PYTHONPATH:+:$PYTHONPATH}"
+export INVBENCH_JOB="$JOB_NAME"         # read by compose/labels.yaml
+
+CMD=("$HARBOR" run -d "$DATASET" --registry-path "$REGISTRY" -a "$AGENT"
+     --n-concurrent "$CONCURRENCY" --jobs-dir "$BENCH_ROOT/jobs" --job-name "$JOB_NAME"
+     --plugin invbench.ci_gate:CiGate --pk "poll_sec=$CI_POLL_SEC"
+     --extra-docker-compose "$LABELS" --yes -q)
+(( NEEDS_MODEL )) && CMD+=(-m "$MODEL")
+CMD+=("${ROUTE_ARGS[@]}" "${AGENT_ARGS[@]}" "${TASK_ARGS[@]}" "${EXTRA[@]}")
+(( DRY_RUN )) && CMD+=(--dry-run)
+
+install -d -m 0700 "$BENCH_ROOT/logs" "$BENCH_ROOT/results"
+LOG="$BENCH_ROOT/logs/$JOB_NAME.log"
+log "job $JOB_NAME: $HARNESS on $MODEL, ${TASK_LABEL} tasks, concurrency $CONCURRENCY"
+STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+set +e
+nice -n 19 ionice -c 3 "${CMD[@]}" 2>&1 | tee "$LOG"
+rc=${PIPESTATUS[0]}
+set -e
+FINISHED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+(( DRY_RUN )) && exit "$rc"
+[[ -d $JOB_DIR ]] || die "Harbor exited $rc without creating $JOB_DIR (log: $LOG)" "$((rc ? rc : 1))"
+
+# ------------------------------------------------------------------------------------ record
+if (( NEEDS_MODEL )); then
+  # Defence in depth: scrub the key from anything the run wrote, and say if it had to.
+  "$VENV/bin/python" -I "$RIG_DIR/invbench/redact.py" "$KEY_ENV" "$JOB_DIR" "$LOG"
+fi
+rig_commit=$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null || echo unknown)
+git -C "$REPO_DIR" diff --quiet HEAD -- bench 2>/dev/null || rig_commit="$rig_commit+dirty"
+"$VENV/bin/python" -I - "$JOB_DIR/invbench-run.json" "$HARNESS" "$AGENT" "$MODEL" "$ROUTE" \
+  "$DATASET" "$REGISTRY" "$TASK_LABEL" "$CONCURRENCY" "$("$HARBOR" --version 2>/dev/null | tail -n 1)" \
+  "$rig_commit" "$(hostname -s)" "$AGENT_COMMIT" "$STARTED" "$FINISHED" "$rc" <<'EOF'
+import json, sys
+(out, harness, agent, model, route, dataset, registry, tasks, concurrency, harbor_version,
+ rig_commit, host, agent_commit, started, finished, rc) = sys.argv[1:]
+with open(registry, encoding="utf-8") as fh:
+    dataset_commit = json.load(fh)[0]["tasks"][0]["git_commit_id"]
+record = {
+    "harness": harness, "harbor_agent": agent, "model": None if model == "none" else model,
+    "route": route, "dataset": dataset, "dataset_commit": dataset_commit,
+    "tasks_requested": tasks, "concurrency": int(concurrency), "harbor_version": harbor_version,
+    "rig_commit": rig_commit, "host": host, "agent_source_commit": agent_commit or None,
+    "started_utc": started, "finished_utc": finished, "harbor_exit_code": int(rc),
+}
+with open(out, "w", encoding="utf-8") as fh:
+    json.dump(record, fh, indent=2)
+EOF
+PYTHONPATH="$RIG_DIR" "$VENV/bin/python" -m invbench.summarize "$JOB_DIR" --out-dir "$BENCH_ROOT/results"
+
+# Remember which task images the rig has pulled onto this host (removal: README, "Cleaning up").
+IMAGES="$BENCH_ROOT/state/images.txt"
+touch "$IMAGES"
+while read -r image; do
+  if docker image inspect "$image" >/dev/null 2>&1 && ! grep -qxF "$image" "$IMAGES"; then
+    echo "$image" >>"$IMAGES"
+  fi
+done < <(grep -rhoE '^docker_image *= *"[^"]+"' "$HOME/.cache/harbor/tasks" | sed -E 's/.*"([^"]+)"/\1/' | sort -u)
+exit "$rc"
