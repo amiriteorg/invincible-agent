@@ -6,6 +6,7 @@
  */
 import { adaptiveCall, joinUrl, mapFinish, tokenCount, type Adaptable, type ProviderConfig } from "./common.ts";
 import { isContextOverflow, postStream, redact } from "./http.ts";
+import { anthropicReasoning } from "./reasoning.ts";
 import { ProviderError, type ChatMessage, type ModelRequest, type ModelResponse, type Provider, type StreamHandlers, type ThinkingBlock, type Usage } from "./types.ts";
 
 type Block = Record<string, unknown> & { type: string };
@@ -150,6 +151,7 @@ export class AnthropicProvider implements Provider {
       messages,
       ...(tools.length ? { tools } : {}),
       ...(this.state.temperature !== undefined ? { temperature: this.state.temperature } : {}),
+      ...(this.config.reasoning ? anthropicReasoning(this.config.reasoning, this.model, maxTokens) : {}),
     };
   }
 

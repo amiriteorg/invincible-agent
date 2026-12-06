@@ -94,7 +94,15 @@ invincible-agent acp --provider openai --base-url https://api.deepseek.com --mod
 | `--context-window <tokens>` | | The model's context window. Default: known models, else 128,000. |
 | `--max-output-tokens <n>` | | `max_tokens` of a reply. Default per model; lowered automatically if the endpoint refuses it. |
 | `--temperature <t>` | | Sampling temperature (default: the endpoint's own). |
+| `--thinking on\|off` | `INVINCIBLE_AGENT_THINKING` | The model's thinking. Chat Completions: DeepSeek's `thinking: {type: "enabled"\|"disabled"}`. Messages API: `{type: "adaptive"}` for Claude (`enabled` elsewhere), and to turn it off `{type: "disabled"}` (Claude Sonnet 5.5: `between_tools`). Default: the endpoint's own. |
+| `--effort <level>` | `INVINCIBLE_AGENT_EFFORT` | `low`, `medium`, `high`, `xhigh` or `max`: `output_config.effort` on the Messages API, `reasoning_effort` on Chat Completions (DeepSeek maps them to low, high and max). Default: the endpoint's own. |
+| `--thinking-budget <tokens>` | `INVINCIBLE_AGENT_THINKING_BUDGET` | Messages API: think with this budget (`{type: "enabled", budget_tokens}`, at least 1024, below `max_tokens`), on the Claude models that take one: 4.6 (deprecated there) and the older ones, which think only with a budget. DeepSeek ignores a budget. |
 | `--mode auto\|accept-edits\|ask` | `INVINCIBLE_AGENT_MODE` | ACP only: which actions ask the client's permission (default `auto`: none). |
+
+Reasoning settings are checked against the model before any call. A Claude model that would refuse one gets a usage
+error saying what to do instead: a thinking budget on Claude 4.7 and later (they take `--effort`), thinking off on a
+model that always thinks (Claude Opus 5.5, Fable), or an effort level the model doesn't have. Models the agent doesn't
+know, newer Claude ones included, get the settings as given.
 
 Tuning, by environment only: `INVINCIBLE_AGENT_BASH_TIMEOUT` (a command's default timeout, 120 s),
 `INVINCIBLE_AGENT_RETRY_MAX_WAIT` (the longest single retry wait, 60 s), `INVINCIBLE_AGENT_RETRY_BUDGET` (all retry
@@ -115,7 +123,7 @@ an error the retries couldn't fix, a refusal, cancelled); `2` a usage error, fou
 
 | `type` | Fields |
 |---|---|
-| `start` | `version`, `provider`, `model`, `base_url`, `cwd`, `max_turns`, `timeout_s`, `context_window`, `task` |
+| `start` | `version`, `provider`, `model`, `base_url`, `cwd`, `max_turns`, `timeout_s`, `context_window`, `reasoning` (`thinking`, `effort`, `budget_tokens`: what was asked, `null` where the endpoint's default applies), `task` |
 | `assistant` | `turn`, `text`, `reasoning`? |
 | `tool_call` | `turn`, `id`, `name`, `args`, `repairs`? (what was repaired in the call, in words) |
 | `tool_result` | `turn`, `id`, `name`, `is_error`, `exit_code`? (bash), `content` (what the model was told), `ms` |
@@ -123,7 +131,7 @@ an error the retries couldn't fix, a refusal, cancelled); `2` a usage error, fou
 | `retry` | `turn`, `attempt`, `wait_ms`, `kind` (`rate_limit`, `server`, `network`, `stream`, `timeout`), `status`?, `reason` |
 | `notice` | `turn`, `kind`, `message`: compaction, a nudge, tool calls read from text, max_tokens lowered, background jobs left running, an MCP server left out (`mcp`) … |
 | `plan` | `turn`, `items` (`text`, `status`: `pending`, `in_progress`, `completed`) |
-| `final` | `status` (`done`, `max_turns`, `timeout`, `cancelled`, `error`, `refusal`), `exit_code`, `summary`, `error`?, `turns`, `usage`, `cost_usd`, `cost_source` (`table`, `env`, `provider` or `unknown`), `counters`, `elapsed_ms` |
+| `final` | `status` (`done`, `max_turns`, `timeout`, `cancelled`, `error`, `refusal`), `exit_code`, `summary`, `error`?, `turns`, `usage`, `cost_usd`, `cost_source` (`table`, `env`, `provider` or `unknown`), `counters`, `elapsed_ms`, `reasoning` (as in `start`) |
 
 `counters` counts what went wrong and how it was handled: `tool_calls`, `tool_errors`, `tool_crashes`,
 `json_repaired`, `args_as_object`, `text_tool_calls`, `names_repaired`, `editor_translated`, `args_repaired`,

@@ -11,6 +11,7 @@ export function createProvider(config: AgentConfig): Provider {
     ...(config.apiKey ? { apiKey: config.apiKey } : {}),
     maxOutputTokens: config.maxOutputTokens,
     ...(config.temperature !== undefined ? { temperature: config.temperature } : {}),
+    reasoning: config.reasoning,
     retry: config.retry,
     idleTimeoutMs: config.idleTimeoutMs,
   };

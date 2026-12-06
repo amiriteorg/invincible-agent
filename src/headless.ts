@@ -18,6 +18,7 @@ import { ToolRegistry } from "./tools/registry.ts";
 import { ShellSession } from "./tools/shell.ts";
 import type { PermissionGate } from "./tools/types.ts";
 import { newCounters } from "./agent/events.ts";
+import { reasoningRecord } from "./providers/reasoning.ts";
 import { preview } from "./util/text.ts";
 import { VERSION } from "./version.ts";
 
@@ -111,6 +112,7 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     max_turns: config.maxTurns,
     timeout_s: config.timeoutS,
     context_window: config.contextWindow,
+    reasoning: reasoningRecord(config.reasoning),
     task,
   });
   for (const notice of mcp.notices) sink.emit({ type: "notice", turn: 0, kind: "mcp", message: notice });
@@ -159,6 +161,7 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     cost_source: result.costSource,
     counters: result.counters,
     elapsed_ms: result.elapsedMs,
+    reasoning: reasoningRecord(config.reasoning),
   });
   if (!config.json && result.summary) writeOut(`${result.summary}\n`);
   transcript?.close();

@@ -8,6 +8,7 @@
 import type { ToolSpec } from "../tools/registry.ts";
 import { adaptiveCall, joinUrl, mapFinish, tokenCount, type Adaptable, type ProviderConfig } from "./common.ts";
 import { isContextOverflow, postStream, redact } from "./http.ts";
+import { openAIReasoning } from "./reasoning.ts";
 import { ProviderError, type ChatMessage, type ModelRequest, type ModelResponse, type Provider, type StreamHandlers, type Usage } from "./types.ts";
 
 type OpenAIMessage =
@@ -106,6 +107,7 @@ export class OpenAIProvider implements Provider {
       ...(request.tools.length ? { tools: request.tools.map((t: ToolSpec) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } })) } : {}),
       max_tokens: maxTokens,
       ...(this.state.temperature !== undefined ? { temperature: this.state.temperature } : {}),
+      ...(this.config.reasoning ? openAIReasoning(this.config.reasoning) : {}),
     };
   }
 

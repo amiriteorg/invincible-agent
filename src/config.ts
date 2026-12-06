@@ -6,6 +6,7 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { readMcpConfigs, type McpServerConfig } from "./mcp/config.ts";
 import { modelInfo, type Price } from "./providers/models.ts";
+import { checkReasoning, EFFORTS, type Effort, type Reasoning } from "./providers/reasoning.ts";
 import { DEFAULT_RETRY, type RetryPolicy } from "./providers/retry.ts";
 import { sessionsDir } from "./sessions.ts";
 
@@ -27,6 +28,8 @@ export interface AgentConfig {
   contextWindow: number;
   maxOutputTokens: number;
   temperature: number | undefined;
+  /** Thinking, effort and a thinking budget: what's unset isn't sent. */
+  reasoning: Reasoning;
   price: Price | null;
   priceSource: "table" | "env" | "none";
   bashTimeoutS: number;
@@ -61,6 +64,9 @@ export interface CliValues {
   "context-window"?: string | undefined;
   "max-output-tokens"?: string | undefined;
   temperature?: string | undefined;
+  thinking?: string | undefined;
+  effort?: string | undefined;
+  "thinking-budget"?: string | undefined;
   json?: boolean | undefined;
   transcript?: string | undefined;
   mode?: string | undefined;
@@ -164,6 +170,23 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
   if (temperature !== undefined && (!Number.isFinite(temperature) || temperature < 0 || temperature > 2)) {
     throw new UsageError(`--temperature must be a number from 0 to 2, not "${values.temperature}".`);
   }
+  const maxOutputTokens = positiveInt("--max-output-tokens", values["max-output-tokens"]) ?? info.maxOutputTokens;
+  const thinking = (values.thinking ?? env.INVINCIBLE_AGENT_THINKING ?? "").trim().toLowerCase();
+  if (thinking && thinking !== "on" && thinking !== "off") throw new UsageError(`--thinking must be on or off, not "${thinking}".`);
+  const effort = (values.effort ?? env.INVINCIBLE_AGENT_EFFORT ?? "").trim().toLowerCase();
+  if (effort && !(EFFORTS as readonly string[]).includes(effort)) throw new UsageError(`--effort must be one of ${EFFORTS.join(", ")}, not "${effort}".`);
+  const budgetRaw = (values["thinking-budget"] ?? env.INVINCIBLE_AGENT_THINKING_BUDGET ?? "").trim();
+  const reasoning: Reasoning = {
+    thinking: thinking ? (thinking as "on" | "off") : null,
+    effort: effort ? (effort as Effort) : null,
+    budgetTokens: budgetRaw ? positiveInt("--thinking-budget", budgetRaw)! : null,
+  };
+  try {
+    warnings.push(...checkReasoning(reasoning, provider, model, host, maxOutputTokens));
+  } catch (error) {
+    throw new UsageError((error as Error).message);
+  }
+
   const mode = (values.mode ?? env.INVINCIBLE_AGENT_MODE ?? "auto").trim().toLowerCase();
   if (mode !== "auto" && mode !== "ask" && mode !== "accept-edits") throw new UsageError(`--mode must be auto, ask or accept-edits, not "${mode}".`);
 
@@ -208,8 +231,9 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     timeoutS: positiveNumber("--timeout", values.timeout) ?? null,
     allowOutside: values["allow-outside"] === true,
     contextWindow: positiveInt("--context-window", values["context-window"]) ?? info.contextWindow,
-    maxOutputTokens: positiveInt("--max-output-tokens", values["max-output-tokens"]) ?? info.maxOutputTokens,
+    maxOutputTokens,
     temperature,
+    reasoning,
     price: info.price,
     priceSource: info.priceSource,
     bashTimeoutS: Math.max(1, Math.round(seconds("INVINCIBLE_AGENT_BASH_TIMEOUT") ?? 120)),
