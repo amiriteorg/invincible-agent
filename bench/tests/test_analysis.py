@@ -74,5 +74,75 @@ class FailuresTest(unittest.TestCase):
         self.assertNotIn("| d |", out)
 
 
+def trial(job, task, *, passed=None, never_started=False, exc=None, agent_text=""):
+    """A finished trial: passed (True/False), or never started (setup failed, no agent run)."""
+    d = job / f"{task}__{abs(hash((job.name, task))) % 10**6}"
+    (d / "agent").mkdir(parents=True)
+    (d / "agent" / "log.txt").write_text(agent_text)
+    result = {
+        "task_name": task, "trial_name": d.name, "finished_at": "2026-12-06T09:00:00Z",
+        "started_at": "2026-12-06T08:00:00Z",
+        "agent_setup": {"started_at": "2026-12-06T08:00:10Z"},
+        "agent_execution": None if never_started else {"started_at": "2026-12-06T08:01:00Z"},
+        "verifier_result": None if never_started else {"rewards": {"reward": 1.0 if passed else 0.0}},
+        "exception_info": {"exception_type": exc or "AgentAuthenticationError",
+                           "exception_message": "Command failed (exit 1): set -euo pipefail; curl ...\nmore"}
+        if (never_started or exc) else None,
+    }
+    (d / "result.json").write_text(json.dumps(result))
+
+
+class InfraTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        self.main = root / "tb2-full-20261206__opencode__deepseek-deepseek-flash__all"
+        self.main.mkdir()
+        (self.main / "invbench-run.json").write_text(json.dumps({"harness": "opencode", "model": "deepseek/deepseek-flash"}))
+        trial(self.main, "a", passed=True)
+        trial(self.main, "b", passed=False)
+        trial(self.main, "c", never_started=True)
+        trial(self.main, "d", never_started=True)
+        trial(self.main, "qemu-startup", never_started=True, exc="NonZeroAgentExitCodeError")
+        trial(self.main, "e", passed=False, exc="AgentTimeoutError")      # the agent ran: not infra
+        trial(self.main, "f", passed=True,
+              agent_text="curl -s https://raw.githubusercontent.com/laude-institute/terminal-bench-2/main/f/tests/test_outputs.py")
+        self.rerun = root / "tb2-full-20261206-infra__opencode__deepseek-deepseek-flash__named2"
+        self.rerun.mkdir()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_lists_only_trials_whose_agent_never_started(self):
+        rows = analysis.never_started(self.main)
+        self.assertEqual(sorted(r["task"] for r in rows), ["c", "d", "qemu-startup"])
+        self.assertEqual({r["phase"] for r in rows}, {"harness install"})
+        out = analysis.infra([self.main], {"qemu-startup"})
+        self.assertIn("3 trials whose agent never started", out)
+        self.assertIn("| qemu-startup (excluded) |", out)
+        self.assertIn("`bench/run.sh opencode deepseek/deepseek-flash --task c --task d --job-name "
+                      "tb2-full-20261206-infra__opencode__deepseek-deepseek-flash__named2`", out)
+
+    def test_replace(self):
+        trial(self.rerun, "c", passed=True)
+        trial(self.rerun, "d", never_started=True)
+        r = analysis.replace(self.main, self.rerun)
+        self.assertEqual(r["n"], 7)
+        self.assertEqual(r["measured"], {"passed": 2, "passed_adjusted": 1, "passed_adjusted_grade_a": 1})
+        self.assertEqual(r["with_reruns"], {"passed": 3, "passed_adjusted": 2, "passed_adjusted_grade_a": 2})
+        self.assertEqual([(t["task"], t["passed"], t["never_started_again"]) for t in r["replaced"]],
+                         [("c", True, False), ("d", False, True)])
+        self.assertEqual(r["not_rerun"], ["qemu-startup"])
+        text = analysis.render_replace(r)
+        self.assertIn("As measured", text)
+        self.assertIn("3/7", text)
+        self.assertIn("d: never started again", text)
+
+    def test_replace_refuses_a_task_whose_agent_ran(self):
+        trial(self.rerun, "b", passed=True)
+        with self.assertRaisesRegex(ValueError, "agent started in the main job.*: b"):
+            analysis.replace(self.main, self.rerun)
+
+
 if __name__ == "__main__":
     unittest.main()

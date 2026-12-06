@@ -2,6 +2,8 @@
 
     python -m invbench.analysis grid RESULT_JSON... [--target invincible-agent]
     python -m invbench.analysis failures JOB_DIR [--tasks-dir DIR]
+    python -m invbench.analysis infra JOB_DIR... [--exclude TASK,...]
+    python -m invbench.analysis replace MAIN_JOB_DIR RERUN_JOB_DIR [--json OUT]
 
 ``grid`` reads run summaries (``results/*.json``) and prints a pass/fail table, one row per
 task and one column per harness, then the target's priority list: tasks it failed while at least
@@ -18,6 +20,13 @@ exception and the verifier's failing tests (``verifier/ctrf.json``):
 - ``said done, tests failed``: status ``done`` but the verifier failed (the failing tests listed);
 - ``usage error`` (exit 2) and ``no output`` otherwise.
 
+``infra`` lists the trials whose agent never started: Harbor recorded an exception and no agent
+run, because the environment or the harness install failed (a refused download, a dead package
+mirror). Those are not the agent's failures, so they are re-run as a separate job under the same
+conditions, and ``replace`` gives the main job's score both as measured and with those trials
+replaced by the re-run's (raw and contamination-adjusted). It refuses a re-run that includes a
+task whose agent did start in the main job.
+
 Standard library only.
 """
 
@@ -31,6 +40,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from invbench.contamination import scan_trial
 from invbench.summarize import _span_sec
 from invbench.usage import iter_json_lines
 
@@ -189,6 +199,146 @@ def failures(job_dir: Path, tasks_dir: Path) -> str:
     return "".join(out)
 
 
+# --------------------------------------------------------------------------------------- infra
+
+
+def _finished_trials(job_dir: Path) -> list[tuple[Path, dict[str, Any]]]:
+    out = []
+    for trial_dir in sorted(p for p in job_dir.iterdir() if (p / "result.json").is_file()):
+        res = json.loads((trial_dir / "result.json").read_text())
+        if res.get("finished_at"):
+            out.append((trial_dir, res))
+    return out
+
+
+def _passed(res: dict[str, Any]) -> bool:
+    reward = ((res.get("verifier_result") or {}).get("rewards") or {}).get("reward")
+    return reward is not None and float(reward) >= 1.0
+
+
+def _never_started(res: dict[str, Any]) -> bool:
+    return bool(res.get("exception_info")) and not (res.get("agent_execution") or {}).get(
+        "started_at"
+    )
+
+
+def never_started(job_dir: Path) -> list[dict[str, Any]]:
+    """Trials whose agent never started (an exception, and no agent run), by task."""
+    out = []
+    for _, res in _finished_trials(job_dir):
+        if not _never_started(res):
+            continue
+        exc = res["exception_info"]
+        message = (exc.get("exception_message") or "").strip()
+        out.append(
+            {
+                "task": res.get("task_name"),
+                "trial": res.get("trial_name"),
+                "phase": "harness install"
+                if (res.get("agent_setup") or {}).get("started_at")
+                else "environment start",
+                "exception": exc.get("exception_type"),
+                "message": message.splitlines()[0][:160] if message else "",
+                "started_at": res.get("started_at"),
+            }
+        )
+    return out
+
+
+def infra(job_dirs: list[Path], exclude: set[str]) -> str:
+    out = []
+    for job_dir in job_dirs:
+        rows = never_started(job_dir)
+        keep = [r for r in rows if r["task"] not in exclude]
+        meta = {}
+        if (job_dir / "invbench-run.json").is_file():
+            meta = json.loads((job_dir / "invbench-run.json").read_text())
+        out.append(f"### {job_dir.name}: {len(rows)} trials whose agent never started\n\n")
+        if not rows:
+            continue
+        out.append("| Task | Failed at | Exception | Started (UTC) | Message |\n|---|---|---|---|---|\n")
+        for r in rows:
+            note = " (excluded)" if r["task"] in exclude else ""
+            out.append(
+                f"| {r['task']}{note} | {r['phase']} | {r['exception']} | {r['started_at']} "
+                f"| {r['message'].replace('|', '/')} |\n"
+            )
+        if keep and meta.get("harness"):
+            label = job_dir.name.split("__")[0]
+            model = meta.get("model") or "none"
+            name = f"{label}-infra__{meta['harness']}__{model.replace('/', '-')}__named{len(keep)}"
+            tasks = " ".join(f"--task {r['task']}" for r in keep)
+            out.append(
+                f"\nRe-run: `bench/run.sh {meta['harness']} {model} {tasks} --job-name {name}`\n"
+            )
+        out.append("\n")
+    return "".join(out)
+
+
+def _hits(trial_dir: Path) -> tuple[bool, bool]:
+    """(fetched the benchmark's sources, grade A) for one trial, as invbench.contamination."""
+    hits = [h for h in scan_trial(trial_dir) if h["kind"] == "fetch"]
+    return bool(hits), any(h.get("grade") == "A" for h in hits)
+
+
+def replace(main_job: Path, rerun_job: Path) -> dict[str, Any]:
+    """The main job's score as measured and with its never-started trials replaced by a re-run's."""
+    main = {res.get("task_name"): (d, res) for d, res in _finished_trials(main_job)}
+    rerun = {res.get("task_name"): (d, res) for d, res in _finished_trials(rerun_job)}
+    eligible = {t for t, (_, res) in main.items() if _never_started(res)}
+    started = sorted(t for t in rerun if t not in eligible)
+    if started:
+        raise ValueError(
+            "the re-run includes tasks whose agent started in the main job, which only an "
+            f"infrastructure failure would justify replacing: {', '.join(started)}"
+        )
+    combined = {**main, **rerun}
+
+    def score(trials: dict[str, tuple[Path, dict[str, Any]]]) -> dict[str, int]:
+        passed = [d for d, res in trials.values() if _passed(res)]
+        fetched = [_hits(d) for d in passed]
+        return {
+            "passed": len(passed),
+            "passed_adjusted": len(passed) - sum(f for f, _ in fetched),
+            "passed_adjusted_grade_a": len(passed) - sum(a for _, a in fetched),
+        }
+
+    return {
+        "main_job": main_job.name,
+        "rerun_job": rerun_job.name,
+        "n": len(main),
+        "measured": score(main),
+        "with_reruns": score(combined),
+        "replaced": [
+            {
+                "task": task,
+                "passed": _passed(res),
+                "never_started_again": _never_started(res),
+                "exception": (res.get("exception_info") or {}).get("exception_type"),
+            }
+            for task, (_, res) in sorted(rerun.items())
+        ],
+        "not_rerun": sorted(eligible - set(rerun)),
+    }
+
+
+def render_replace(r: dict[str, Any]) -> str:
+    m, w = r["measured"], r["with_reruns"]
+    lines = [
+        f"- As measured (`{r['main_job']}`): {m['passed']}/{r['n']} passed; adjusted for "
+        f"benchmark fetches {m['passed_adjusted']} (grade A only {m['passed_adjusted_grade_a']}).\n",
+        f"- With the {len(r['replaced'])} trials whose agent never started replaced by "
+        f"`{r['rerun_job']}`: {w['passed']}/{r['n']}; adjusted {w['passed_adjusted']} "
+        f"(grade A only {w['passed_adjusted_grade_a']}).\n",
+    ]
+    for t in r["replaced"]:
+        result = "passed" if t["passed"] else "never started again" if t["never_started_again"] else "failed"
+        lines.append(f"  - {t['task']}: {result}" + (f" ({t['exception']})" if t["exception"] else "") + "\n")
+    if r["not_rerun"]:
+        lines.append(f"- Never started, not re-run: {', '.join(r['not_rerun'])}.\n")
+    return "".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -198,12 +348,26 @@ def main(argv: list[str] | None = None) -> int:
     f = sub.add_parser("failures")
     f.add_argument("job_dir", type=Path)
     f.add_argument("--tasks-dir", type=Path, default=Path("/srv/invincible-bench/home/.cache/harbor/tasks"))
+    i = sub.add_parser("infra")
+    i.add_argument("job_dirs", type=Path, nargs="+")
+    i.add_argument("--exclude", default="", help="comma-separated tasks to leave out of the re-run")
+    r = sub.add_parser("replace")
+    r.add_argument("main_job", type=Path)
+    r.add_argument("rerun_job", type=Path)
+    r.add_argument("--json", type=Path, help="also write the result here")
     args = parser.parse_args(argv)
     if args.cmd == "grid":
         summaries = [json.loads(p.read_text()) for p in args.results]
         sys.stdout.write(grid(summaries, args.target))
-    else:
+    elif args.cmd == "failures":
         sys.stdout.write(failures(args.job_dir, args.tasks_dir))
+    elif args.cmd == "infra":
+        sys.stdout.write(infra(args.job_dirs, {t for t in args.exclude.split(",") if t}))
+    else:
+        result = replace(args.main_job, args.rerun_job)
+        if args.json:
+            args.json.write_text(json.dumps(result, indent=2) + "\n")
+        sys.stdout.write(render_replace(result))
     return 0
 
 

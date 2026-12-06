@@ -277,6 +277,21 @@ download nothing from GitHub when they install (Terminus 2 only if the package m
 install tmux). Runs record the lock's hash (`install_cache` in `invbench-run.json`) and each trial
 records what it took from the cache.
 
+## Re-running infrastructure failures
+
+A trial whose agent never started (Harbor recorded an exception and no agent run, because the
+environment or the harness install failed) says nothing about the agent. Such trials are re-run as
+a separate job under the run's conditions, and the report gives the score both ways:
+
+```sh
+python -m invbench.analysis infra $JOBS/<job> [--exclude qemu-startup,qemu-alpine-ssh]
+                                       # lists them and prints the run.sh line to re-run them
+python -m invbench.analysis replace $JOBS/<job> $JOBS/<re-run job>
+                                       # as measured, and with them replaced (raw and adjusted)
+```
+
+`replace` refuses a re-run that includes a task whose agent did start in the main job.
+
 ## Invincible-agent CLI contract
 
 The adapter is written against this contract, which the agent implements (`main`, since PR #1):
