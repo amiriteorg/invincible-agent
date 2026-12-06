@@ -4,6 +4,7 @@
  */
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { readMcpConfigs, type McpServerConfig } from "./mcp/config.ts";
 import { modelInfo, type Price } from "./providers/models.ts";
 import { DEFAULT_RETRY, type RetryPolicy } from "./providers/retry.ts";
 
@@ -39,6 +40,8 @@ export interface AgentConfig {
   hiddenEnv: string[];
   /** Variables passed through to the shell even so (--pass-env). */
   passEnv: string[];
+  /** MCP servers for a headless run (--mcp-config). */
+  mcpServers: McpServerConfig[];
 }
 
 export interface CliValues {
@@ -57,6 +60,7 @@ export interface CliValues {
   transcript?: string | undefined;
   mode?: string | undefined;
   "pass-env"?: string[] | undefined;
+  "mcp-config"?: string[] | undefined;
 }
 
 /** Where a key for a known host is usually kept, when no --api-key-env is given. */
@@ -167,6 +171,13 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
   if (badName !== undefined) throw new UsageError(`--pass-env takes names of environment variables, not "${badName}".`);
   const hiddenEnv = [...new Set([...(apiKeyEnv ? [apiKeyEnv] : []), ...KNOWN_KEY_VARS])].filter((n) => !passEnv.includes(n));
 
+  let mcpServers: McpServerConfig[] = [];
+  try {
+    mcpServers = readMcpConfigs((values["mcp-config"] ?? []).map((path) => resolve(path)), env);
+  } catch (error) {
+    throw new UsageError((error as Error).message);
+  }
+
   const seconds = (name: string): number | undefined => positiveNumber(name, env[name]);
   const retry: RetryPolicy = {
     maxAttempts: positiveInt("INVINCIBLE_AGENT_RETRY_ATTEMPTS", env.INVINCIBLE_AGENT_RETRY_ATTEMPTS) ?? DEFAULT_RETRY.maxAttempts,
@@ -199,5 +210,6 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     warnings,
     hiddenEnv,
     passEnv,
+    mcpServers,
   };
 }

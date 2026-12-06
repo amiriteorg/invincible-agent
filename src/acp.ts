@@ -42,7 +42,8 @@ import { createProvider } from "./providers/index.ts";
 import { defaultTools } from "./tools/index.ts";
 import { localFiles } from "./tools/paths.ts";
 import { ToolRegistry } from "./tools/registry.ts";
-import { McpConnection, type McpServerSpec } from "./mcp/client.ts";
+import type { McpConnection, McpServerSpec } from "./mcp/client.ts";
+import { connectServers, serverEnv, sseNotice } from "./mcp/connect.ts";
 import { mcpTools } from "./mcp/tools.ts";
 import { ShellSession } from "./tools/shell.ts";
 import type { FileAccess, Permission, PermissionGate } from "./tools/types.ts";
@@ -129,45 +130,24 @@ function stopReason(status: string): StopReason {
   }
 }
 
-/**
- * The environment an MCP server's process gets: ours, without the keys the shell doesn't see either (unless passed
- * through by name), with the variables the client set for it.
- */
-function serverEnv(config: AgentConfig, extra: readonly { name: string; value: string }[]): NodeJS.ProcessEnv {
-  const hidden = new Set(config.hiddenEnv);
-  const passed = new Set(config.passEnv);
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value === undefined) continue;
-    if (!passed.has(key) && (hidden.has(key) || key.startsWith("INVINCIBLE_AGENT_") || (config.apiKey !== undefined && value === config.apiKey))) continue;
-    env[key] = value;
-  }
-  for (const { name, value } of extra) env[name] = value;
-  return env;
-}
-
 export async function runAcp(config: AgentConfig): Promise<number> {
   /** Starts a session's MCP servers, all at once; one that fails is left out and said so. */
   const connectMcpServers = async (servers: readonly McpServer[], cwd: string): Promise<{ connections: McpConnection[]; notices: string[] }> => {
-    const notices: string[] = [];
+    const left: string[] = [];
     const specs: McpServerSpec[] = [];
     for (const server of servers) {
       if ("type" in server && server.type === "sse") {
-        notices.push(`MCP server "${server.name}" uses the SSE transport, which this agent doesn't support (it takes stdio and HTTP servers): left out.`);
+        left.push(sseNotice(server.name));
       } else if ("type" in server && server.type === "http") {
         specs.push({ name: server.name, transport: "http", url: server.url, headers: Object.fromEntries((server.headers ?? []).map((h) => [h.name, h.value])) });
       } else {
         const stdio = server as McpServerStdio;
-        specs.push({ name: stdio.name, transport: "stdio", command: stdio.command, args: stdio.args ?? [], env: serverEnv(config, stdio.env ?? []), cwd });
+        const extra = Object.fromEntries((stdio.env ?? []).map((e) => [e.name, e.value]));
+        specs.push({ name: stdio.name, transport: "stdio", command: stdio.command, args: stdio.args ?? [], env: serverEnv(config, extra), cwd });
       }
     }
-    const settled = await Promise.allSettled(specs.map((spec) => McpConnection.connect(spec)));
-    const connections: McpConnection[] = [];
-    for (const result of settled) {
-      if (result.status === "fulfilled") connections.push(result.value);
-      else notices.push(`${(result.reason as Error).message} Its tools are not available in this session.`);
-    }
-    return { connections, notices };
+    const { connections, notices } = await connectServers(specs, "session");
+    return { connections, notices: [...left, ...notices] };
   };
 
   for (const warning of config.warnings) process.stderr.write(`invincible-agent: ${warning}\n`);

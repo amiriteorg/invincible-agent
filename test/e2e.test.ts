@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { lastToolResult, openAIMessages, startFakeModel, type FakeTurn, type Script } from "./helpers/fake-model.ts";
+import { lastToolResult, openAIMessages, startFakeModel, type FakeTurn, type RecordedRequest, type Script } from "./helpers/fake-model.ts";
+import { startHttpMcp, STDIO_FIXTURE } from "./helpers/mcp.ts";
 import { expectExit, modelArgs, runCli, tempDir, testEnv } from "./helpers/run.ts";
 
 type Ev = Record<string, unknown>;
@@ -572,6 +573,77 @@ describe("headless runs", () => {
       assert.equal(c.tool_errors, 0);
     } finally {
       await model.close();
+    }
+  });
+
+  it("uses the MCP servers --mcp-config names, says which it couldn't start, and stops them at the end", async () => {
+    const http = await startHttpMcp();
+    const log = join(dir.path, "mcp-fixture.log");
+    const config = join(dir.path, "mcp.json");
+    writeFileSync(
+      config,
+      JSON.stringify({
+        mcpServers: {
+          calc: { command: process.execPath, args: [STDIO_FIXTURE], env: { FIXTURE_GREETING: "${GREETING}", MCP_FIXTURE_CHILD: "1", MCP_FIXTURE_LOG: log } },
+          remote: { type: "http", url: http.url, headers: { authorization: "Bearer ${REMOTE_TOKEN}" } },
+          legacy: { type: "sse", url: "http://127.0.0.1:9/sse" },
+          broken: { command: "/no/such/mcp-server" },
+        },
+      }),
+    );
+    const toolResults = (req: RecordedRequest): string[] =>
+      openAIMessages(req)
+        .filter((m) => m.role === "tool")
+        .map((m) => String(m.content).replace(/\n\n\[turn.*\]$/, ""));
+    const model = await startFakeModel("openai", [
+      (req) => {
+        const tools = (req.body.tools as { function: { name: string } }[]).map((t) => t.function.name);
+        for (const name of ["mcp__calc__add", "mcp__calc__keys", "mcp__remote__echo"]) assert.ok(tools.includes(name), `${name} is offered`);
+        assert.match(String(openAIMessages(req)[0]!.content), /# MCP servers[^]*## calc\nUse add for any arithmetic\./, "the server's instructions are in the system prompt");
+        return {
+          toolCalls: [
+            { name: "mcp__calc__add", arguments: { a: 2, b: 3 } },
+            { name: "mcp__remote__echo", arguments: { text: "hi" } },
+            { name: "mcp__calc__greet", arguments: {} },
+            { name: "mcp__calc__keys", arguments: {} },
+          ],
+        };
+      },
+      (req) => {
+        // "none": the stdio server doesn't see the API key's variable, nor the agent's own settings.
+        assert.deepEqual(toolResults(req), ["5", "echo: hi", "hello from the config", "none"]);
+        return { text: "2 + 3 is 5." };
+      },
+    ]);
+    const alive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    let child = 0;
+    try {
+      const run = await runCli(["-p", "What is 2 + 3?", "--cwd", dir.path, "--json", "--mcp-config", config, ...modelArgs(model.url)], {
+        env: testEnv({ GREETING: "hello from the config", REMOTE_TOKEN: "test-token" }),
+      });
+      expectExit(run, 0, model);
+      const notices = ofType(run.events, "notice")
+        .filter((e) => e.kind === "mcp")
+        .map((e) => String(e.message));
+      assert.equal(notices.length, 2, notices.join("\n"));
+      assert.match(notices[0]!, /MCP server "legacy" uses the SSE transport/);
+      assert.match(notices[1]!, /MCP server "broken" didn't start: could not run \/no\/such\/mcp-server.* Its tools are not available in this run\./);
+      assert.ok(http.requests.some((r) => r.headers.authorization === "Bearer test-token"), "the header took the variable's value");
+      assert.ok(http.requests.some((r) => r.method === "DELETE"), "the HTTP server's session ended with the run");
+      child = Number(/^child (\d+)$/m.exec(readFileSync(log, "utf8"))![1]);
+      for (let waited = 0; alive(child) && waited < 3000; waited += 50) await new Promise((r) => setTimeout(r, 50));
+      assert.equal(alive(child), false, "the stdio server was stopped with the run, and what it started too");
+    } finally {
+      if (child && alive(child)) process.kill(child, "SIGKILL");
+      await model.close();
+      await http.close();
     }
   });
 

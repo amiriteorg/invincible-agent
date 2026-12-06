@@ -54,6 +54,8 @@ export interface RunOptions {
   signal?: AbortSignal;
   /** The run's time limit. */
   timeoutMs?: number;
+  /** When the time limit started counting, if before the run (while its MCP servers started, say). */
+  startedAt?: number;
 }
 
 export interface RunResult {
@@ -146,7 +148,7 @@ export class AgentSession {
       ? setTimeout(() => {
           this.timedOut = true;
           controller.abort();
-        }, options.timeoutMs)
+        }, Math.max(0, options.timeoutMs - (Date.now() - (options.startedAt ?? Date.now()))))
       : undefined;
     this.timedOut = false;
     try {
@@ -161,7 +163,7 @@ export class AgentSession {
   private timedOut = false;
 
   private async loop(request: string, options: RunOptions, signal: AbortSignal): Promise<RunResult> {
-    const started = Date.now();
+    const started = options.startedAt ?? Date.now();
     const deadline = options.timeoutMs ? started + options.timeoutMs : undefined;
     const { maxTurns } = this.options;
     const maxNudges = this.options.maxNudges ?? 2;
