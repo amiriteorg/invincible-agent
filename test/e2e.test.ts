@@ -308,23 +308,25 @@ describe("headless runs", () => {
     }
   });
 
-  it("stops at the spend ceiling with exit code 1, before the next model request, and shows the model what it has spent", async () => {
+  it("stops before a model request that could cross the spend ceiling, with exit code 1, and shows the model what it has spent", async () => {
     const work = join(dir.path, "budget");
     await import("node:fs").then((fs) => fs.mkdirSync(work));
-    // $1 per million tokens in and $2 out: each request (1000 in, 50 out) costs $0.0011.
-    const model = await startFakeModel("openai", Array.from({ length: 5 }, () => ({ toolCalls: [{ name: "bash", arguments: { command: "true" } }] })));
+    // Input next to free and output $2 per million tokens, with replies of at most 100 tokens: a request's worst case is
+    // $0.0002, and each request here costs $0.0001 (the fake model's 50 tokens out).
+    const model = await startFakeModel("openai", Array.from({ length: 6 }, () => ({ toolCalls: [{ name: "bash", arguments: { command: "true" } }] })));
     try {
-      const run = await runCli(["-p", "Loop.", "--cwd", work, "--json", "--max-budget-usd", "0.003", ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_PRICE: "1,2" }) });
+      const run = await runCli(["-p", "Loop.", "--cwd", work, "--json", "--max-budget-usd", "0.00045", "--max-output-tokens", "100", ...modelArgs(model.url)], {
+        env: testEnv({ INVINCIBLE_AGENT_PRICE: "0.000001,2" }),
+      });
       assert.equal(run.code, 1, run.stderr);
-      assert.equal(ofType(run.events, "start")[0]!.max_budget_usd, 0.003, "the start event gives the ceiling");
+      assert.equal(ofType(run.events, "start")[0]!.max_budget_usd, 0.00045, "the start event gives the ceiling");
       const end = final(run.events);
       assert.equal(end.status, "max_budget");
       assert.equal(end.exit_code, 1);
-      assert.equal(model.requests.length, 3, "$0.0033 after the third request: no fourth");
-      assert.match(String(end.error), /The spend ceiling \(\$0\.003\) was reached: the run cost \$0\.0033\./);
-      assert.ok(Math.abs(Number(end.cost_usd) - 0.0033) < 1e-12, `cost_usd ${end.cost_usd}`);
-      assert.match(lastToolResult(model.requests[1]!), /\[turn 1 of 200, \$0\.0011 of \$0\.003 spent\]$/);
-      assert.match(lastToolResult(model.requests[2]!), /\[turn 2 of 200, \$0\.0022 of \$0\.003 spent\]$/);
+      assert.equal(model.requests.length, 3, "$0.0003 spent: a fourth could pass $0.00045");
+      assert.match(String(end.error), /The spend ceiling \(\$0\.00045\) could be crossed by the next request: the run cost \$0\.0003, and the next could cost up to \$0\.0002\./);
+      assert.ok(Number(end.cost_usd) <= 0.00045 && Math.abs(Number(end.cost_usd) - 0.0003) < 1e-8, `cost_usd ${end.cost_usd}`);
+      assert.match(lastToolResult(model.requests[1]!), /\[turn 1 of 200, \$0\.0001 of \$0\.00045 spent: little budget is left/);
     } finally {
       await model.close();
     }

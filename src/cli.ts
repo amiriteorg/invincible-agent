@@ -41,8 +41,8 @@ Run:
   --cwd <dir>                the working directory (default: the current one)
   --max-turns <n>            model turns at most (default 200)
   --timeout <seconds>        time limit for the run (default: none)
-  --max-budget-usd <usd>     spend ceiling for the run: it stops, exit 1, before a model request once its cost has
-                             reached this (default: none)
+  --max-budget-usd <usd>     spend ceiling for the run: it stops, exit 1, before a model request whose most cost
+                             could take the total past this; needs the model's price (default: none)
   --allow-outside            let the file tools read and write outside the working directory
   --pass-env <NAME>          let the shell see this key variable; by default the key in use and every key
                              variable known for a provider are hidden from commands (repeatable; env

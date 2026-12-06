@@ -202,9 +202,7 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
   const info = modelInfo(model, env);
   const maxBudgetUsd = positiveNumber("--max-budget-usd", values["max-budget-usd"]) ?? null;
   if (maxBudgetUsd !== null && info.priceSource === "none") {
-    warnings.push(
-      "--max-budget-usd: the model's price isn't known (INVINCIBLE_AGENT_PRICE gives one), so the ceiling holds only where the endpoint reports each request's cost; the run stops at the first request whose cost it doesn't know.",
-    );
+    throw new UsageError("--max-budget-usd needs the model's price, to stop before a request that could cross it: INVINCIBLE_AGENT_PRICE gives one.");
   }
   const temperature = values.temperature !== undefined ? Number(values.temperature) : undefined;
   if (temperature !== undefined && (!Number.isFinite(temperature) || temperature < 0 || temperature > 2)) {

@@ -91,6 +91,7 @@ describe("the command line", () => {
       [["acp", "--max-budget-usd", "1"], /--max-budget-usd is for headless runs/],
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--max-budget-usd", "0"], /--max-budget-usd must be a number above 0, not "0"/],
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--max-budget-usd", "lots"], /--max-budget-usd must be a number above 0, not "lots"/],
+      [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--max-budget-usd", "1"], /--max-budget-usd needs the model's price/],
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--thinking", "maybe"], /--thinking must be on or off, not "maybe"/],
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--effort", "extreme"], /--effort must be one of low, medium, high, xhigh, max, not "extreme"/],
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--thinking-budget", "4096"], /--thinking-budget is for the anthropic provider/],
@@ -159,18 +160,17 @@ describe("the command line", () => {
     }
   });
 
-  it("takes a spend ceiling from --max-budget-usd, and warns when the model's price isn't known", () => {
+  it("takes a spend ceiling from --max-budget-usd, and refuses it for a model whose price isn't known", () => {
     const base = { model: "deepseek-flash", "base-url": "https://api.deepseek.com" };
     assert.equal(resolveConfig(base, {}).maxBudgetUsd, null, "none by default");
-    const priced = resolveConfig({ ...base, "max-budget-usd": "0.5" }, {});
-    assert.equal(priced.maxBudgetUsd, 0.5);
-    assert.ok(!priced.warnings.some((w) => /--max-budget-usd/.test(w)), "a known price: no warning");
+    assert.equal(resolveConfig({ ...base, "max-budget-usd": "0.5" }, {}).maxBudgetUsd, 0.5);
     const unknown = { model: "some-model", "base-url": "http://127.0.0.1:9", "max-budget-usd": "0.5" };
-    assert.ok(
-      resolveConfig(unknown, {}).warnings.some((w) => /--max-budget-usd.*price isn't known.*INVINCIBLE_AGENT_PRICE/.test(w)),
-      "an unknown price: warned",
+    assert.throws(
+      () => resolveConfig(unknown, {}),
+      (error: Error) => error instanceof UsageError && /--max-budget-usd needs the model's price.*INVINCIBLE_AGENT_PRICE/.test(error.message),
+      "no worst case can be priced",
     );
-    assert.ok(!resolveConfig(unknown, { INVINCIBLE_AGENT_PRICE: "1,2" }).warnings.some((w) => /--max-budget-usd/.test(w)), "unless one is given");
+    assert.equal(resolveConfig(unknown, { INVINCIBLE_AGENT_PRICE: "1,2" }).maxBudgetUsd, 0.5, "unless a price is given");
   });
 
   it("takes the models a client may switch to from --models, each with its own window and price unless given for all", () => {
