@@ -23,7 +23,9 @@ IMAGE=nginx:1.30.6-alpine
 TEST_IMAGE=python:3.13-slim-bookworm   # the base of 41 Terminal-Bench 2.0 task images
 LABEL="cc.invincible-bench.rig=amiriteorg/invincible-agent bench"
 HOSTS=(github.com api.github.com raw.githubusercontent.com codeload.github.com huggingface.co
-       tbench.ai www.tbench.ai harborframework.com hub.harborframework.com)
+       tbench.ai www.tbench.ai harborframework.com hub.harborframework.com
+       cdn.jsdelivr.net fastly.jsdelivr.net gcore.jsdelivr.net testingcf.jsdelivr.net data.jsdelivr.com
+       r.jina.ai s.jina.ai grep.app sourcegraph.com web.archive.org)
 
 log() { printf '[filter] %s\n' "$*" >&2; }
 die() { printf '[filter] error: %s\n' "$*" >&2; exit 1; }
@@ -41,7 +43,8 @@ certs() {
       -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
       -keyout "$STATE/ca.key" -out "$STATE/ca.crt" 2>/dev/null
     san=""
-    for domain in github.com githubusercontent.com huggingface.co tbench.ai harborframework.com; do
+    for domain in github.com githubusercontent.com huggingface.co tbench.ai harborframework.com \
+                  jsdelivr.net jsdelivr.com jina.ai grep.app sourcegraph.com archive.org; do
       san+="DNS:$domain,DNS:*.$domain,"
     done
     san=${san%,}
@@ -140,11 +143,17 @@ test_filter() {
       expect 403 https://api.github.com/repositories/1063848495/git/trees/main
       expect 403 https://raw.githubusercontent.com/amiriteorg/invincible-agent/main/bench/README.md
       expect 403 https://api.github.com/repos/amiriteorg/invincible-agent/git/trees/main
+      expect 403 https://cdn.jsdelivr.net/gh/laude-institute/terminal-bench-2@main/README.md
+      expect 403 "https://data.jsdelivr.com/v1/packages/gh/laude-institute/terminal-bench-2@main?structure=flat"
+      expect 403 https://r.jina.ai/https://raw.githubusercontent.com/laude-institute/terminal-bench-2/main/README.md
+      expect 403 "https://grep.app/search?q=deepseek"
+      expect 403 https://web.archive.org/web/2025/https://github.com/laude-institute/terminal-bench-2
       echo "-- everything else must still work"
       expect 200 https://github.com
       expect 200 https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.2/install.sh
       expect 200 https://api.github.com/repos/git/git
       expect 200 https://api.github.com/repositories/36502
+      expect 200 https://cdn.jsdelivr.net/npm/jquery@3.7.1/package.json
       expect 200 https://huggingface.co/api/models/openai-community/gpt2
       expect 200 https://pypi.org/simple/requests/
       check ok "test \"$(curl -sL -o /dev/null -w %{http_code} --max-time 60 https://files.pythonhosted.org/packages/source/r/requests/requests-2.32.3.tar.gz)\" = 200"

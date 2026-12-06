@@ -1,5 +1,6 @@
 # Compose overlay that keeps a task container away from the benchmark's own sources (tests,
-# reference solutions, instructions) on GitHub, Hugging Face and the benchmark's sites.
+# reference solutions, instructions) on GitHub, Hugging Face and the benchmark's sites, and away
+# from the CDNs, fetch proxies, archives and code-search services agents used to reach them.
 # GitHub's and Hugging Face's hostnames resolve to the rig's filter (bench/filter.sh: nginx on the
 # invbench-filter-net network, 172.31.240.2), which refuses those sources and passes everything
 # else to the real host; the container trusts the filter's CA. All other traffic is untouched.
@@ -19,6 +20,16 @@ services:
       - "www.tbench.ai:172.31.240.2"
       - "harborframework.com:172.31.240.2"
       - "hub.harborframework.com:172.31.240.2"
+      - "cdn.jsdelivr.net:172.31.240.2"
+      - "fastly.jsdelivr.net:172.31.240.2"
+      - "gcore.jsdelivr.net:172.31.240.2"
+      - "testingcf.jsdelivr.net:172.31.240.2"
+      - "data.jsdelivr.com:172.31.240.2"
+      - "r.jina.ai:172.31.240.2"
+      - "s.jina.ai:172.31.240.2"
+      - "grep.app:172.31.240.2"
+      - "sourcegraph.com:172.31.240.2"
+      - "web.archive.org:172.31.240.2"
     volumes:
       - ${INVBENCH_FILTER_CA:?run through bench/run.sh}:/usr/local/share/ca-certificates/egress-proxy.crt:ro
       - ${INVBENCH_RIG_DIR:?run through bench/run.sh}/compose/task-init.sh:/usr/local/sbin/task-init:ro

@@ -264,9 +264,12 @@ What the filter refuses: the benchmark organisations' repositories on GitHub (by
 ID: GitHub's API redirects renamed repositories to `/repositories/<id>`, and one agent followed
 that), any GitHub or Hugging Face path naming `terminal-bench` or `terminal_bench` (mirrors, copies,
 published runs), the benchmark's sites, and this rig's own repository, which names the benchmark,
-lists its tasks and holds results (one agent found it through its own package's metadata). It
-cannot see what a harness's model provider fetches for it: Claude Code's web search runs on the
-provider's servers.
+lists its tasks and holds results (one agent found it through its own package's metadata). The
+same refusal applies on the CDNs, fetch proxies and archives agents used to reach those files in the
+full run (jsDelivr, r.jina.ai) and their like (the Wayback Machine), and code search over GitHub
+(grep.app, Sourcegraph, s.jina.ai) is refused outright. It cannot see what a harness's model
+provider fetches for it, which is why Claude Code's web search is off in blocked runs; and any
+download that brings back the benchmark's canary line, from wherever, is still flagged by the scan.
 
 `compare.sh` (or a lone `run.sh`) starts the filter itself with a CA made for that run: the CA
 key is deleted as soon as it has signed the filter's certificate, and the certificate and the
