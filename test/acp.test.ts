@@ -443,6 +443,7 @@ describe("ACP", () => {
         assert.match(await refused(id, elsewhere), /Invalid params/i, "only in its own folder");
         const resumed = await agent.request("session/resume", { sessionId: id, cwd: work, mcpServers: [] });
         assert.equal(resumed.modes?.currentModeId, "accept-edits", "the session's mode is kept");
+        assert.equal(resumed.configOptions?.[0]?.currentValue, "fake-model", "and its model, as a config option");
         assert.deepEqual(
           h.updates.map((n) => (n.update as unknown as Record<string, unknown>).sessionUpdate),
           ["usage_update"],
@@ -454,6 +455,90 @@ describe("ACP", () => {
     } finally {
       await second.close();
     }
+  });
+
+  it("offers its --models as a config option, switches a session's model between prompts, and keeps the choice", async () => {
+    const sessions = join(dir.path, "models");
+    const work = join(dir.path, "models-work");
+    mkdirSync(work);
+    // kimi-k2's window is 256K in the model table; fake-model, unknown, gets 128K.
+    const args = ["--models", "fake-model,kimi-k2-test"];
+    const seen: string[] = [];
+    const first = await startFakeModel("openai", [
+      (req) => {
+        seen.push(String(req.body.model));
+        return { text: "One." };
+      },
+      (req) => {
+        seen.push(String(req.body.model));
+        assert.deepEqual(
+          openAIMessages(req)
+            .filter((m) => m.role === "user")
+            .map((m) => m.content),
+          ["First.", "Second."],
+          "the conversation goes on with the new model",
+        );
+        return { text: "Two." };
+      },
+    ]);
+    let id = "";
+    try {
+      await withAgent(first, { args, env: { INVINCIBLE_AGENT_SESSIONS: sessions } }, async (agent, h) => {
+        const created = await agent.request("session/new", { cwd: work, mcpServers: [] });
+        id = created.sessionId;
+        assert.deepEqual(created.configOptions, [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            type: "select",
+            currentValue: "fake-model",
+            options: [
+              { value: "fake-model", name: "fake-model" },
+              { value: "kimi-k2-test", name: "kimi-k2-test" },
+            ],
+          },
+        ]);
+        assert.equal((await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: "First." }] })).stopReason, "end_turn", h.stderr());
+        const changed = await agent.request("session/set_config_option", { sessionId: id, configId: "model", value: "kimi-k2-test" });
+        assert.equal(changed.configOptions[0]!.currentValue, "kimi-k2-test");
+        const refused = (configId: string, value: string): Promise<string> =>
+          agent.request("session/set_config_option", { sessionId: id, configId, value }).then(
+            () => "set",
+            (error: Error) => error.message,
+          );
+        assert.match(await refused("model", "not-offered"), /Invalid params/, "only one of --models");
+        assert.match(await refused("temperature", "1"), /Invalid params/, "only the model is an option");
+        assert.equal((await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: "Second." }] })).stopReason, "end_turn", h.stderr());
+        assert.deepEqual(
+          updatesOf(h, "usage_update").map((u) => u.size),
+          [128_000, 256_000],
+          "the window follows the model",
+        );
+        if (first.errors.length) throw first.errors[0];
+      });
+    } finally {
+      await first.close();
+    }
+    assert.deepEqual(seen, ["fake-model", "kimi-k2-test"], "each prompt went to the session's model");
+
+    const second = await startFakeModel("openai", [
+      (req) => {
+        seen.push(String(req.body.model));
+        return { text: "Three." };
+      },
+    ]);
+    try {
+      await withAgent(second, { args, env: { INVINCIBLE_AGENT_SESSIONS: sessions } }, async (agent, h) => {
+        const loaded = await agent.request("session/load", { sessionId: id, cwd: work, mcpServers: [] });
+        assert.equal(loaded.configOptions?.[0]?.currentValue, "kimi-k2-test", "the choice is kept with the session");
+        assert.equal((await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: "Third." }] })).stopReason, "end_turn", h.stderr());
+        if (second.errors.length) throw second.errors[0];
+      });
+    } finally {
+      await second.close();
+    }
+    assert.equal(seen[2], "kimi-k2-test", "a later agent goes on with it");
   });
 
   it("loads only a kept session that isn't open, in its own folder; keeps none when told not to", async () => {

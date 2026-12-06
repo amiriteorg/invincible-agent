@@ -31,12 +31,13 @@ import {
   type ContentBlock,
   type McpServer,
   type McpServerStdio,
+  type SessionConfigOption,
   type SessionModeState,
   type SessionUpdate,
   type StopReason,
   type ToolCallContent,
 } from "@agentclientprotocol/sdk";
-import type { AgentConfig, PermissionMode } from "./config.ts";
+import { configForModel, type AgentConfig, type PermissionMode } from "./config.ts";
 import { Transcript, type AgentEvent, type EventSink } from "./agent/events.ts";
 import { AgentSession } from "./agent/session.ts";
 import { createProvider } from "./providers/index.ts";
@@ -83,6 +84,9 @@ interface AcpSession {
   record: SessionUpdate[];
   /** For usage_update, and kept with the session so a loaded one goes on from its total. */
   usage: SessionUsage;
+  /** The session's model, one of --models (session/set_config_option), and its context window. */
+  model: string;
+  contextWindow: number;
   created: string;
   /** Deleted (session/delete): never written again, though a prompt in flight ends after. */
   deleted?: boolean;
@@ -188,7 +192,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
     try {
       const history = s.agent.snapshot();
       const title = history.requests[0] ? preview(history.requests[0], 100) : undefined;
-      store.save({ version: 1, id: s.id, cwd: s.cwd, mode: s.mode, created: s.created, updated: new Date().toISOString(), ...(title ? { title } : {}), usage: s.usage, history, updates: s.record });
+      store.save({ version: 1, id: s.id, cwd: s.cwd, mode: s.mode, model: s.model, created: s.created, updated: new Date().toISOString(), ...(title ? { title } : {}), usage: s.usage, history, updates: s.record });
     } catch (error) {
       if (!saveFailed) process.stderr.write(`invincible-agent: couldn't keep session ${s.id} for session/load: ${(error as Error).message}\n`);
       saveFailed = true;
@@ -214,11 +218,21 @@ export async function runAcp(config: AgentConfig): Promise<number> {
     notify(s, update);
   };
   /** A session's usage as the client sees it: the context against its window, and the cost when it's known. */
-  const usageUpdate = (u: SessionUsage): SessionUpdate => ({
+  const usageUpdate = (u: SessionUsage, size: number): SessionUpdate => ({
     sessionUpdate: "usage_update",
     used: u.used,
-    size: config.contextWindow,
+    size,
     ...(u.costUsd !== null ? { cost: { amount: u.costUsd, currency: "USD" } } : {}),
+  });
+
+  /** The session's model as a config option a client can change (category "model"): one of --models. */
+  const modelOption = (s: AcpSession): SessionConfigOption => ({
+    id: "model",
+    name: "Model",
+    category: "model",
+    type: "select",
+    currentValue: s.model,
+    options: config.models.map((m) => ({ value: m, name: m })),
   });
 
   const bridge = (s: AcpSession): EventSink => ({
@@ -280,7 +294,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
             used: event.input_tokens + event.cache_read_tokens + event.cache_write_tokens + event.output_tokens,
             costUsd: cost === null || event.cost_usd === null ? null : cost + event.cost_usd,
           };
-          notify(s, usageUpdate(s.usage));
+          notify(s, usageUpdate(s.usage, s.contextWindow));
           break;
         }
         default:
@@ -364,6 +378,15 @@ export async function runAcp(config: AgentConfig): Promise<number> {
 
   /** A session in a folder, with its MCP servers: a new one, or one carrying on from a stored session. */
   const open = async (id: string, cwd: string, mode: PermissionMode, servers: readonly McpServer[], stored?: StoredSession): Promise<AcpSession> => {
+    // A kept session goes on with the model it had, while that one is still offered.
+    let settings = config;
+    if (stored?.model && stored.model !== config.model && config.models.includes(stored.model)) {
+      try {
+        settings = configForModel(config, stored.model);
+      } catch (error) {
+        process.stderr.write(`invincible-agent: session ${id} goes on with ${config.model}, not ${stored.model}: ${(error as Error).message}\n`);
+      }
+    }
     const { connections, notices } = await connectMcpServers(servers, cwd);
     for (const notice of notices) process.stderr.write(`invincible-agent: ${notice}\n`);
     const shell = new ShellSession({ cwd, hideEnv: config.hiddenEnv, hideValues: config.apiKey ? [config.apiKey] : [], passEnv: config.passEnv });
@@ -382,13 +405,15 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       client: null,
       updates: Promise.resolve(),
       record: stored ? [...stored.updates] : [],
+      model: settings.model,
+      contextWindow: settings.contextWindow,
       // A new session has cost nothing yet; a kept one from before usage was kept, an unknown amount.
       usage: stored ? (keptUsage(stored) ?? { used: 0, costUsd: null }) : { used: 0, costUsd: 0 },
       created: stored?.created ?? new Date().toISOString(),
     } as unknown as AcpSession;
     const serverInstructions = Object.fromEntries(connections.filter((c) => c.instructions).map((c) => [c.name, c.instructions!]));
     s.agent = new AgentSession({
-      provider: createProvider(config),
+      provider: createProvider(settings),
       tools,
       shell,
       root: cwd,
@@ -396,10 +421,10 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       files: files(s),
       permissions: gate(s),
       maxTurns: config.maxTurns,
-      contextWindow: config.contextWindow,
-      reserveTokens: Math.min(config.maxOutputTokens, Math.floor(config.contextWindow / 4)),
-      price: config.price,
-      priceSource: config.priceSource,
+      contextWindow: settings.contextWindow,
+      reserveTokens: Math.min(settings.maxOutputTokens, Math.floor(settings.contextWindow / 4)),
+      price: settings.price,
+      priceSource: settings.priceSource,
       interactive: true,
       defaultTimeoutS: config.bashTimeoutS,
       serverInstructions,
@@ -423,13 +448,13 @@ export async function runAcp(config: AgentConfig): Promise<number> {
     method: "session/load" | "session/resume",
     params: { sessionId: string; cwd: string; mcpServers?: McpServer[] | null; _meta?: Record<string, unknown> | null },
     client: AgentContext,
-  ): Promise<{ modes: SessionModeState }> => {
+  ): Promise<{ modes: SessionModeState; configOptions: SessionConfigOption[] }> => {
     if (!store) throw RequestError.methodNotFound(method);
     const cwd = folder(params.cwd);
     const id = params.sessionId;
     const replay = method === "session/load";
     const live = sessions.get(id);
-    if (live && !replay && live.cwd === cwd) return { modes: { currentModeId: live.mode, availableModes: MODES } };
+    if (live && !replay && live.cwd === cwd) return { modes: { currentModeId: live.mode, availableModes: MODES }, configOptions: [modelOption(live)] };
     if (live || loading.has(id)) throw RequestError.invalidRequest({ sessionId: id }, live && !replay ? `session ${id} is open in ${live.cwd}` : "this session is already open");
     let stored: StoredSession | null;
     try {
@@ -450,9 +475,9 @@ export async function runAcp(config: AgentConfig): Promise<number> {
     }
     s.client = client;
     if (replay) for (const update of stored.updates) notify(s, update);
-    if (s.usage.used > 0) notify(s, usageUpdate(s.usage));
+    if (s.usage.used > 0) notify(s, usageUpdate(s.usage, s.contextWindow));
     await s.updates;
-    return { modes: { currentModeId: s.mode, availableModes: MODES } };
+    return { modes: { currentModeId: s.mode, availableModes: MODES }, configOptions: [modelOption(s)] };
   };
 
   const app = acpAgent({ name: NAME })
@@ -477,7 +502,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       const asked = meta.mode ?? meta.permissionMode;
       const s = await open(randomUUID(), cwd, isMode(asked) ? asked : config.mode, params.mcpServers ?? []);
       persist(s);
-      return { sessionId: s.id, modes: { currentModeId: s.mode, availableModes: MODES } };
+      return { sessionId: s.id, modes: { currentModeId: s.mode, availableModes: MODES }, configOptions: [modelOption(s)] };
     })
     .onRequest("session/load", async ({ params, client }) => reopen("session/load", params, client))
     .onRequest("session/resume", async ({ params, client }) => reopen("session/resume", params, client))
@@ -515,6 +540,35 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       }
       if (!store.delete(params.sessionId) && !s) throw RequestError.sessionNotFound(params.sessionId);
       return {};
+    })
+    .onRequest("session/set_config_option", ({ params }) => {
+      const s = sessions.get(params.sessionId);
+      if (!s) throw RequestError.sessionNotFound(params.sessionId);
+      if (params.configId !== "model") throw RequestError.invalidParams({ configId: params.configId }, "unknown config option: this agent has model");
+      const value = (params as { value?: unknown }).value;
+      if (typeof value !== "string" || !config.models.includes(value)) {
+        throw RequestError.invalidParams({ value }, `not one of the models this agent offers: ${config.models.join(", ")}`);
+      }
+      if (s.agent.busy) throw RequestError.invalidRequest(undefined, "a prompt is running in this session: change its model after it");
+      if (value !== s.model) {
+        let next: AgentConfig;
+        try {
+          next = configForModel(config, value);
+        } catch (error) {
+          throw RequestError.invalidParams({ value }, (error as Error).message);
+        }
+        s.agent.switchModel({
+          provider: createProvider(next),
+          contextWindow: next.contextWindow,
+          reserveTokens: Math.min(next.maxOutputTokens, Math.floor(next.contextWindow / 4)),
+          price: next.price,
+          priceSource: next.priceSource,
+        });
+        s.model = value;
+        s.contextWindow = next.contextWindow;
+        persist(s);
+      }
+      return { configOptions: [modelOption(s)] };
     })
     .onRequest("session/set_mode", ({ params }) => {
       const s = sessions.get(params.sessionId);

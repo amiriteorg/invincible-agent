@@ -166,6 +166,17 @@ export class AgentSession {
     this.historyEdited();
   }
 
+  /**
+   * Another model for the runs after this one (an ACP client switching the session's model): its provider, window and
+   * price. The history's thinking blocks are treated as after an edited history, as on a restore: dropped where the new
+   * endpoint binds them, since the model reading them now isn't the one that wrote them.
+   */
+  switchModel(next: Pick<SessionOptions, "provider" | "contextWindow" | "reserveTokens" | "price" | "priceSource">): void {
+    if (this.running) throw new Error("A session changes its model only between runs.");
+    Object.assign(this.options, next);
+    this.historyEdited();
+  }
+
   /** The tokens the next request would be, estimated. */
   estimatedTokens(): number {
     return this.estimator.tokens(this.fixedChars + historyChars(this.messages));

@@ -196,11 +196,17 @@ named twice, is a usage error (exit code 2) that never shows a value from the fi
 ## ACP
 
 `initialize`, `session/new`, `session/load`, `session/resume`, `session/list`, `session/delete`, `session/prompt` (several per session:
-the conversation carries on), `session/cancel`, `session/set_mode` and `session/close`. While a prompt runs the agent sends `session/update` with
+the conversation carries on), `session/cancel`, `session/set_mode`, `session/set_config_option` and `session/close`. While a prompt runs the agent sends `session/update` with
 `agent_message_chunk` and `agent_thought_chunk` as the model streams, `tool_call` and `tool_call_update` (edits carry a
 diff; a command's output is in its `rawOutput` too, as `output`), and `plan`. After each model request it sends `usage_update`: `used`, the tokens in context (that request's
 prompt and reply), `size`, the context window, and `cost`, what the session has cost so far in USD (left out when the
 model's price isn't known; `INVINCIBLE_AGENT_PRICE` gives one).
+**Models:** `session/new` and `session/load` answer with a config option `model` (category `model`, a select of the
+models `--models` names, the configured one first; that one alone without `--models`), and `session/set_config_option`
+switches a session to another of them between prompts: the same endpoint and key, the new model's window, output limit
+and price (as known, unless `--context-window` or `--max-output-tokens` set them for all), and its thinking blocks
+dropped where the new endpoint binds them. A model whose reasoning settings don't suit is refused, saying why. The
+choice is kept with the session, and a loaded one goes on with it while it is still offered.
 Modes: `auto` (the default) asks nothing; `accept-edits` asks before commands; `ask` asks before
 edits and commands, through `session/request_permission` (Allow, Allow all of that kind for the session, Reject). A
 session's mode is set by `--mode`, by `_meta.mode` on `session/new`, or by `session/set_mode`. A file tool reaching

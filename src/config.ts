@@ -27,6 +27,10 @@ export interface AgentConfig {
   allowOutside: boolean;
   contextWindow: number;
   maxOutputTokens: number;
+  /** What --context-window and --max-output-tokens gave, which hold for every model; null where the model's own apply. */
+  given: { contextWindow: number | null; maxOutputTokens: number | null };
+  /** The models an ACP client may switch the session to (--models), the configured one first. */
+  models: string[];
   temperature: number | undefined;
   /** Thinking, effort and a thinking budget: what's unset isn't sent. */
   reasoning: Reasoning;
@@ -67,6 +71,7 @@ export interface CliValues {
   "allow-outside"?: boolean | undefined;
   "context-window"?: string | undefined;
   "max-output-tokens"?: string | undefined;
+  models?: string | undefined;
   temperature?: string | undefined;
   thinking?: string | undefined;
   effort?: string | undefined;
@@ -194,7 +199,13 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
   if (temperature !== undefined && (!Number.isFinite(temperature) || temperature < 0 || temperature > 2)) {
     throw new UsageError(`--temperature must be a number from 0 to 2, not "${values.temperature}".`);
   }
-  const maxOutputTokens = positiveInt("--max-output-tokens", values["max-output-tokens"]) ?? info.maxOutputTokens;
+  const givenMaxOutput = positiveInt("--max-output-tokens", values["max-output-tokens"]) ?? null;
+  const givenWindow = positiveInt("--context-window", values["context-window"]) ?? null;
+  const maxOutputTokens = givenMaxOutput ?? info.maxOutputTokens;
+  const listed = (values.models ?? env.INVINCIBLE_AGENT_MODELS ?? "").split(",").map((m) => m.trim()).filter(Boolean);
+  const badModel = listed.find((m) => !/^[\w.:/@+-]{1,200}$/.test(m));
+  if (badModel !== undefined) throw new UsageError(`--models takes model ids separated by commas, not "${badModel}".`);
+  const models = [...new Set([model, ...listed])];
   const thinking = (values.thinking ?? env.INVINCIBLE_AGENT_THINKING ?? "").trim().toLowerCase();
   if (thinking && thinking !== "on" && thinking !== "off") throw new UsageError(`--thinking must be on or off, not "${thinking}".`);
   const images = imagesFor(env, baseUrl, model);
@@ -257,8 +268,10 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     maxTurns: positiveInt("--max-turns", values["max-turns"]) ?? 200,
     timeoutS: positiveNumber("--timeout", values.timeout) ?? null,
     allowOutside: values["allow-outside"] === true,
-    contextWindow: positiveInt("--context-window", values["context-window"]) ?? info.contextWindow,
+    contextWindow: givenWindow ?? info.contextWindow,
     maxOutputTokens,
+    given: { contextWindow: givenWindow, maxOutputTokens: givenMaxOutput },
+    models,
     temperature,
     reasoning,
     price: info.price,
@@ -277,5 +290,26 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     mcpServers,
     sessionsDir: sessionsDir(env),
     sessionsKeepDays,
+  };
+}
+
+/**
+ * The configuration for another of the --models, on the same endpoint (an ACP client switching a session's model): its
+ * window, output limit, price and whether it takes images, as known for it, unless given for all. Its reasoning
+ * settings must suit it as they suited the first; otherwise this throws, saying why.
+ */
+export function configForModel(config: AgentConfig, model: string, env: NodeJS.ProcessEnv = process.env): AgentConfig {
+  if (model === config.model) return config;
+  const info = modelInfo(model, env);
+  const maxOutputTokens = config.given.maxOutputTokens ?? info.maxOutputTokens;
+  checkReasoning(config.reasoning, config.provider, model, new URL(config.baseUrl).hostname, maxOutputTokens);
+  return {
+    ...config,
+    model,
+    contextWindow: config.given.contextWindow ?? info.contextWindow,
+    maxOutputTokens,
+    price: info.price,
+    priceSource: info.priceSource,
+    images: imagesFor(env, config.baseUrl, model),
   };
 }

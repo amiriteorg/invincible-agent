@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { Transcript } from "../src/agent/events.ts";
-import { resolveConfig, UsageError } from "../src/config.ts";
+import { configForModel, resolveConfig, UsageError } from "../src/config.ts";
 import { VERSION } from "../src/version.ts";
 import { ROOT, runCli, testEnv } from "./helpers/run.ts";
 
@@ -154,6 +154,23 @@ describe("the command line", () => {
     for (const bad of ["-1", "1.5", "a week"]) {
       assert.throws(() => resolveConfig(values, { INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS: bad }), (error: Error) => error instanceof UsageError && /must be a whole number of days/.test(error.message), bad);
     }
+  });
+
+  it("takes the models a client may switch to from --models, each with its own window and price unless given for all", () => {
+    const base = { model: "deepseek-flash", "base-url": "https://api.deepseek.com" };
+    assert.deepEqual(resolveConfig(base, {}).models, ["deepseek-flash"], "the configured model alone by default");
+    const config = resolveConfig({ ...base, models: " deepseek-v4-pro , deepseek-flash,kimi-k2-test " }, {});
+    assert.deepEqual(config.models, ["deepseek-flash", "deepseek-v4-pro", "kimi-k2-test"], "the configured one first, each once");
+    assert.deepEqual(resolveConfig(base, { INVINCIBLE_AGENT_MODELS: "deepseek-v4-pro" }).models, ["deepseek-flash", "deepseek-v4-pro"]);
+    assert.throws(() => resolveConfig({ ...base, models: "deepseek-flash,two words" }, {}), (error: Error) => error instanceof UsageError && /--models takes model ids/.test(error.message));
+    const kimi = configForModel(config, "kimi-k2-test", {});
+    assert.equal(kimi.model, "kimi-k2-test");
+    assert.equal(kimi.contextWindow, 256_000, "its own window");
+    assert.deepEqual([kimi.price?.input, kimi.price?.output], [0.6, 2.5], "its own price");
+    assert.equal(kimi.images, false, "and images only where known to work");
+    assert.equal(configForModel(config, "deepseek-flash", {}), config, "the configured model: the configuration as it is");
+    const fixed = resolveConfig({ ...base, models: "kimi-k2-test", "context-window": "64000", "max-output-tokens": "4000" }, {});
+    assert.deepEqual([configForModel(fixed, "kimi-k2-test", {}).contextWindow, configForModel(fixed, "kimi-k2-test", {}).maxOutputTokens], [64_000, 4_000], "given for all, kept");
   });
 
   it("shows images only to models known to take them, unless INVINCIBLE_AGENT_IMAGES says", () => {
