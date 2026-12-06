@@ -231,9 +231,11 @@ def never_started(job_dir: Path) -> list[dict[str, Any]]:
             continue
         exc = res["exception_info"]
         lines = [l.strip() for l in (exc.get("exception_message") or "").splitlines() if l.strip()]
-        # The cause, not the command: the last line that reads like an error (git's "fatal: ...",
-        # apt's "E: ..."), else the first line.
-        causes = [l for l in lines if re.search(r"(?i)^(fatal|error|e):|\bfailed to\b|\b404\b", l)]
+        # The cause, not the command: git's first "fatal: ..." line if there is one (the root
+        # cause; later lines are its consequences), else the last line that reads like an error
+        # (apt's "E: ..."), else the first line.
+        fatal = [l for l in lines if l.lower().startswith("fatal:")]
+        causes = fatal[:1] or [l for l in lines if re.search(r"(?i)^(error|e):|\bfailed to\b|\b404\b", l)]
         out.append(
             {
                 "task": res.get("task_name"),
