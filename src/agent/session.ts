@@ -406,7 +406,14 @@ export class AgentSession {
       if (ms < 3 * 60_000) low = true;
       else if (limitMs && ms <= limitMs / 2 && !this.halfNoted) half = true;
     }
-    if (low) return `\n\n[${parts.join(", ")}: little budget is left; make sure the work is verified and finish with your summary soon]`;
+    if (low) {
+      // A test run left going at the end can spoil the checker's own run: name what still runs, to stop it in time.
+      const running = this.options.shell.jobList.filter((job) => !job.done);
+      const jobs = running.length
+        ? `. Still running in the background: ${running.map((job) => `${job.id} (${preview(job.command, 60)}, started ${formatDuration(Date.now() - job.startedAt)} ago)`).join(", ")}. Stop with bash_kill any the task doesn't need running at the end.`
+        : "";
+      return `\n\n[${parts.join(", ")}: little budget is left; make sure the work is verified and finish with your summary soon${jobs}]`;
+    }
     if (half) {
       // Midway, a run still polishing (or still exploring) is steered to have something that passes first.
       this.halfNoted = true;

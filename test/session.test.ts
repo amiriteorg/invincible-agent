@@ -119,6 +119,21 @@ describe("the budget note", () => {
     assert.match(first!, /^\[turn 1 of 20, (3 min \d+ s|4 min) left: half your time is used\. .*working result.* check/);
     assert.ok(rest.every((n) => !/half/.test(n)), rest.join("\n"));
   });
+
+  it("names the background jobs still running when little time is left, to stop those the task doesn't need", async () => {
+    // A test run left going at the end can spoil the checker's own run (make-doom-for-mips in TB2).
+    const provider = stub((r) =>
+      r.messages.some((m) => m.role === "tool") ? { text: "done" } : { toolCalls: [{ id: "call", name: "bash", arguments: { command: "sleep 30", run_in_background: true } }] },
+    );
+    const s = session(provider);
+    await s.run("go", { timeoutMs: 2 * 60_000 });
+    const job = shell.jobList.find((j) => j.command === "sleep 30" && !j.done)!;
+    try {
+      assert.match(notes(s)[0]!, new RegExp(`little budget is left.*Still running in the background: ${job.id} \\(sleep 30, started [^)]*\\)\\. Stop with bash_kill any the task doesn't need running at the end\\.\\]$`));
+    } finally {
+      await shell.killJob(job);
+    }
+  });
 });
 
 describe("a session", () => {
