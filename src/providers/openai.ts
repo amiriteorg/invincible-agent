@@ -9,17 +9,21 @@ import type { ToolSpec } from "../tools/registry.ts";
 import { adaptiveCall, joinUrl, mapFinish, tokenCount, type Adaptable, type ProviderConfig } from "./common.ts";
 import { isContextOverflow, postStream, redact } from "./http.ts";
 import { openAIReasoning } from "./reasoning.ts";
-import { ProviderError, type ChatMessage, type ModelRequest, type ModelResponse, type Provider, type StreamHandlers, type Usage } from "./types.ts";
+import { ProviderError, type ChatMessage, type ModelRequest, type ModelResponse, type Provider, type StreamHandlers, type Usage, type ImageBlock } from "./types.ts";
 
+type ContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
 type OpenAIMessage =
-  | { role: "system" | "user"; content: string }
+  | { role: "system"; content: string }
+  | { role: "user"; content: string | ContentPart[] }
   | {
       role: "assistant";
       content: string | null;
       reasoning_content?: string;
       tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[];
     }
-  | { role: "tool"; tool_call_id: string; content: string | ({ type: "text"; text: string } | { type: "image_url"; image_url: { url: string } })[] };
+  | { role: "tool"; tool_call_id: string; content: string | ContentPart[] };
+
+const imagePart = (image: ImageBlock): ContentPart => ({ type: "image_url", image_url: { url: `data:${image.mediaType};base64,${image.data}` } });
 
 /**
  * The reasoning an assistant turn is sent back with: on every turn that came with reasoning_content, tool calls or
@@ -35,12 +39,13 @@ export const replayedReasoningChars = (messages: readonly ChatMessage[]): number
 export function toOpenAIMessages(system: string, messages: readonly ChatMessage[]): OpenAIMessage[] {
   const out: OpenAIMessage[] = [{ role: "system", content: system }];
   for (const m of messages) {
-    if (m.role === "user") out.push({ role: "user", content: m.content });
+    // A person's attached images come before the request's text.
+    if (m.role === "user") out.push({ role: "user", content: m.images?.length ? [...m.images.map(imagePart), { type: "text", text: m.content }] : m.content });
     else if (m.role === "tool") {
       const text = m.content || "(no output)";
       // Images go in the tool message itself, as parts after its text (DeepSeek and OpenAI take them there).
       const content = m.images?.length
-        ? [{ type: "text" as const, text }, ...m.images.map((image) => ({ type: "image_url" as const, image_url: { url: `data:${image.mediaType};base64,${image.data}` } }))]
+        ? [{ type: "text" as const, text }, ...m.images.map(imagePart)]
         : text;
       out.push({ role: "tool", tool_call_id: m.toolCallId, content });
     }

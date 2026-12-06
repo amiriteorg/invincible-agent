@@ -33,7 +33,11 @@ export function toAnthropicMessages(messages: readonly ChatMessage[]): Anthropic
     else out.push({ role, content: blocks });
   };
   for (const m of messages) {
-    if (m.role === "user") push("user", [{ type: "text", text: m.content.trim() ? m.content : "(empty)" }]);
+    if (m.role === "user") {
+      // A person's attached images come before the request's text, as Anthropic advises.
+      const images = (m.images ?? []).map((image) => ({ type: "image", source: { type: "base64", media_type: image.mediaType, data: image.data } }) as Block);
+      push("user", [...images, { type: "text", text: m.content.trim() ? m.content : "(empty)" }]);
+    }
     else if (m.role === "tool") {
       const text = m.content || "(no output)";
       const content = m.images?.length

@@ -68,6 +68,8 @@ export interface RunOptions {
   timeoutMs?: number;
   /** When the time limit started counting, if before the run (while its MCP servers started, say). */
   startedAt?: number;
+  /** Images the person attached to the request (ACP), for a model that takes images. */
+  images?: ImageBlock[];
 }
 
 /** What a later session needs to carry on from this one (ACP session/load). */
@@ -175,7 +177,7 @@ export class AgentSession {
    * price. The history's thinking blocks are treated as after an edited history, as on a restore: dropped where the new
    * endpoint binds them, since the model reading them now isn't the one that wrote them.
    */
-  switchModel(next: Pick<SessionOptions, "provider" | "contextWindow" | "reserveTokens" | "price" | "priceSource">): void {
+  switchModel(next: Pick<SessionOptions, "provider" | "contextWindow" | "reserveTokens" | "price" | "priceSource" | "images">): void {
     if (this.running) throw new Error("A session changes its model only between runs.");
     Object.assign(this.options, next);
     this.historyEdited();
@@ -229,7 +231,8 @@ export class AgentSession {
     this.costFromProvider = false;
     this.turn = 0;
     this.halfNoted = false;
-    this.messages.push({ role: "user", content: request });
+    this.messages.push({ role: "user", content: request, ...(options.images?.length ? { images: options.images } : {}) });
+    if (options.images?.length && dropOldImages(this.messages, IMAGES_KEPT, IMAGE_BYTES_KEPT) > 0) this.historyEdited();
     this.requests.push(request);
 
     let emptyStreak = 0;

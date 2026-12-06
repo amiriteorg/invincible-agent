@@ -12,12 +12,12 @@ const LINE_CHARS = 2000;
 const READ_CHARS = 60_000;
 const MAX_TEXT_BYTES = 20 * 1024 * 1024;
 /** The largest image shown: base64 adds a third, and APIs refuse an image over 5 MB. */
-const MAX_IMAGE_BYTES = 3_750_000;
+export const MAX_IMAGE_BYTES = 3_750_000;
 /**
  * The most pixels an image's side may have: current models (Anthropic's high-resolution tier) scale anything larger
  * down to it anyway, and over 20 images a request each must be at most 3000 px or the API refuses the request.
  */
-const MAX_IMAGE_SIDE = 2576;
+export const MAX_IMAGE_SIDE = 2576;
 const IMAGE_LABEL: Record<ImageInfo["mediaType"], string> = { "image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF", "image/webp": "WebP" };
 
 /** An image file's type and size, from its first bytes (a JPEG's size can come after a large EXIF block). */

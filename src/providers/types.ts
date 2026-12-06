@@ -16,7 +16,7 @@ export interface ThinkingBlock {
 }
 
 export type ChatMessage =
-  | { role: "user"; content: string }
+  | { role: "user"; content: string; images?: ImageBlock[] }
   | {
       role: "assistant";
       content: string;
@@ -29,7 +29,10 @@ export type ChatMessage =
     }
   | { role: "tool"; toolCallId: string; name: string; content: string; isError?: boolean; images?: ImageBlock[] };
 
-/** An image a tool showed (the read tool, for a model that takes images): sent after the result's text. */
+/**
+ * An image a tool showed (the read tool, for a model that takes images), sent after the result's text, or one the
+ * person attached to a request (ACP), sent before its text.
+ */
 export interface ImageBlock {
   mediaType: "image/png" | "image/jpeg" | "image/gif" | "image/webp";
   /** The file, base64. */

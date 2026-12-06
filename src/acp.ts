@@ -2,6 +2,7 @@
  * `invincible-agent acp`: the Agent Client Protocol on stdin/stdout, for editors and Invincible Wrangler.
  *
  * - initialize, session/new, session/prompt, session/cancel, session/set_mode, session/close;
+ * - images attached to a prompt, for a model shown images (as the read tool shows image files);
  * - session/update: agent_message_chunk and agent_thought_chunk as the model streams, tool_call and
  *   tool_call_update (with diffs for edits), plan, and usage_update after each model request (the tokens in context,
  *   the window, and the session's cost so far when the price is known);
@@ -51,7 +52,10 @@ import { mcpTools } from "./mcp/tools.ts";
 import { keptUsage, page, SessionStore, type RequestUsage, type SessionSummary, type SessionUsage, type StoredSession } from "./sessions.ts";
 import { ShellSession } from "./tools/shell.ts";
 import type { FileAccess, Permission, PermissionGate } from "./tools/types.ts";
-import { formatDuration, preview } from "./util/text.ts";
+import { formatDuration, formatInt, preview } from "./util/text.ts";
+import { imageInfo } from "./util/images.ts";
+import { MAX_IMAGE_BYTES, MAX_IMAGE_SIDE } from "./tools/files.ts";
+import type { ImageBlock } from "./providers/types.ts";
 import { NAME, VERSION } from "./version.ts";
 
 const MODES: SessionModeState["availableModes"] = [
@@ -88,6 +92,8 @@ interface AcpSession {
   /** The session's model, one of --models (session/set_config_option), and its context window. */
   model: string;
   contextWindow: number;
+  /** The session's model is shown images: those attached to a prompt, and image files the read tool reads. */
+  images: boolean;
   created: string;
   /** Deleted (session/delete): never written again, though a prompt in flight ends after. */
   deleted?: boolean;
@@ -100,9 +106,29 @@ const LIST_PAGE = 100;
 const chunkText = (u: SessionUpdate): string | null =>
   (u.sessionUpdate === "agent_message_chunk" || u.sessionUpdate === "agent_thought_chunk") && u.content.type === "text" ? u.content.text : null;
 
-/** The prompt's content blocks as one request. */
+/** The prompt's content blocks as one request, its images left as notes. */
 export function promptText(blocks: readonly ContentBlock[]): string {
+  return promptParts(blocks, false).text;
+}
+
+/** An attached image as the model is shown it, or why it can't be: the read tool's formats and limits hold. */
+function attachedImage(block: { data?: string; mimeType?: string; uri?: string | null }): ImageBlock | string {
+  if (!block.data) return block.uri ? `only a link to it was given (${block.uri})` : "it holds no data";
+  const bytes = Buffer.from(block.data, "base64");
+  const info = imageInfo(bytes);
+  if (!info) return `it isn't a PNG, JPEG, GIF or WebP image (${block.mimeType ?? "no type given"})`;
+  if (bytes.length > MAX_IMAGE_BYTES) return `it is ${formatInt(bytes.length)} bytes, more than the ${formatInt(MAX_IMAGE_BYTES)} an image may be`;
+  if (info.width > MAX_IMAGE_SIDE || info.height > MAX_IMAGE_SIDE) return `it is ${info.width}×${info.height}, more than ${MAX_IMAGE_SIDE} pixels a side`;
+  return { mediaType: info.mediaType, data: bytes.toString("base64"), width: info.width, height: info.height };
+}
+
+/**
+ * The prompt's content blocks as one request: its text and, for a model shown images, the attached images it can be
+ * shown. An image it can't be shown becomes a note in the text saying why.
+ */
+export function promptParts(blocks: readonly ContentBlock[], showImages: boolean): { text: string; images: ImageBlock[] } {
   const parts: string[] = [];
+  const images: ImageBlock[] = [];
   for (const block of blocks) {
     switch (block.type) {
       case "text":
@@ -123,9 +149,16 @@ export function promptText(blocks: readonly ContentBlock[]): string {
         parts.push(typeof resource.text === "string" ? `<attached uri="${resource.uri}">\n${resource.text}\n</attached>` : `[Attached binary content: ${resource.uri}]`);
         break;
       }
-      case "image":
-        parts.push("[An image was attached; this agent can't see images.]");
+      case "image": {
+        if (!showImages) {
+          parts.push("[An image was attached; this agent can't see images.]");
+          break;
+        }
+        const shown = attachedImage(block);
+        if (typeof shown === "string") parts.push(`[An image was attached that can't be shown: ${shown}.]`);
+        else images.push(shown);
         break;
+      }
       case "audio":
         parts.push("[Audio was attached; this agent can't hear it.]");
         break;
@@ -133,7 +166,7 @@ export function promptText(blocks: readonly ContentBlock[]): string {
         break;
     }
   }
-  return parts.join("\n\n").trim();
+  return { text: parts.join("\n\n").trim(), images };
 }
 
 function stopReason(status: string): StopReason {
@@ -425,6 +458,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       record: stored ? [...stored.updates] : [],
       model: settings.model,
       contextWindow: settings.contextWindow,
+      images: settings.images,
       // A new session has cost nothing yet; a kept one from before usage was kept, an unknown amount.
       usage: stored ? (keptUsage(stored) ?? { used: 0, costUsd: null }) : { used: 0, costUsd: 0 },
       created: stored?.created ?? new Date().toISOString(),
@@ -445,6 +479,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       priceSource: settings.priceSource,
       interactive: true,
       defaultTimeoutS: config.bashTimeoutS,
+      images: settings.images,
       serverInstructions,
       ...(config.instructions ? { instructions: findInstructions(cwd) } : {}),
       sink: bridge(s),
@@ -506,7 +541,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
         protocolVersion: PROTOCOL_VERSION,
         agentCapabilities: {
           loadSession: store !== null,
-          promptCapabilities: { image: false, audio: false, embeddedContext: true },
+          promptCapabilities: { image: config.images, audio: false, embeddedContext: true },
           mcpCapabilities: { http: true, sse: false },
           sessionCapabilities: { close: {}, ...(store ? { list: {}, delete: {}, resume: {} } : {}) },
         },
@@ -582,9 +617,11 @@ export async function runAcp(config: AgentConfig): Promise<number> {
           reserveTokens: Math.min(next.maxOutputTokens, Math.floor(next.contextWindow / 4)),
           price: next.price,
           priceSource: next.priceSource,
+          images: next.images,
         });
         s.model = value;
         s.contextWindow = next.contextWindow;
+        s.images = next.images;
         persist(s);
       }
       return { configOptions: [modelOption(s)] };
@@ -606,13 +643,13 @@ export async function runAcp(config: AgentConfig): Promise<number> {
         send(s, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: `${s.notices.map((n) => `[${n}]`).join("\n")}\n` } });
         s.notices = [];
       }
-      const request = promptText(params.prompt);
-      if (!request) return { stopReason: "end_turn" };
+      const { text: request, images } = promptParts(params.prompt, s.images);
+      if (!request && !images.length) return { stopReason: "end_turn" };
       for (const block of params.prompt) remember(s, { sessionUpdate: "user_message_chunk", content: block });
       const controller = new AbortController();
       s.controller = controller;
       try {
-        const result = await s.agent.run(request, { signal: controller.signal, ...(config.timeoutS ? { timeoutMs: config.timeoutS * 1000 } : {}) });
+        const result = await s.agent.run(request, { signal: controller.signal, ...(config.timeoutS ? { timeoutMs: config.timeoutS * 1000 } : {}), ...(images.length ? { images } : {}) });
         transcript?.emit(tagged({ type: "notice", turn: result.turns, kind: "prompt_done", message: `${result.status}${result.error ? `: ${result.error}` : ""}` }, s.id));
         if (result.status === "error" || result.status === "timeout") {
           send(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `\n\n[${result.status === "timeout" ? "Stopped: time limit" : "Stopped by an error"}: ${result.error ?? "unknown"}]` } });
