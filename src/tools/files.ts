@@ -1,4 +1,5 @@
-import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
+import { imageInfo, type ImageInfo } from "../util/images.ts";
 import { formatInt, numberLines, plural } from "../util/text.ts";
 import { applyEdit, snippetAround } from "./edit-apply.ts";
 import { checkAccess, isDirectory, notFound, resolvePath, type ResolvedPath } from "./paths.ts";
@@ -10,6 +11,42 @@ const READ_NUMBER = /^(?=[ \d]{6}\t| ?\d{7,}\t)( *)(\d+)\t/;
 const LINE_CHARS = 2000;
 const READ_CHARS = 60_000;
 const MAX_TEXT_BYTES = 20 * 1024 * 1024;
+/** The largest image shown: base64 adds a third, and APIs refuse an image over 5 MB. */
+const MAX_IMAGE_BYTES = 3_750_000;
+/** The most pixels an image's side may have: APIs refuse larger ones. */
+const MAX_IMAGE_SIDE = 8000;
+const IMAGE_LABEL: Record<ImageInfo["mediaType"], string> = { "image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF", "image/webp": "WebP" };
+
+/** An image file's type and size, from its first bytes (a JPEG's size can come after a large EXIF block). */
+function imageAt(abs: string, size: number): ImageInfo | null {
+  const fd = openSync(abs, "r");
+  try {
+    const buf = Buffer.alloc(Math.min(size, 256 * 1024));
+    readSync(fd, buf, 0, buf.length, 0);
+    return imageInfo(buf);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** An image file read: shown to a model that takes images, else said what it is, with a way to look at it. */
+function readImage(ctx: ToolContext, path: ResolvedPath, size: number, info: ImageInfo): ToolResult {
+  const what = `a ${info.width}×${info.height} ${IMAGE_LABEL[info.mediaType]} image`;
+  if (!ctx.images) {
+    return fail(`${path.display} is ${what} (${formatInt(size)} bytes), and this model isn't shown images: look at it with a command (file, identify, or python3 with PIL), or analyse it in code.`);
+  }
+  if (size > MAX_IMAGE_BYTES || info.width > MAX_IMAGE_SIDE || info.height > MAX_IMAGE_SIDE) {
+    const why = size > MAX_IMAGE_BYTES ? `of ${formatInt(size)} bytes, too large to show` : `too large to show (more than ${MAX_IMAGE_SIDE} pixels a side)`;
+    return fail(
+      `${path.display} is ${what} ${why}: make a smaller copy (python3 with PIL: Image.thumbnail((1568, 1568)); ffmpeg -i in -vf scale=1568:-2 out.png; convert in -resize 1568x1568 out.png) and read that.`,
+    );
+  }
+  const data = readFileSync(path.abs).toString("base64");
+  return ok(`${path.display}: ${what} (${formatInt(size)} bytes), shown below.`, {
+    images: [{ mediaType: info.mediaType, data, width: info.width, height: info.height }],
+    locations: [{ path: path.abs }],
+  });
+}
 const LIST_ENTRIES = 500;
 
 const pathParam = { type: "string" as const, description: "The file's path, relative to the working directory or absolute." };
@@ -94,7 +131,7 @@ export async function readExisting(ctx: ToolContext, path: ResolvedPath): Promis
 
 export const readTool: Tool = {
   name: "read",
-  description: `Read a text file, its lines numbered (the number, a tab, then the line): up to ${formatInt(READ_LINES)} lines from offset (1 = the first line). A folder is listed. Read a file before you edit it; for a long file, read the part you need with offset and limit.`,
+  description: `Read a text file, its lines numbered (the number, a tab, then the line): up to ${formatInt(READ_LINES)} lines from offset (1 = the first line). A folder is listed. An image (PNG, JPEG, GIF, WebP) is shown to you when you take images. Read a file before you edit it; for a long file, read the part you need with offset and limit.`,
   parameters: {
     type: "object",
     properties: {
@@ -161,6 +198,8 @@ export const readTool: Tool = {
     if (isDirectory(path.abs)) return listFolder(path);
     if (existsSync(path.abs)) {
       const size = statSync(path.abs).size;
+      const image = size ? imageAt(path.abs, size) : null;
+      if (image) return readImage(ctx, path, size, image);
       if (looksBinary(path.abs)) return fail(`${path.display} is a binary file (${formatInt(size)} bytes): look at it with a command (file, xxd, od, strings).`);
       if (size > MAX_TEXT_BYTES) return fail(`${path.display} is ${formatInt(size)} bytes, too large to read whole: use bash (head, tail, sed -n, grep) to look at the part you need.`);
     }

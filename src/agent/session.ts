@@ -11,7 +11,7 @@
  * - read-only calls of a turn run in parallel, everything else in order;
  * - the history is compacted before it outgrows the window, or when the provider says it has.
  */
-import { addUsage, emptyUsage, promptTokens, ProviderError, type ChatMessage, type ModelResponse, type Provider, type Usage } from "../providers/types.ts";
+import { addUsage, emptyUsage, promptTokens, ProviderError, type ChatMessage, type ModelResponse, type Provider, type Usage, type ImageBlock } from "../providers/types.ts";
 import { costOf, type Price } from "../providers/models.ts";
 import { openItems } from "../tools/plan.ts";
 import type { PreparedCall, ToolRegistry, ToolSpec } from "../tools/registry.ts";
@@ -19,7 +19,7 @@ import type { ShellSession } from "../tools/shell.ts";
 import { fail, newWorkState, type FileAccess, type PermissionGate, type PlanItem, type ToolContext, type ToolResult, type WorkState } from "../tools/types.ts";
 import { extractTextToolCalls } from "../util/textcalls.ts";
 import { formatDuration, formatInt, plural, preview, truncateMiddle } from "../util/text.ts";
-import { historyChars, isGarbled, keepFrom, pruneToolResults, renderTranscript, TokenEstimator } from "./context.ts";
+import { dropOldImages, historyChars, isGarbled, keepFrom, pruneToolResults, renderTranscript, TokenEstimator } from "./context.ts";
 import { newCounters, type Counters, type EventSink, type RunStatus, type UsageTotals } from "./events.ts";
 import { isUnifiedDiff, patchInCommand } from "../tools/patch-apply.ts";
 import { replayedReasoningChars } from "../providers/openai.ts";
@@ -50,6 +50,8 @@ export interface SessionOptions {
   maxNudges?: number;
   /** Before a run that used tools finishes, ask once for a check of the result as the task's checker would make it. */
   finalCheck?: boolean;
+  /** The model takes images: the read tool shows it image files. */
+  images?: boolean;
   /** The date the prompt gives (for reproducible tests). */
   date?: string;
   /** MCP servers' notes on their tools, for the system prompt. */
@@ -91,7 +93,11 @@ interface Outcome {
   name: string;
   content: string;
   isError: boolean;
+  images?: ImageBlock[];
 }
+
+/** Images kept in the history: older ones are dropped, with a note to read the file again. */
+const IMAGES_KEPT = 4;
 
 export const usageTotals = (u: Usage): UsageTotals => ({
   input_tokens: u.inputTokens,
@@ -323,8 +329,9 @@ export class AgentSession {
         const outcomes = await this.runCalls(prepared, signal, deadline);
         outcomes.forEach((o, i) => {
           const note = i === outcomes.length - 1 ? this.budgetNote(deadline, options.timeoutMs) : "";
-          this.messages.push({ role: "tool", toolCallId: o.id, name: o.name, content: `${o.content}${note}`, ...(o.isError ? { isError: true } : {}) });
+          this.messages.push({ role: "tool", toolCallId: o.id, name: o.name, content: `${o.content}${note}`, ...(o.isError ? { isError: true } : {}), ...(o.images?.length ? { images: o.images } : {}) });
         });
+        if (outcomes.some((o) => o.images?.length)) dropOldImages(this.messages, IMAGES_KEPT);
         continue;
       }
 
@@ -560,6 +567,7 @@ export class AgentSession {
         signal,
         callId: p.id,
         ...(deadline !== undefined ? { deadline } : {}),
+        ...(this.options.images ? { images: true } : {}),
         onPlan: (items) => this.options.sink.emit({ type: "plan", turn: this.turn, items }),
       };
       try {
@@ -600,7 +608,7 @@ export class AgentSession {
       content,
       ms: Date.now() - started,
     });
-    return { id: p.id, name, content, isError: result.isError };
+    return { id: p.id, name, content, isError: result.isError, ...(result.images?.length ? { images: result.images } : {}) };
   }
 
   private lastSignature = "";

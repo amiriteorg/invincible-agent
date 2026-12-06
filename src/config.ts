@@ -35,6 +35,8 @@ export interface AgentConfig {
   bashTimeoutS: number;
   /** Ask once, before a headless run that used tools finishes, for a check of the result as the task's checker will make it. */
   finalCheck: boolean;
+  /** The read tool shows the model images: on for models known to take them in tool results, or as INVINCIBLE_AGENT_IMAGES says. */
+  images: boolean;
   retry: RetryPolicy;
   idleTimeoutMs: number;
   json: boolean;
@@ -112,6 +114,25 @@ function positiveNumber(name: string, raw: string | undefined): number | undefin
   return n;
 }
 
+/**
+ * Whether the model is shown images (`auto`): Claude and OpenAI's models take them in tool results, and so does
+ * DeepSeek's deepseek-flash (probed, 2026-12-06), on both its endpoints; other models aren't assumed to, since one
+ * that refuses them would fail the run. INVINCIBLE_AGENT_IMAGES=on or off decides instead.
+ */
+function imagesFor(env: NodeJS.ProcessEnv, baseUrl: string, model: string): boolean {
+  const set = env.INVINCIBLE_AGENT_IMAGES?.trim();
+  if (set && set !== "on" && set !== "off" && set !== "auto") throw new UsageError(`INVINCIBLE_AGENT_IMAGES must be on, off or auto, not "${set}".`);
+  if (set === "on" || set === "off") return set === "on";
+  let host = "";
+  try {
+    host = new URL(baseUrl).hostname;
+  } catch {
+    return false;
+  }
+  if (/(^|\.)anthropic\.com$/.test(host) || /(^|\.)openai\.com$/.test(host)) return true;
+  return /(^|\.)deepseek\.com$/.test(host) && model === "deepseek-flash";
+}
+
 export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = process.env): AgentConfig {
   const warnings: string[] = [];
   const model = (values.model ?? env.INVINCIBLE_AGENT_MODEL ?? "").trim();
@@ -175,6 +196,7 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
   const maxOutputTokens = positiveInt("--max-output-tokens", values["max-output-tokens"]) ?? info.maxOutputTokens;
   const thinking = (values.thinking ?? env.INVINCIBLE_AGENT_THINKING ?? "").trim().toLowerCase();
   if (thinking && thinking !== "on" && thinking !== "off") throw new UsageError(`--thinking must be on or off, not "${thinking}".`);
+  const images = imagesFor(env, baseUrl, model);
   const finalCheck = env.INVINCIBLE_AGENT_FINAL_CHECK?.trim();
   if (finalCheck && finalCheck !== "on" && finalCheck !== "off") throw new UsageError(`INVINCIBLE_AGENT_FINAL_CHECK must be on or off, not "${finalCheck}".`);
   const effort = (values.effort ?? env.INVINCIBLE_AGENT_EFFORT ?? "").trim().toLowerCase();
@@ -242,6 +264,7 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     priceSource: info.priceSource,
     bashTimeoutS: Math.max(1, Math.round(seconds("INVINCIBLE_AGENT_BASH_TIMEOUT") ?? 120)),
     finalCheck: finalCheck !== "off",
+    images,
     retry,
     idleTimeoutMs: (seconds("INVINCIBLE_AGENT_STREAM_IDLE_TIMEOUT") ?? 300) * 1000,
     json: values.json === true,

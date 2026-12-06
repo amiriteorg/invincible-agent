@@ -156,6 +156,23 @@ describe("the command line", () => {
     }
   });
 
+  it("shows images only to models known to take them, unless INVINCIBLE_AGENT_IMAGES says", () => {
+    const images = (model: string, baseUrl: string, env: Record<string, string> = {}) => resolveConfig({ model, "base-url": baseUrl }, env).images;
+    assert.equal(images("deepseek-flash", "https://api.deepseek.com"), true, "probed: it takes them in tool results");
+    assert.equal(images("deepseek-flash", "https://api.deepseek.com/anthropic"), true);
+    assert.equal(images("deepseek-pro", "https://api.deepseek.com"), false, "not probed");
+    assert.equal(images("claude-opus-5-5", "https://api.anthropic.com"), true);
+    assert.equal(images("gpt-5", "https://api.openai.com/v1"), true);
+    assert.equal(images("some-model", "http://127.0.0.1:9"), false);
+    assert.equal(images("some-model", "http://127.0.0.1:9", { INVINCIBLE_AGENT_IMAGES: "on" }), true);
+    assert.equal(images("deepseek-flash", "https://api.deepseek.com", { INVINCIBLE_AGENT_IMAGES: "off" }), false);
+    assert.equal(images("deepseek-flash", "https://api.deepseek.com", { INVINCIBLE_AGENT_IMAGES: "auto" }), true);
+    assert.throws(
+      () => images("m", "http://127.0.0.1:9", { INVINCIBLE_AGENT_IMAGES: "yes" }),
+      (error: Error) => error instanceof UsageError && /INVINCIBLE_AGENT_IMAGES must be on, off or auto, not "yes"/.test(error.message),
+    );
+  });
+
   it("takes its defaults from the environment", () => {
     const config = resolveConfig(
       {},

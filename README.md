@@ -26,7 +26,7 @@ over the Agent Client Protocol, like any other agent.
   - an interactive terminal (a real pseudo-terminal) for REPLs, full-screen programs and anything that asks on its
     terminal;
   - read, edit (one place, or several places and files at once with `apply_patch`, in the Codex-style patch
-    format or as a unified diff), write and search;
+    format or as a unified diff), write and search; `read` shows a model that takes images a PNG, JPEG, GIF or WebP;
   - a plan it keeps up to date.
 
 ## Install
@@ -105,7 +105,10 @@ error saying what to do instead: a thinking budget on Claude 4.7 and later (they
 model that always thinks (Claude Opus 5.5, Fable), or an effort level the model doesn't have. Models the agent doesn't
 know, newer Claude ones included, get the settings as given.
 
-Tuning, by environment only: `INVINCIBLE_AGENT_FINAL_CHECK=off` (see below), `INVINCIBLE_AGENT_BASH_TIMEOUT` (a command's default timeout, 120 s),
+Tuning, by environment only: `INVINCIBLE_AGENT_FINAL_CHECK=off` (see below), `INVINCIBLE_AGENT_IMAGES=on|off|auto`
+(whether `read` shows the model images; `auto`, the default, is on for Claude and OpenAI's models on their own APIs and
+for DeepSeek's `deepseek-flash`, which took images in tool results when probed, and off otherwise, since a model that
+refuses images would fail the run), `INVINCIBLE_AGENT_BASH_TIMEOUT` (a command's default timeout, 120 s),
 `INVINCIBLE_AGENT_RETRY_MAX_WAIT` (the longest single retry wait, 60 s), `INVINCIBLE_AGENT_RETRY_BUDGET` (all retry
 waits of one model call, 600 s), `INVINCIBLE_AGENT_RETRY_ATTEMPTS` (10), `INVINCIBLE_AGENT_RETRY_BASE` (the first
 backoff, 2 s), `INVINCIBLE_AGENT_STREAM_IDLE_TIMEOUT` (give up on a silent response, 300 s), and
