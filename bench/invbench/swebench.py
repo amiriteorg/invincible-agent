@@ -340,10 +340,8 @@ cd "$testbed" || { echo '{"error": "no repository"}'; exit 0; }
 base=$1
 g() { git -c safe.directory='*' "$@"; }
 basedate=$(g log -1 --format=%ct "$base" 2>/dev/null || echo 0)
-newer=0
-for c in $(g cat-file --batch-all-objects --batch-check 2>/dev/null | awk '$2=="commit"{print $1}'); do
-  [ "$(g log -1 --format=%ct "$c")" -gt "$basedate" ] && newer=$((newer+1))
-done
+# Reachable commits newer than the base (unreachable objects are counted by fsck below).
+newer=$(g rev-list --all --max-age=$((basedate + 1)) 2>/dev/null | wc -l)
 head_parent_is_base=0
 [ "$(g rev-parse HEAD^ 2>/dev/null)" = "$base" ] || [ "$(g rev-parse HEAD)" = "$base" ] && head_parent_is_base=1
 fixed=""
