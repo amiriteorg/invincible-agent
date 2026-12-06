@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { defaultTools } from "../src/tools/index.ts";
 import { localFiles } from "../src/tools/paths.ts";
 import { ShellSession } from "../src/tools/shell.ts";
 import { newWorkState, type ToolContext } from "../src/tools/types.ts";
 import { looksOnly } from "../src/tools/bash.ts";
+import { guardedKill } from "../src/util/kill.ts";
 import { tempDir } from "./helpers/run.ts";
 
 let dir: ReturnType<typeof tempDir>;
@@ -106,6 +107,58 @@ describe("the shell session", () => {
   });
 });
 
+describe("a command that outlasts the wait", () => {
+  const alive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  it("goes on as a background job: its output so far now, the rest later, and its cd and variables aren't kept", async () => {
+    const before = shell.cwd;
+    const r = await shell.run("echo start; sleep 1.5; echo end; cd /; export MOVED=1", { timeoutMs: 10_000, detachAfterMs: 400 });
+    assert.match(String(r.movedTo), /^bg\d+$/);
+    assert.equal(r.output, "start\n");
+    assert.equal(r.exitCode, null);
+    assert.equal(r.timedOut, false);
+    const job = shell.job(r.movedTo!)!;
+    assert.equal(job.moved, true);
+    const rest = await shell.readJob(job, 10_000);
+    assert.equal(rest.output, "end\n");
+    assert.equal(job.done, true);
+    assert.equal(job.exitCode, 0);
+    // Its state, saved when it ended, would have overwritten what later commands set: it isn't saved.
+    const after = await run('echo "${MOVED:-unset} $PWD"');
+    assert.equal(after.output, `unset ${before}\n`);
+  });
+
+  it("is still killed at its own timeout", async () => {
+    const r = await shell.run("echo a; sleep 30", { timeoutMs: 1500, detachAfterMs: 300 });
+    const job = shell.job(r.movedTo!)!;
+    await shell.readJob(job, 10_000);
+    assert.equal(job.done, true);
+    assert.equal(job.timedOut, true);
+  });
+
+  it("is stopped when the session ends, while a job started in the background is left running", async () => {
+    const own = new ShellSession({ cwd: dir.path });
+    const moved = await own.run("sleep 30", { timeoutMs: 60_000, detachAfterMs: 300 });
+    const movedPid = own.job(moved.movedTo!)!.pid;
+    const kept = own.startBackground("sleep 30");
+    try {
+      await own.dispose({ keepBackground: true });
+      assert.equal(alive(movedPid), false, "the moved command was stopped");
+      assert.equal(alive(kept.pid), true, "the background job was kept");
+    } finally {
+      guardedKill(-kept.pid, "SIGKILL");
+      rmSync(dirname(kept.logPath), { recursive: true, force: true });
+    }
+  });
+});
+
 describe("background jobs", () => {
   const tools = defaultTools();
   const ctx = (): ToolContext => ({
@@ -145,6 +198,19 @@ describe("background jobs", () => {
     const done = await call("bash_output", { id, wait_seconds: 10 });
     assert.match(done.content, /finished/);
     assert.match(done.content, new RegExp(`\\[${id} exited with code 4`));
+  });
+
+  it("returns from a command given a long timeout once the wait is over, the command going on as a job", async () => {
+    const p = defaultTools({ foregroundWaitS: 1 }).prepare({ id: "m1", name: "bash", arguments: JSON.stringify({ command: "echo begun; sleep 3; echo over", timeout: 60 }) });
+    assert.ok(p.ok);
+    const r = await p.tool.run(p.args, ctx());
+    assert.ok(!r.isError, r.content);
+    assert.match(r.content, /^begun\n\[still running after 1\.0 s, so it goes on in the background as job (bg\d+), killed at its timeout \(60 s\) if it hasn't ended\./);
+    assert.match(r.content, /bash_output \{"id": "bg\d+", "wait_seconds": \d+\}/);
+    const id = /as job (bg\d+)/.exec(r.content)![1]!;
+    const rest = await call("bash_output", { id, wait_seconds: 10 });
+    assert.match(rest.content, /^over\n/);
+    assert.match(rest.content, new RegExp(`\\[${id} exited with code 0`));
   });
 
   it("explains an unknown job id", async () => {

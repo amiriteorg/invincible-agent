@@ -154,7 +154,10 @@ replies and tool output, two transcripts differ only in `t_ms`, `ms` and `elapse
 owner only (mode 0600), since it holds command output and file contents.
 
 **Background processes** started with `run_in_background` outlive a headless run (a server the task asked for must
-still be up when the task is checked); a `notice` of kind `background_jobs` lists them before `final`.
+still be up when the task is checked); a `notice` of kind `background_jobs` lists them before `final`. A command run in
+the foreground with a timeout over 2 minutes that is still running after 2 minutes goes on as a background job (the
+call returns its output so far and the job's id, and its timeout still applies), so one command can't hold up the run;
+it is stopped when the run ends, as a foreground command would be.
 
 ### MCP servers in a headless run
 

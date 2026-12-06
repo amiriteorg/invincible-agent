@@ -56,6 +56,8 @@ export interface CommandResult {
   /** Processes it started are still running (a server started with `&`), writing to `logPath`. */
   leftRunning: boolean;
   logPath: string | null;
+  /** It was still running when the wait (`detachAfterMs`) was over: it goes on as this background job. */
+  movedTo?: string;
   /** The shell's directory after the command. */
   cwd: string;
   durationMs: number;
@@ -76,6 +78,13 @@ export interface BackgroundJob {
   logEmptied?: boolean;
   /** The work-state counter when it started (to tell whether it ran after a change). */
   seq?: number;
+  /**
+   * A command run in the foreground, moved here because it outlasted the wait. Its timeout still applies, and it is
+   * stopped when the session ends, as a foreground command would be, even when background jobs are kept.
+   */
+  moved?: boolean;
+  /** Its timeout ran out and it was killed (a moved command). */
+  timedOut?: boolean;
   child: ChildProcess;
   exited: Promise<void>;
 }
@@ -207,15 +216,21 @@ export class ShellSession {
     return this.bash ? "bash" : "sh";
   }
 
-  private script(command: string, saveState: boolean): string {
+  /**
+   * The script a command runs as. With `detachedMark`, the state is saved only while that file doesn't exist: a command
+   * moved to the background must not overwrite, when it ends, the state of the commands run since.
+   */
+  private script(command: string, saveState: boolean, detachedMark?: string): string {
     const restore = `if [ -f ${q(this.statePath)} ]; then . ${q(this.statePath)} >/dev/null 2>&1; fi`;
     const lines = [restore];
+    const skipIfDetached = detachedMark ? [`  if [ -e ${q(detachedMark)} ]; then exit $__inv_status; fi`] : [];
     if (this.bash) {
       lines.push("shopt -s expand_aliases 2>/dev/null");
       if (saveState) {
         lines.push(
           "__inv_save() {",
           "  __inv_status=$?",
+          ...skipIfDetached,
           "  {",
           "    if type compgen >/dev/null 2>&1; then",
           "      IFS=$' \\t\\n'",
@@ -239,6 +254,7 @@ export class ShellSession {
       lines.push(
         "__inv_save() {",
         "  __inv_status=$?",
+        ...skipIfDetached,
         `  { export -p; printf "cd -- '%s' 2>/dev/null\\n" "$(printf %s "$PWD" | sed "s/'/'\\\\\\\\''/g")"; } > ${q(`${this.statePath}.new`)} 2>/dev/null && mv -f ${q(`${this.statePath}.new`)} ${q(this.statePath)}`,
         "  exit $__inv_status",
         "}",
@@ -274,13 +290,19 @@ export class ShellSession {
     return this.root;
   }
 
-  async run(command: string, options: { timeoutMs: number; signal?: AbortSignal }): Promise<CommandResult> {
+  /**
+   * Runs a command and waits for it, up to its timeout. With `detachAfterMs`, a command still running when that wait is
+   * over goes on as a background job (`movedTo`), and its timeout still applies.
+   */
+  async run(command: string, options: { timeoutMs: number; signal?: AbortSignal; detachAfterMs?: number }): Promise<CommandResult> {
     if (this.disposed) throw new Error("the shell was closed");
     const n = ++this.counter;
     const scriptPath = join(this.dir, `cmd-${n}.sh`);
     const logPath = join(this.dir, `out-${n}.log`);
-    writeFileSync(scriptPath, this.script(command, true));
-    const fd = openSync(logPath, "w");
+    const detachedMark = options.detachAfterMs !== undefined ? join(this.dir, `cmd-${n}.detached`) : undefined;
+    writeFileSync(scriptPath, this.script(command, true, detachedMark));
+    // Append mode, as for a job: if the command goes on in the background, its log may be emptied under it.
+    const fd = openSync(logPath, "a");
     const started = Date.now();
     let child: ChildProcess;
     try {
@@ -294,14 +316,18 @@ export class ShellSession {
     const killGroup = (sig: NodeJS.Signals): void => {
       if (pid !== undefined) guardedKill(-pid, sig);
     };
+    const groupAlive = (): boolean => pid !== undefined && guardedKill(-pid, 0);
+    let moved: BackgroundJob | undefined;
     let hardKill: NodeJS.Timeout | undefined;
     const stop = (): void => {
       killGroup("SIGTERM");
       hardKill ??= setTimeout(() => killGroup("SIGKILL"), 2000);
+      if (moved) hardKill.unref();
     };
     this.running = { child, kill: stop };
     const timer = setTimeout(() => {
       timedOut = true;
+      if (moved) moved.timedOut = true;
       stop();
     }, Math.max(1, options.timeoutMs));
     // A command that floods its output (cat /dev/urandom, a runaway loop) is stopped before it fills the disk.
@@ -322,15 +348,74 @@ export class ShellSession {
     };
     options.signal?.addEventListener("abort", onAbort, { once: true });
     if (options.signal?.aborted) onAbort();
-    const { code, signal, error } = await new Promise<{ code: number | null; signal: string | null; error?: Error }>((resolve) => {
+    const exited = new Promise<{ code: number | null; signal: string | null; error?: Error }>((resolve) => {
       child.once("error", (err) => resolve({ code: 127, signal: null, error: err }));
       child.once("exit", (exitCode, sig) => resolve({ code: exitCode, signal: sig }));
     });
+    let waitTimer: NodeJS.Timeout | undefined;
+    const first =
+      options.detachAfterMs === undefined
+        ? await exited
+        : await Promise.race([exited, new Promise<"wait over">((resolve) => (waitTimer = setTimeout(() => resolve("wait over"), Math.max(1, options.detachAfterMs!))))]);
+    clearTimeout(waitTimer);
+
+    if (first === "wait over" && !timedOut && !cancelled && !flooded) {
+      // It outlasted the wait: it goes on as a job, so one command can't hold up the run. It no longer saves the
+      // shell's state when it ends; the job watcher keeps its log in bounds; its timeout still kills it.
+      writeFileSync(detachedMark!, "");
+      clearInterval(watchdog);
+      options.signal?.removeEventListener("abort", onAbort);
+      timer.unref();
+      child.unref();
+      this.running = null;
+      const job: BackgroundJob = {
+        id: `bg${this.jobs.size + 1}`,
+        pid: pid ?? -1,
+        command,
+        logPath,
+        startedAt: started,
+        exitCode: null,
+        signal: null,
+        done: false,
+        shown: 0,
+        moved: true,
+        child,
+        exited: Promise.resolve(),
+      };
+      moved = job;
+      job.exited = exited.then(({ code, signal }) => {
+        clearTimeout(timer);
+        if (hardKill && !groupAlive()) clearTimeout(hardKill);
+        job.done = true;
+        job.exitCode = code;
+        job.signal = signal;
+      });
+      this.jobs.set(job.id, job);
+      this.watchJobs();
+      const read = readOutput(logPath, this.maxOutputChars);
+      job.shown = read.bytes;
+      return {
+        output: read.text,
+        flooded: false,
+        exitCode: null,
+        signal: null,
+        timedOut: false,
+        cancelled: false,
+        bytes: read.bytes,
+        truncated: read.truncated,
+        leftRunning: false,
+        logPath,
+        cwd: this.cwdNow,
+        durationMs: Date.now() - started,
+        movedTo: job.id,
+      };
+    }
+
+    const { code, signal, error } = first === "wait over" ? await exited : first;
     clearTimeout(timer);
     clearInterval(watchdog);
     options.signal?.removeEventListener("abort", onAbort);
     this.running = null;
-    const groupAlive = (): boolean => pid !== undefined && guardedKill(-pid, 0);
     // Something it started still runs (a server put in the background with &): leave it be, but say so. A command
     // that was killed keeps its SIGKILL timer while anything of its group is left.
     const leftRunning = !timedOut && !cancelled && !flooded && groupAlive();
@@ -473,8 +558,8 @@ export class ShellSession {
   }
 
   /**
-   * Ends the session: a running command is killed; background jobs are killed too unless `keepBackground` (a
-   * headless run leaves a server it was asked to start running).
+   * Ends the session: a running command is killed, and so is one moved to the background; jobs started there are
+   * killed too unless `keepBackground` (a headless run leaves a server it was asked to start running).
    */
   async dispose(options: { keepBackground?: boolean } = {}): Promise<void> {
     if (this.disposed) return;
@@ -482,7 +567,8 @@ export class ShellSession {
     if (this.jobWatch) clearInterval(this.jobWatch);
     this.running?.kill();
     if (this.terminalManager) await this.terminalManager.closeAll();
-    if (!options.keepBackground) await Promise.all([...this.jobs.values()].map((job) => this.killJob(job)));
+    // A command moved to the background is stopped like one in the foreground; jobs started there may be kept.
+    await Promise.all([...this.jobs.values()].filter((job) => !options.keepBackground || job.moved).map((job) => this.killJob(job)));
     const anyLeft = options.keepBackground && [...this.jobs.values()].some((job) => !job.done);
     // Logs of jobs still running stay where they are being written.
     if (!anyLeft) rmSync(this.dir, { recursive: true, force: true });
