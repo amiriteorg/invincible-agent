@@ -9,8 +9,8 @@ import { defaultTools } from "../src/tools/index.ts";
 import { localFiles } from "../src/tools/paths.ts";
 import { ShellSession } from "../src/tools/shell.ts";
 import { newWorkState, type PermissionGate, type ToolContext, type ToolResult } from "../src/tools/types.ts";
-import { png, pngHeader } from "./helpers/images.ts";
-import { ROOT, tempDir } from "./helpers/run.ts";
+import { IMAGE_FIXTURES, png, pngHeader } from "./helpers/images.ts";
+import { tempDir } from "./helpers/run.ts";
 
 const registry = defaultTools();
 let dir: ReturnType<typeof tempDir>;
@@ -108,7 +108,7 @@ describe("read", () => {
   });
 
   it("shows a real JPEG, progressive, as an image of its kind and size, byte for byte", async () => {
-    const file = readFileSync(join(ROOT, "test", "fixtures", "images", "progressive.jpg"));
+    const file = readFileSync(join(IMAGE_FIXTURES, "progressive.jpg"));
     writeFileSync(join(dir.path, "photo.jpg"), file);
     const shown = await call("read", { path: "photo.jpg" }, context({ images: true }));
     assert.equal(shown.content, `photo.jpg: a 20×10 JPEG image (${file.length} bytes), shown below.`);

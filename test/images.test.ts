@@ -6,11 +6,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { imageInfo } from "../src/util/images.ts";
-import { png } from "./helpers/images.ts";
-import { ROOT } from "./helpers/run.ts";
-
-/** Small images real encoders wrote (ImageMagick 7), one of each kind the parser tells apart. */
-export const IMAGE_FIXTURES = join(ROOT, "test", "fixtures", "images");
+import { IMAGE_FIXTURES, png } from "./helpers/images.ts";
 
 describe("images", () => {
   it("knows a PNG and its size", () => {

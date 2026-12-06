@@ -1,5 +1,10 @@
-/** Images for tests: a real PNG of a given size, and just the header of one (for sizes too big to build). */
+/** Images for tests: a real PNG of a given size, just the header of one (for sizes too big to build), and the fixtures. */
+import { join } from "node:path";
 import { deflateSync } from "node:zlib";
+import { ROOT } from "./run.ts";
+
+/** Small images real encoders wrote (ImageMagick 7), one of each kind the parser tells apart. */
+export const IMAGE_FIXTURES = join(ROOT, "test", "fixtures", "images");
 
 /** A real PNG of w×h red pixels. */
 export function png(w: number, h: number): Buffer {
