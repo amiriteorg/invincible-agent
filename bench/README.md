@@ -456,7 +456,14 @@ INVBENCH_NONINTERACTIVE=1 bench/compare.sh deepseek/deepseek-flash --tasks 100 -
   reads its config, hooks or drivers (an `fsmonitor`, an external diff, a filter or textconv
   driver would otherwise run its command and could forge the patch): it is taken through a fresh
   git directory that borrows only the repository's objects, with global and system config off,
-  as the user who owns the repository.
+  as the user who owns the repository; its own `info/attributes` unsets every attribute the
+  working tree's `.gitattributes` could set (`* -diff` would make the patch binary; `eol`, `text`,
+  `working-tree-encoding` and `ident` change the bytes it shows). Two risks remain, recorded
+  rather than closed: an agent running as root can replace objects in the repository's object
+  store, so the base the patch is taken against is not the image's; and a process the agent
+  leaves running could write into that temporary git directory while the patch is taken. The
+  patch feeds only the gold comparison, which is reported, never counted; the scan of what agents
+  fetched does not depend on it.
 - **Harnesses:** all seven are Harbor agents that install into the task container, which is
   Ubuntu 22.04 with the project's environment in conda (`testbed`), 1 CPU and 4 GB, and 50 minutes
   for the agent. The instruction is the issue's text only, the same for every harness; finding

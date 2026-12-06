@@ -225,7 +225,8 @@ def lines_found(text: str, lines: list[str]) -> list[str]:
 
 # The final patch (invbench.final_patch): sh -c PATCH_SCRIPT _ <repository> <base commit> prints
 # the diff. POSIX sh and git only (the task images are Ubuntu with git 2.34). It never reads the
-# repository's config, hooks or drivers: a fresh git directory borrows the repository's objects.
+# repository's config, hooks or drivers, and its attributes do not apply: a fresh git directory
+# borrows the repository's objects.
 PATCH_SCRIPT = r"""
 set -u
 repo=$1 base=$2
@@ -239,6 +240,10 @@ g=$(mktemp -d /tmp/.final-patch.XXXXXX) || exit 3
 trap 'rm -rf "$g"' EXIT
 git init -q --bare --template= "$g" || exit 3
 printf '%s\n' "$repo/.git/objects" > "$g/objects/info/alternates"
+# The working tree's .gitattributes are the agent's too: "* -diff" would turn the patch binary,
+# eol, text, working-tree-encoding and ident would change the bytes it shows. info/attributes
+# outranks every .gitattributes file, so nothing there applies.
+mkdir -p "$g/info" && printf '* !filter !diff !text !eol !crlf !working-tree-encoding !ident\n' > "$g/info/attributes" || exit 3
 safe() {
   git --git-dir="$g" -c core.fsmonitor=false -c core.hooksPath=/dev/null -c diff.external= \
       -c core.pager=cat -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null \

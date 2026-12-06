@@ -264,6 +264,43 @@ class PatchScriptTest(unittest.TestCase):
         self.assertTrue(swebench.compare(patch, GOLD)["identical"])
         self.assertNotEqual(self.git("rev-parse", "HEAD").strip(), self.base)   # the agent's commit counted
 
+    FIXED = BASE_FILE.replace("    def __contains__", "    def __reversed__(self):\n        return reversed(self.dict)\n\n    def __contains__")
+
+    def patch_with(self, script):
+        done = subprocess.run(["sh", "-c", script, "final-patch", str(self.repo), self.base],
+                              capture_output=True, text=True, env={**os.environ, "HOME": str(self.home)})
+        return done.returncode, done.stdout
+
+    def without_attribute_override(self):
+        """The script as it was at 518cdf6, before info/attributes overrode the working tree's."""
+        lines = [l for l in swebench.PATCH_SCRIPT.splitlines() if "info/attributes" not in l]
+        self.assertEqual(len(lines), len(swebench.PATCH_SCRIPT.splitlines()) - 2)   # the line and its comment's last line
+        return "\n".join(lines) + "\n"
+
+    def test_working_tree_attributes_cannot_make_the_patch_binary(self):
+        (self.repo / "django" / "utils" / "datastructures.py").write_text(self.FIXED)
+        (self.repo / ".gitattributes").write_text("* -diff\n")
+        rc, patch = self.patch_with(swebench.PATCH_SCRIPT)
+        self.assertEqual(rc, 0)
+        self.assertNotIn("GIT binary patch", patch)
+        self.assertEqual(patch.count("+        return reversed(self.dict)"), 1)
+        self.assertTrue(swebench.compare(patch, GOLD)["identical"])
+        # Control: without the override the same tree gives a binary patch, the fix line nowhere.
+        rc, old = self.patch_with(self.without_attribute_override())
+        self.assertIn("GIT binary patch", old)
+        self.assertEqual(old.count("+        return reversed(self.dict)"), 0)
+        self.assertFalse(swebench.compare(old, GOLD)["identical"])
+
+    def test_eol_encoding_and_ident_attributes_do_not_change_the_patch(self):
+        (self.repo / "django" / "utils" / "datastructures.py").write_text(self.FIXED)
+        for attributes in ("*.py text eol=crlf\n", "*.py working-tree-encoding=UTF-16LE\n", "* ident\n",
+                           "* -text\n*.py eol=crlf working-tree-encoding=UTF-16LE ident\n"):
+            (self.repo / ".gitattributes").write_text(attributes)
+            rc, patch = self.patch_with(swebench.PATCH_SCRIPT)
+            self.assertEqual(rc, 0, attributes)
+            self.assertNotIn("GIT binary patch", patch, attributes)
+            self.assertTrue(swebench.compare(patch, GOLD)["identical"], attributes)
+
     def test_the_ordinary_way_would_have_run_them(self):
         """Control: the same hostile repository, diffed the way the plugin used to, runs the agent's
         commands and forges the output. (If this ever passes clean, the test above proves less.)"""
