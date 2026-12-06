@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { lastToolResult, openAIMessages, startFakeModel } from "./helpers/fake-model.ts";
+import { lastToolResult, openAIMessages, startFakeModel, type FakeTurn, type Script } from "./helpers/fake-model.ts";
 import { expectExit, modelArgs, runCli, tempDir, testEnv } from "./helpers/run.ts";
 
 type Ev = Record<string, unknown>;
@@ -474,6 +474,33 @@ describe("headless runs", () => {
       const run = await runCli(["-p", "Show missing.txt.", "--cwd", work, "--json", ...modelArgs(model.url)]);
       expectExit(run, 0, model);
       assert.equal(counters(run.events).repeated_calls, 1);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("keeps other providers' keys out of the shell, unless passed through by name", async () => {
+    const work = join(dir.path, "keys");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const env = testEnv({ ANTHROPIC_API_KEY: "sk-ant-other-provider-0123456789", OPENROUTER_API_KEY: "sk-or-other-provider-0123456789" });
+    const script = (expected: string) => [
+      { toolCalls: [{ name: "bash", arguments: { command: 'echo "[${ANTHROPIC_API_KEY:-}] [${OPENROUTER_API_KEY:-}] [${FAKE_KEY:-}]"' } }] },
+      (req: Parameters<Exclude<Script, FakeTurn>>[0]) => {
+        assert.equal(lastToolResult(req).split("\n")[0], expected);
+        return { text: "done" };
+      },
+    ];
+    let model = await startFakeModel("openai", script("[] [] []"));
+    try {
+      const run = await runCli(["-p", "Show the keys.", "--cwd", work, "--json", ...modelArgs(model.url)], { env });
+      expectExit(run, 0, model);
+    } finally {
+      await model.close();
+    }
+    model = await startFakeModel("openai", script("[sk-ant-other-provider-0123456789] [] []"));
+    try {
+      const run = await runCli(["-p", "Show the keys.", "--cwd", work, "--json", "--pass-env", "ANTHROPIC_API_KEY", ...modelArgs(model.url)], { env });
+      expectExit(run, 0, model);
     } finally {
       await model.close();
     }

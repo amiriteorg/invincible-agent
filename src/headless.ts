@@ -43,8 +43,9 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
 
   const shell = new ShellSession({
     cwd: config.cwd,
-    hideEnv: config.apiKeyEnv ? [config.apiKeyEnv] : [],
+    hideEnv: config.hiddenEnv,
     hideValues: config.apiKey ? [config.apiKey] : [],
+    passEnv: config.passEnv,
   });
   const tools = defaultTools({ defaultTimeoutS: config.bashTimeoutS });
   const session = new AgentSession({

@@ -87,6 +87,7 @@ invincible-agent acp --provider openai --base-url https://api.deepseek.com --mod
 | `--json` | | JSON lines on stdout. |
 | `--transcript <file>` | | A full JSONL transcript. |
 | `--allow-outside` | | Let the file tools work outside the working directory (they refuse by default; `bash` is not limited). |
+| `--pass-env <NAME>` | `INVINCIBLE_AGENT_PASS_ENV` (comma-separated) | Let commands see this variable. By default the shell never sees the key in use, any variable holding it, `INVINCIBLE_AGENT_*`, or any key variable the provider table knows (`DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …). Repeatable. |
 | `--context-window <tokens>` | | The model's context window. Default: known models, else 128,000. |
 | `--max-output-tokens <n>` | | `max_tokens` of a reply. Default per model; lowered automatically if the endpoint refuses it. |
 | `--temperature <t>` | | Sampling temperature (default: the endpoint's own). |

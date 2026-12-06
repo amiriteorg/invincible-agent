@@ -35,6 +35,10 @@ export interface AgentConfig {
   mode: PermissionMode;
   /** A note for the person running it (no key found, say). */
   warnings: string[];
+  /** Variables kept out of the shell's environment: the key's own, and every key variable the provider table knows. */
+  hiddenEnv: string[];
+  /** Variables passed through to the shell even so (--pass-env). */
+  passEnv: string[];
 }
 
 export interface CliValues {
@@ -52,6 +56,7 @@ export interface CliValues {
   json?: boolean | undefined;
   transcript?: string | undefined;
   mode?: string | undefined;
+  "pass-env"?: string[] | undefined;
 }
 
 /** Where a key for a known host is usually kept, when no --api-key-env is given. */
@@ -67,6 +72,14 @@ const HOST_KEYS: [RegExp, string][] = [
   [/(^|\.)fireworks\.ai$/, "FIREWORKS_API_KEY"],
   [/(^|\.)groq\.com$/, "GROQ_API_KEY"],
 ];
+
+/**
+ * The key variables kept out of the shell by default: the provider table's, and the standard names for the two API
+ * styles spoken here. A task's commands don't need another provider's key, and a model shouldn't see one.
+ */
+export const KNOWN_KEY_VARS: readonly string[] = [...new Set([...HOST_KEYS.map(([, name]) => name), "OPENAI_API_KEY", "ANTHROPIC_AUTH_TOKEN"])];
+
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 function positiveInt(name: string, raw: string | undefined): number | undefined {
   if (raw === undefined) return undefined;
@@ -145,6 +158,15 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
   const mode = (values.mode ?? env.INVINCIBLE_AGENT_MODE ?? "auto").trim().toLowerCase();
   if (mode !== "auto" && mode !== "ask" && mode !== "accept-edits") throw new UsageError(`--mode must be auto, ask or accept-edits, not "${mode}".`);
 
+  const passEnv = values["pass-env"]?.length
+    ? values["pass-env"].map((n) => n.trim())
+    : (env.INVINCIBLE_AGENT_PASS_ENV ?? "")
+        .split(/[\s,]+/)
+        .filter(Boolean);
+  const badName = passEnv.find((n) => !ENV_NAME.test(n));
+  if (badName !== undefined) throw new UsageError(`--pass-env takes names of environment variables, not "${badName}".`);
+  const hiddenEnv = [...new Set([...(apiKeyEnv ? [apiKeyEnv] : []), ...KNOWN_KEY_VARS])].filter((n) => !passEnv.includes(n));
+
   const seconds = (name: string): number | undefined => positiveNumber(name, env[name]);
   const retry: RetryPolicy = {
     maxAttempts: positiveInt("INVINCIBLE_AGENT_RETRY_ATTEMPTS", env.INVINCIBLE_AGENT_RETRY_ATTEMPTS) ?? DEFAULT_RETRY.maxAttempts,
@@ -175,5 +197,7 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     transcript: values.transcript,
     mode,
     warnings,
+    hiddenEnv,
+    passEnv,
   };
 }

@@ -100,6 +100,20 @@ describe("the command line", () => {
     assert.equal(resolveConfig({ model: "m", "base-url": "http://localhost:1" }, { INVINCIBLE_AGENT_BASH_TIMEOUT: "0.4" }).bashTimeoutS, 1, "never below a second");
   });
 
+  it("hides every key variable it knows from the shell, unless passed through by name", () => {
+    const env = { MY_KEY: "secret-0123456789", ANTHROPIC_API_KEY: "ak-0123456789", OPENAI_API_KEY: "ok-0123456789" };
+    const plain = resolveConfig({ model: "m", "base-url": "https://api.deepseek.com", "api-key-env": "MY_KEY" }, env);
+    for (const name of ["MY_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"]) assert.ok(plain.hiddenEnv.includes(name), name);
+    assert.deepEqual(plain.passEnv, []);
+    const passed = resolveConfig({ model: "m", "base-url": "https://api.deepseek.com", "api-key-env": "MY_KEY", "pass-env": ["ANTHROPIC_API_KEY"] }, { ...env, INVINCIBLE_AGENT_PASS_ENV: "OPENAI_API_KEY, GROQ_API_KEY" });
+    assert.deepEqual(passed.passEnv, ["ANTHROPIC_API_KEY"], "the flag wins over the environment default");
+    assert.ok(!passed.hiddenEnv.includes("ANTHROPIC_API_KEY"));
+    assert.ok(passed.hiddenEnv.includes("OPENAI_API_KEY"));
+    const fromEnv = resolveConfig({ model: "m", "base-url": "https://api.deepseek.com", "api-key-env": "MY_KEY" }, { ...env, INVINCIBLE_AGENT_PASS_ENV: "OPENAI_API_KEY, GROQ_API_KEY" });
+    assert.deepEqual(fromEnv.passEnv, ["OPENAI_API_KEY", "GROQ_API_KEY"]);
+    assert.throws(() => resolveConfig({ model: "m", "base-url": "https://x.example", "pass-env": ["not ok"] }, {}), /--pass-env takes names of environment variables/);
+  });
+
   it("infers the provider and the key's variable from the endpoint", () => {
     const anthropic = resolveConfig({ model: "claude-opus-5-5" }, { ANTHROPIC_API_KEY: "ak-0123456789" });
     assert.equal(anthropic.provider, "anthropic");
