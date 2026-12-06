@@ -46,10 +46,22 @@ class EstimateTest(unittest.TestCase):
         self.assertEqual(r["mean_timeout_fraction"], 0.75)
         self.assertEqual(r["agent_hours"], round(0.75 * 89 * 900 / 3600, 1))     # 16.7 h
         self.assertEqual(r["wall_hours"], round((0.75 * 89 * 900 + 75 * 89) / 4 / 3600, 1))
+        self.assertEqual(r["wall_hours_ceiling"], round((89 * 900 + 75 * 89) / 4 / 3600, 1))
         scale = 0.75 * 89 * 900 / 1350
         off_peak = (500_000 * 0.15 + 500_000 * 0.003 + 100_000 * 0.6) / 1e6 * scale
         self.assertAlmostEqual(r["cost_usd_off_peak"], round(off_peak, 2))
         self.assertAlmostEqual(r["cost_usd_peak"], round(2 * off_peak, 2), places=1)
+        self.assertAlmostEqual(r["cost_usd_ceiling_peak"], round(2 * off_peak / 0.75, 2), places=1)
+
+    def test_long_task_sets_the_floor(self):
+        timeouts = {name: 900.0 for name in self.names}
+        timeouts[self.names[5]] = 200 * 60.0                 # one 200-minute task
+        summary = {"job_name": "j", "harness": "h", "model": "deepseek/deepseek-flash",
+                   "tasks": {"passed": 1, "n": 1},
+                   "trials": [{"task": self.names[0], "agent_sec": 900.0, "trial_sec": 900.0,
+                               "n_input_tokens": 1, "n_cache_tokens": 0, "n_output_tokens": 1}]}
+        r = estimate.project(summary, timeouts, summarize.PriceBook.load(PRICES), concurrency=40)
+        self.assertEqual(r["wall_hours"], round(200 * 60 / 3600, 1))   # the long task, fully used
 
     def test_missing_tasks_is_an_error(self):
         empty = Path(self.tmp.name) / "empty"

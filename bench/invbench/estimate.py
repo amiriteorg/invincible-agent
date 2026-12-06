@@ -7,9 +7,11 @@ For each harness, from its smoke trials:
   the full run is projected as the mean fraction times the sum of all 89 tasks' timeouts (the
   smoke tasks are 15-minute ones; the full set also has 30- to 200-minute tasks);
 - overhead (container start, install, verification) is the mean per trial, times 89;
-- wall time is (agent time + overhead) / concurrency, and never less than the longest timeout;
+- wall time is (agent time + overhead) / concurrency, and at least the longest task at the same
+  share of its timeout;
 - cost scales with agent time, at the smoke runs' observed cost per agent-second, priced both
-  off-peak and peak (DeepSeek's peak price is double).
+  off-peak and peak (DeepSeek's peak price is double);
+- the ceiling is every task running to its timeout: wall time and peak-price cost.
 
 It is a rough guide from a handful of tasks, not a measurement; the full run is the measurement.
 Standard library only.
@@ -58,15 +60,23 @@ def project(summary: dict[str, Any], timeouts: dict[str, float], prices: PriceBo
         raise ValueError(f"{summary['job_name']}: no trial has an agent time")
     fractions = [min(1.0, t["agent_sec"] / timeouts[t["task"]]) for t in trials]
     overheads = [max(0.0, (t["trial_sec"] or 0) - t["agent_sec"]) for t in trials]
-    agent_full = statistics.fmean(fractions) * sum(timeouts.values())
-    overhead_full = statistics.fmean(overheads) * len(timeouts)
-    wall = max((agent_full + overhead_full) / concurrency, max(timeouts.values()))
+    share = statistics.fmean(fractions)
+    overhead = statistics.fmean(overheads)
+    agent_full = share * sum(timeouts.values())
+    overhead_full = overhead * len(timeouts)
+    longest = max(timeouts.values())
+    wall = max((agent_full + overhead_full) / concurrency, share * longest + overhead)
+    wall_ceiling = max(
+        (sum(timeouts.values()) + overhead_full) / concurrency, longest + overhead
+    )
 
     agent_smoke = sum(t["agent_sec"] for t in trials)
     tokens = {k: sum(t.get(k) or 0 for t in trials) for k in
               ("n_input_tokens", "n_cache_tokens", "n_output_tokens")}
     scale = agent_full / agent_smoke if agent_smoke else 0.0
+    ceiling_scale = sum(timeouts.values()) / agent_smoke if agent_smoke else 0.0
     costs = {}
+    ceiling_cost = None
     entry = prices.lookup(summary.get("model"))
     for tier in ("off_peak", "peak"):
         if entry is None or not tokens["n_input_tokens"] and not tokens["n_output_tokens"]:
@@ -79,17 +89,21 @@ def project(summary: dict[str, Any], timeouts: dict[str, float], prices: PriceBo
             + tokens["n_output_tokens"] * rates["output"]
         ) / 1_000_000
         costs[tier] = smoke_cost * scale
+        if tier == "peak":
+            ceiling_cost = smoke_cost * ceiling_scale
     return {
         "harness": summary.get("harness"),
         "model": summary.get("model"),
         "smoke_trials": len(trials),
         "smoke_pass": f"{summary['tasks']['passed']}/{summary['tasks']['n']}",
-        "mean_timeout_fraction": round(statistics.fmean(fractions), 3),
+        "mean_timeout_fraction": round(share, 3),
         "agent_hours": round(agent_full / 3600, 1),
         "wall_hours": round(wall / 3600, 1),
+        "wall_hours_ceiling": round(wall_ceiling / 3600, 1),
         "tokens_millions": round(tokens["n_input_tokens"] * scale / 1e6, 1),
         "cost_usd_off_peak": None if costs["off_peak"] is None else round(costs["off_peak"], 2),
         "cost_usd_peak": None if costs["peak"] is None else round(costs["peak"], 2),
+        "cost_usd_ceiling_peak": None if ceiling_cost is None else round(ceiling_cost, 2),
     }
 
 
@@ -110,13 +124,17 @@ def main(argv: list[str] | None = None) -> int:
         f"concurrency {args.concurrency}, agent timeouts summing to "
         f"{fmt_duration(sum(timeouts.values()))}.\n"
     )
-    print("| Harness | Smoke pass | Timeout used | Agent time | Wall time | Input tok | Cost off-peak | Cost peak |")
-    print("|---|---|---|---|---|---|---|---|")
+    print(
+        "| Harness | Smoke pass | Timeout used | Agent time | Wall time | Input tok "
+        "| Cost off-peak | Cost peak | Ceiling: wall, cost at peak |"
+    )
+    print("|---|---|---|---|---|---|---|---|---|")
     for r in rows:
         print(
             f"| {r['harness']} | {r['smoke_pass']} | {r['mean_timeout_fraction']:.0%} "
             f"| {r['agent_hours']} h | {r['wall_hours']} h | {r['tokens_millions']}M "
-            f"| {fmt_usd(r['cost_usd_off_peak'])} | {fmt_usd(r['cost_usd_peak'])} |"
+            f"| {fmt_usd(r['cost_usd_off_peak'])} | {fmt_usd(r['cost_usd_peak'])} "
+            f"| {r['wall_hours_ceiling']} h, {fmt_usd(r['cost_usd_ceiling_peak'])} |"
         )
     json.dump(rows, sys.stderr, indent=2)
     sys.stderr.write("\n")
