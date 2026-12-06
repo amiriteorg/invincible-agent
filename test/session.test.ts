@@ -4,7 +4,9 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { newCounters } from "../src/agent/events.ts";
+import { systemPrompt } from "../src/agent/prompt.ts";
 import { AgentSession } from "../src/agent/session.ts";
+import { cgroupCpuLimit } from "../src/util/cpus.ts";
 import type { ModelRequest, ModelResponse, Provider } from "../src/providers/types.ts";
 import { defaultTools } from "../src/tools/index.ts";
 import { localFiles } from "../src/tools/paths.ts";
@@ -78,6 +80,22 @@ describe("the system prompt", () => {
     const limited = session(stub(() => ({})), 128_000, { timeLimitS: 900 }).system;
     assert.match(limited, /^- Time limit: 15 min for the whole task/m);
     assert.match(limited, /a note like \[turn 12 of 200, 9 min left\]/);
+  });
+
+  it("gives the CPUs commands can use, saying so when a container's limit is below what nproc reports", () => {
+    const env = { cwd: dir.path, platform: "linux (x64)", shell: "bash", date: "2026-12-06", interactive: false, defaultTimeoutS: 120 };
+    assert.match(systemPrompt({ ...env, cpus: { usable: 8, reported: 8 } }), /^- CPUs: 8$/m);
+    assert.match(systemPrompt({ ...env, cpus: { usable: 1, reported: 32 } }), /^- CPUs: 1 usable \(a container limit; nproc and the like report 32\): size parallel work/m);
+  });
+
+  it("reads a container's CPU limit from its cgroup", () => {
+    const files = (map: Record<string, string>) => (path: string) => map[path] ?? null;
+    assert.equal(cgroupCpuLimit(files({ "/sys/fs/cgroup/cpu.max": "100000 100000\n" })), 1);
+    assert.equal(cgroupCpuLimit(files({ "/sys/fs/cgroup/cpu.max": "150000 100000\n" })), 2);
+    assert.equal(cgroupCpuLimit(files({ "/sys/fs/cgroup/cpu.max": "max 100000\n" })), null);
+    assert.equal(cgroupCpuLimit(files({ "/sys/fs/cgroup/cpu/cpu.cfs_quota_us": "200000\n", "/sys/fs/cgroup/cpu/cpu.cfs_period_us": "100000\n" })), 2);
+    assert.equal(cgroupCpuLimit(files({ "/sys/fs/cgroup/cpu/cpu.cfs_quota_us": "-1\n", "/sys/fs/cgroup/cpu/cpu.cfs_period_us": "100000\n" })), null);
+    assert.equal(cgroupCpuLimit(files({})), null);
   });
 });
 
