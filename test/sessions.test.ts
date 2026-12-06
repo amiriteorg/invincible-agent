@@ -182,6 +182,13 @@ describe("kept sessions, looked after", () => {
       assert.match(asSomeoneElse.prepare(30).warning ?? "", /isn't the agent's own \(it isn't yours\)/);
       assert.deepEqual(readdirSync(theirs), [theirsKept]);
       assert.equal(new SessionStore(theirs).prepare(0).warning, null, "nothing to say when nothing would be removed");
+      // In the agent's own folder, an old file someone else owns (a stub owner: only root can make one) stays.
+      const own = join(dir.path, "own");
+      const [mine, someone] = [old(own), old(own)];
+      const uid = process.getuid?.() ?? 0;
+      const store = new SessionStore(own, uid, (path) => (path.endsWith(someone) ? uid + 1 : uid));
+      assert.deepEqual(store.prepare(30), { removed: 1, warning: null });
+      assert.deepEqual(readdirSync(own), [someone], `${mine}, the user's own, was removed; someone else's wasn't`);
     } finally {
       dir.cleanup();
     }

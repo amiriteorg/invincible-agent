@@ -69,10 +69,13 @@ export class SessionStore {
   readonly dir: string;
   /** The user the agent runs as: the folder and the files it removes must be theirs. (A parameter for tests.) */
   private readonly uid: number | undefined;
+  /** Who owns a file, its link not followed. (A parameter for tests: only root can give a file to another user.) */
+  private readonly ownerOf: (path: string) => number;
 
-  constructor(dir: string, uid: number | undefined = process.getuid?.()) {
+  constructor(dir: string, uid: number | undefined = process.getuid?.(), ownerOf: (path: string) => number = (path) => lstatSync(path).uid) {
     this.dir = dir;
     this.uid = uid;
+    this.ownerOf = ownerOf;
   }
 
   /**
@@ -117,7 +120,7 @@ export class SessionStore {
       const path = join(this.dir, name);
       try {
         const stat = lstatSync(path);
-        if (!stat.isFile() || stat.uid !== this.uid || now - stat.mtimeMs <= days * 86_400_000) continue;
+        if (!stat.isFile() || this.ownerOf(path) !== this.uid || now - stat.mtimeMs <= days * 86_400_000) continue;
         unlinkSync(path);
         if (!match[2]) removed++;
       } catch {
