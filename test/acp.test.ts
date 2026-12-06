@@ -199,6 +199,43 @@ describe("ACP", () => {
     }
   });
 
+  it("in accept-edits mode, runs a command that only reads inside the folder without asking; anything else asks", async () => {
+    const work = join(dir.path, "accept-edits");
+    mkdirSync(work);
+    writeFileSync(join(work, "notes.txt"), "a\nb\n");
+    const secret = join(dir.path, "accept-edits-secret.txt");
+    writeFileSync(secret, "FAKE-SECRET-not-real\n");
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "bash", arguments: { command: "ls && grep -n b notes.txt | wc -l" } }] },
+      (req) => {
+        assert.match(lastToolResult(req), /notes\.txt[\s\S]*\b1\n\[exit code 0\]/, "it ran, unasked");
+        return { toolCalls: [{ name: "bash", arguments: { command: "echo hi > made.txt" } }] };
+      },
+      { toolCalls: [{ name: "bash", arguments: { command: `cat ${secret}` } }] },
+      { toolCalls: [{ name: "bash", arguments: { command: "git status" } }] },
+      (req) => {
+        assert.doesNotMatch(JSON.stringify(req.body), /FAKE-SECRET/, "nothing outside the folder was read unasked");
+        return { text: "Done." };
+      },
+    ]);
+    try {
+      await withAgent(model, { decide: () => "reject_once" }, async (agent, h) => {
+        const { sessionId } = await agent.request("session/new", { cwd: work, mcpServers: [], _meta: { mode: "accept-edits" } });
+        const result = await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Look around." }] });
+        assert.equal(result.stopReason, "end_turn", h.stderr());
+        if (model.errors.length) throw model.errors[0];
+        assert.deepEqual(
+          h.permissions.map((p) => p.toolCall.title),
+          ["Run echo hi > made.txt", `Run cat ${secret}`, "Run git status"],
+          "a write, a read outside the folder, and git (a repository's config can make it run commands) all ask",
+        );
+        assert.equal(existsSync(join(work, "made.txt")), false);
+      });
+    } finally {
+      await model.close();
+    }
+  });
+
   it("connects the session's MCP servers and gives the model their tools, saying which it couldn't use", async () => {
     const http = await startHttpMcp();
     const model = await startFakeModel("openai", [

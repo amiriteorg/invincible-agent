@@ -42,9 +42,13 @@ export type Permission = "edit" | "command" | "outside";
 export interface PermissionGate {
   /**
    * `title` names the action for a person; `detail` is the call's input. Resolves true to go ahead. `extra` is
-   * what the client may show (a diff).
+   * what the client may show (a diff). `readOnly`: a command that can only read, inside the working directory
+   * (accept-edits mode runs it without asking).
    */
-  ask(kind: Permission, request: { toolCallId: string; title: string; toolKind: ToolKind; rawInput: unknown; diff?: { path: string; oldText: string | null; newText: string } }): Promise<boolean>;
+  ask(
+    kind: Permission,
+    request: { toolCallId: string; title: string; toolKind: ToolKind; rawInput: unknown; diff?: { path: string; oldText: string | null; newText: string }; readOnly?: boolean },
+  ): Promise<boolean>;
 }
 
 export interface ToolContext {

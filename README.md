@@ -237,9 +237,14 @@ was. `/init` asks the model to write an AGENTS.md at the repository's root from 
 one there), and `/review` to review the changes not committed yet (or the branch's commits, or what the input names)
 and report what it finds, changing nothing. The client is shown the prompt as typed; the model is given the request
 written out.
-Modes: `auto` (the default) asks nothing; `accept-edits` asks before commands; `ask` asks before
-edits and commands, through `session/request_permission` (Allow, Allow all of that kind for the session, Reject). A
-session's mode is set by `--mode`, by `_meta.mode` on `session/new`, or by `session/set_mode`. A file tool reaching
+Modes: `auto` (the default) asks nothing; `accept-edits` asks before commands, except those that only read inside the
+session's folder; `ask` asks before edits and commands, through `session/request_permission` (Allow, Allow all of that
+kind for the session, Reject). A command only reads when each of its programs is a known reader (`ls`, `cat`, `head`,
+`grep`, `rg`, `find`, `wc`, `diff`, `jq` and the like) with no option that writes or runs something (`find -exec`,
+`sort -o`, `rg --pre`), and the line has no substitution, variable, redirection to a file or background job; every
+path it names, links followed, must be inside the folder. Anything it can't judge asks. Git asks too: a repository's
+own config can make even `git status` run a command. A session's mode is set by `--mode`, by `_meta.mode` on
+`session/new`, or by `session/set_mode`. A file tool reaching
 outside the session's folder always asks, unless `--allow-outside`. Images attached to a prompt (`promptCapabilities.image`, offered where the model is shown images) reach the model
 before the prompt's text, within the read tool's formats and limits (PNG, JPEG, GIF or WebP; 3.75 MB; 2576 pixels a
 side); one it can't be shown is a note in the text saying why. When the client offers `fs.readTextFile` and
