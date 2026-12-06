@@ -1,0 +1,328 @@
+/**
+ * The two providers against the scripted model, one call at a time: what they send, and what they make of what comes
+ * back.
+ */
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { describe, it } from "node:test";
+import { AnthropicProvider, toAnthropicMessages } from "../src/providers/anthropic.ts";
+import type { ProviderConfig } from "../src/providers/common.ts";
+import { lowerMaxTokens, fittingMaxTokens, redact, retryAfterMs } from "../src/providers/http.ts";
+import { costOf, modelInfo, priceFromEnv } from "../src/providers/models.ts";
+import { OpenAIProvider, openAIUsage, toOpenAIMessages } from "../src/providers/openai.ts";
+import { ProviderError, type ChatMessage, type ModelRequest } from "../src/providers/types.ts";
+import { startFakeModel } from "./helpers/fake-model.ts";
+
+const config = (url: string, extra: Partial<ProviderConfig> = {}): ProviderConfig => ({
+  model: "fake",
+  baseUrl: url,
+  apiKey: "sk-provider-test-key-123456",
+  maxOutputTokens: 4096,
+  retry: { maxAttempts: 3, baseDelayMs: 5, maxDelayMs: 20, maxTotalWaitMs: 1000 },
+  idleTimeoutMs: 5000,
+  ...extra,
+});
+const request = (messages: ChatMessage[] = [{ role: "user", content: "hi" }]): ModelRequest => ({
+  system: "sys",
+  messages,
+  tools: [{ name: "bash", description: "run", parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } }],
+});
+
+describe("OpenAI-compatible provider", () => {
+  it("streams text, reasoning and tool calls, and reads usage", async () => {
+    const model = await startFakeModel("openai", [
+      { reasoning: "think", text: "Hello there", toolCalls: [{ id: "c1", name: "bash", arguments: { command: "ls" } }, { name: "bash", arguments: '{"command": "pwd"}' }], chunk: 2, usage: { input: 500, output: 20, cached: 400 } },
+    ]);
+    try {
+      const deltas: string[] = [];
+      const thoughts: string[] = [];
+      const r = await new OpenAIProvider(config(model.url)).complete(request(), { onText: (d) => deltas.push(d), onReasoning: (d) => thoughts.push(d) });
+      assert.equal(r.text, "Hello there");
+      assert.equal(deltas.join(""), "Hello there");
+      assert.ok(deltas.length > 1, "streamed in pieces");
+      assert.equal(r.reasoning, "think");
+      assert.equal(r.reasoningField, "reasoning_content");
+      assert.deepEqual(r.toolCalls, [
+        { id: "c1", name: "bash", arguments: '{"command":"ls"}' },
+        { id: "call_0_1", name: "bash", arguments: '{"command": "pwd"}' },
+      ]);
+      assert.equal(r.finishReason, "tool_calls");
+      assert.deepEqual(r.usage, { inputTokens: 100, cacheReadTokens: 400, cacheWriteTokens: 0, outputTokens: 20, reasoningTokens: 0 });
+      const body = model.requests[0]!.body;
+      assert.equal(model.requests[0]!.path, "/v1/chat/completions");
+      assert.equal(body.stream, true);
+      assert.deepEqual(body.stream_options, { include_usage: true });
+      assert.equal(body.max_tokens, 4096);
+      assert.equal("temperature" in body, false);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("reads deltas without an index, and arguments sent as objects", async () => {
+    const model = await startFakeModel("openai", [
+      { noIndex: true, chunk: 3, toolCalls: [{ id: "a", name: "bash", arguments: { command: "one" } }, { id: "b", name: "bash", arguments: { command: "two" } }] },
+      { argsAsObject: true, toolCalls: [{ id: "o", name: "bash", arguments: { command: "obj" } }] },
+    ]);
+    try {
+      const p = new OpenAIProvider(config(model.url));
+      const r1 = await p.complete(request());
+      assert.deepEqual(
+        r1.toolCalls.map((c) => [c.id, c.arguments]),
+        [
+          ["a", '{"command":"one"}'],
+          ["b", '{"command":"two"}'],
+        ],
+      );
+      const r2 = await p.complete(request());
+      assert.deepEqual(r2.toolCalls[0]!.arguments, { command: "obj" });
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("takes a plain JSON reply from an endpoint that doesn't stream", async () => {
+    const model = await startFakeModel("openai", [{ json: true, text: "not streamed", toolCalls: [{ name: "bash", arguments: { command: "x" } }] }]);
+    try {
+      const r = await new OpenAIProvider(config(model.url)).complete(request());
+      assert.equal(r.text, "not streamed");
+      assert.equal(r.toolCalls.length, 1);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("adapts to an endpoint that refuses stream_options, a temperature, or a max_tokens", async () => {
+    const model = await startFakeModel("openai", [
+      { status: 400, body: '{"error":{"message":"Unrecognized request argument: stream_options"}}' },
+      { status: 400, body: '{"error":{"message":"temperature is not supported for this model"}}' },
+      { status: 400, body: '{"error":{"message":"max_tokens: 4096 > 2048, which is the maximum allowed"}}' },
+      { text: "fine" },
+    ]);
+    try {
+      const notices: string[] = [];
+      const r = await new OpenAIProvider(config(model.url, { temperature: 0.2 })).complete(request(), { onNotice: (k) => notices.push(k) });
+      assert.equal(r.text, "fine");
+      assert.deepEqual(notices, ["request_adapted", "request_adapted", "max_tokens_reduced"]);
+      const last = model.requests[3]!.body;
+      assert.equal("stream_options" in last, false);
+      assert.equal("temperature" in last, false);
+      assert.equal(last.max_tokens, 2048);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("says a prompt is too long as a context overflow, and fits max_tokens into a vLLM window", async () => {
+    const model = await startFakeModel("openai", [
+      {
+        status: 400,
+        body: '{"error":{"message":"This model\'s maximum context length is 32768 tokens. However, you requested 34000 tokens (30000 in the messages, 4000 in the completion)."}}',
+      },
+      (req) => {
+        assert.equal(req.body.max_tokens, 2704);
+        return { text: "fits" };
+      },
+      { status: 400, body: '{"error":{"message":"Prompt is too long: 250000 tokens > 200000 maximum"}}' },
+    ]);
+    try {
+      const p = new OpenAIProvider(config(model.url));
+      assert.equal((await p.complete(request())).text, "fits");
+      await assert.rejects(p.complete(request()), (e: unknown) => e instanceof ProviderError && e.kind === "context_overflow" && !e.retryable);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("never shows the key in an error", async () => {
+    const model = await startFakeModel("openai", [{ status: 401, body: '{"error":{"message":"Incorrect API key provided: sk-provider-test-key-123456"}}' }]);
+    try {
+      await assert.rejects(
+        new OpenAIProvider(config(model.url)).complete(request()),
+        (e: unknown) => e instanceof ProviderError && e.kind === "auth" && !e.message.includes("sk-provider-test-key-123456") && e.message.includes("[redacted]"),
+      );
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("gives up on a stalled stream and retries it", async () => {
+    let calls = 0;
+    const server = createServer((_req, res) => {
+      calls++;
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.flushHeaders();
+      if (calls === 1) {
+        res.write('data: {"choices":[{"index":0,"delta":{"content":"par"}}]}\n\n');
+        return; // and then nothing
+      }
+      res.end('data: {"choices":[{"index":0,"delta":{"content":"whole"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+      const kinds: string[] = [];
+      const r = await new OpenAIProvider(config(url, { idleTimeoutMs: 300 })).complete(request(), { onRetry: (i) => kinds.push(i.kind) });
+      assert.equal(r.text, "whole");
+      assert.deepEqual(kinds, ["timeout"]);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  it("sends history the way Chat Completions wants it", () => {
+    const messages = toOpenAIMessages("sys", [
+      { role: "user", content: "go" },
+      { role: "assistant", content: "", reasoning: "r", reasoningField: "reasoning_content", toolCalls: [{ id: "c1", name: "bash", arguments: '{"command":"ls"}' }] },
+      { role: "tool", toolCallId: "c1", name: "bash", content: "" },
+      { role: "assistant", content: "done", reasoning: "r2", reasoningField: "reasoning_content" },
+    ]);
+    assert.deepEqual(messages, [
+      { role: "system", content: "sys" },
+      { role: "user", content: "go" },
+      { role: "assistant", content: null, reasoning_content: "r", tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: '{"command":"ls"}' } }] },
+      { role: "tool", tool_call_id: "c1", content: "(no output)" },
+      { role: "assistant", content: "done" },
+    ]);
+  });
+
+  it("reads usage in its several dialects", () => {
+    assert.deepEqual(openAIUsage({ prompt_tokens: 100, completion_tokens: 10, prompt_cache_hit_tokens: 60 }), { inputTokens: 40, cacheReadTokens: 60, cacheWriteTokens: 0, outputTokens: 10, reasoningTokens: 0 });
+    assert.deepEqual(openAIUsage({ prompt_tokens: 100, completion_tokens: 10, completion_tokens_details: { reasoning_tokens: 4 }, cost: 0.0012 }), {
+      inputTokens: 100,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      outputTokens: 10,
+      reasoningTokens: 4,
+      costUsd: 0.0012,
+    });
+    assert.equal(openAIUsage({}), null);
+  });
+});
+
+describe("Anthropic provider", () => {
+  it("streams thinking, text and tool use, and reads usage", async () => {
+    const model = await startFakeModel("anthropic", [{ reasoning: "hmm", text: "Doing it", toolCalls: [{ id: "t1", name: "bash", arguments: { command: "ls" } }], chunk: 2, usage: { input: 50, output: 9, cached: 900 } }]);
+    try {
+      const r = await new AnthropicProvider(config(model.url)).complete(request());
+      assert.equal(r.text, "Doing it");
+      assert.equal(r.reasoning, "hmm");
+      assert.deepEqual(r.thinking, [{ type: "thinking", thinking: "hmm", signature: "sig-0" }]);
+      assert.deepEqual(r.toolCalls, [{ id: "t1", name: "bash", arguments: '{"command":"ls"}' }]);
+      assert.equal(r.finishReason, "tool_calls");
+      assert.deepEqual(r.usage, { inputTokens: 50, cacheReadTokens: 900, cacheWriteTokens: 0, outputTokens: 9, reasoningTokens: 0 });
+      const req = model.requests[0]!;
+      assert.equal(req.path, "/v1/messages");
+      assert.equal(req.headers["x-api-key"], "sk-provider-test-key-123456");
+      assert.equal(req.headers.authorization, "Bearer sk-provider-test-key-123456", "a compatible endpoint also gets a bearer token");
+      const tools = req.body.tools as { name: string; cache_control?: unknown; input_schema: unknown }[];
+      assert.ok(tools.at(-1)!.cache_control);
+      assert.equal(req.body.max_tokens, 4096);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("keeps the base URL's /anthropic path (DeepSeek's endpoint)", async () => {
+    const model = await startFakeModel("anthropic", [{ text: "ok" }]);
+    try {
+      await new AnthropicProvider(config(`${model.url}/anthropic`)).complete(request());
+      assert.equal(model.requests[0]!.path, "/anthropic/v1/messages");
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("sends history in alternating turns, tool results first, thinking unchanged", () => {
+    const out = toAnthropicMessages([
+      { role: "user", content: "go" },
+      { role: "assistant", content: "", thinking: [{ type: "thinking", thinking: "t", signature: "s" }], toolCalls: [{ id: "a", name: "bash", arguments: '{"command":"ls"}' }, { id: "b", name: "bash", arguments: "{}" }] },
+      { role: "tool", toolCallId: "a", name: "bash", content: "x", isError: true },
+      { role: "tool", toolCallId: "b", name: "bash", content: "y" },
+      { role: "user", content: "[nudge]" },
+    ]);
+    assert.equal(out.length, 3);
+    assert.deepEqual(out[1]!.content, [
+      { type: "thinking", thinking: "t", signature: "s" },
+      { type: "tool_use", id: "a", name: "bash", input: { command: "ls" } },
+      { type: "tool_use", id: "b", name: "bash", input: {} },
+    ]);
+    assert.deepEqual(
+      out[2]!.content.map((b) => b.type),
+      ["tool_result", "tool_result", "text"],
+    );
+    assert.equal(out[2]!.content[0]!.is_error, true);
+  });
+
+  it("retries an overloaded error sent inside the stream", async () => {
+    let calls = 0;
+    const server = createServer((_req, res) => {
+      calls++;
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      if (calls === 1) {
+        res.end('event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}\n\n');
+        return;
+      }
+      res.end(
+        [
+          'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":1}}}',
+          'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"back"}}',
+          'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}',
+          'event: message_stop\ndata: {"type":"message_stop"}',
+          "",
+        ].join("\n\n"),
+      );
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const kinds: string[] = [];
+      const r = await new AnthropicProvider(config(url)).complete(request(), { onRetry: (i) => kinds.push(i.kind) });
+      assert.equal(r.text, "back");
+      assert.deepEqual(kinds, ["server"]);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+});
+
+describe("HTTP helpers and model info", () => {
+  it("reads Retry-After in seconds, as a date, or in milliseconds", () => {
+    assert.equal(retryAfterMs(new Headers({ "retry-after": "7" })), 7000);
+    assert.equal(retryAfterMs(new Headers({ "retry-after-ms": "250" })), 250);
+    const date = retryAfterMs(new Headers({ "retry-after": new Date(Date.now() + 10_000).toUTCString() }))!;
+    assert.ok(date > 8000 && date <= 10_000);
+    assert.equal(retryAfterMs(new Headers({})), undefined);
+  });
+
+  it("finds a lower max_tokens in a refusal", () => {
+    assert.equal(lowerMaxTokens("Invalid max_tokens value, the valid range of max_tokens is [1, 8192]", 32000), 8192);
+    assert.equal(lowerMaxTokens("max_tokens is too large", 32000), 16000);
+    assert.equal(lowerMaxTokens("model not found", 32000), null);
+    assert.equal(fittingMaxTokens("maximum context length is 131072 tokens. However, you requested 140000 tokens (120000 in the messages, 20000 in the completion)"), 11008);
+  });
+
+  it("redacts keys", () => {
+    assert.equal(redact("bad key sk-abcdef0123456789xyz", []), "bad key sk-abcdef…[redacted]");
+    assert.equal(redact("token=hunter2hunter2", ["hunter2hunter2"]), "token=[redacted]");
+  });
+
+  it("knows windows and prices of known models, and says when it doesn't", () => {
+    assert.deepEqual(modelInfo("deepseek-chat", {}).contextWindow, 128_000);
+    assert.equal(modelInfo("moonshotai/kimi-k2-0905", {}).contextWindow, 256_000);
+    assert.equal(modelInfo("claude-opus-5-5", {}).price?.input, 4);
+    const unknown = modelInfo("some-new-model", {});
+    assert.equal(unknown.price, null);
+    assert.equal(unknown.priceSource, "none");
+    assert.equal(unknown.contextWindow, 128_000);
+    assert.deepEqual(priceFromEnv("0.5,2,0.05"), { input: 0.5, output: 2, cacheRead: 0.05 });
+    assert.equal(modelInfo("some-new-model", { INVINCIBLE_AGENT_PRICE: "1,2" }).priceSource, "env");
+    assert.equal(priceFromEnv("x"), null);
+    const cost = costOf({ inputTokens: 1_000_000, cacheReadTokens: 1_000_000, cacheWriteTokens: 0, outputTokens: 500_000 }, { input: 0.28, output: 0.42, cacheRead: 0.028 });
+    assert.ok(Math.abs(cost! - (0.28 + 0.028 + 0.21)) < 1e-9);
+  });
+});

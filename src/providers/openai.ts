@@ -1,0 +1,243 @@
+/**
+ * OpenAI-compatible Chat Completions, streamed, with function calling: DeepSeek, Kimi, Qwen, GLM, OpenRouter,
+ * OpenCode Zen, vLLM, llama.cpp, Ollama and the rest. It reads what such endpoints actually send: content as a string
+ * or as parts, reasoning as `reasoning_content` or `reasoning`, tool-call deltas with or without an index, arguments
+ * as a string or an object, usage on the last chunk, an error in the middle of a 200 stream, or one JSON body when
+ * the endpoint ignored `stream: true`.
+ */
+import type { ToolSpec } from "../tools/registry.ts";
+import { adaptiveCall, joinUrl, mapFinish, tokenCount, type Adaptable, type ProviderConfig } from "./common.ts";
+import { postStream, redact } from "./http.ts";
+import { ProviderError, type ChatMessage, type ModelRequest, type ModelResponse, type Provider, type StreamHandlers, type Usage } from "./types.ts";
+
+type OpenAIMessage =
+  | { role: "system" | "user"; content: string }
+  | {
+      role: "assistant";
+      content: string | null;
+      reasoning_content?: string;
+      tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[];
+    }
+  | { role: "tool"; tool_call_id: string; content: string };
+
+export function toOpenAIMessages(system: string, messages: readonly ChatMessage[]): OpenAIMessage[] {
+  const out: OpenAIMessage[] = [{ role: "system", content: system }];
+  for (const m of messages) {
+    if (m.role === "user") out.push({ role: "user", content: m.content });
+    else if (m.role === "tool") out.push({ role: "tool", tool_call_id: m.toolCallId, content: m.content || "(no output)" });
+    else {
+      const calls = m.toolCalls ?? [];
+      out.push({
+        role: "assistant",
+        content: m.content || (calls.length ? null : ""),
+        // Reasoning models (DeepSeek's thinking mode) want their reasoning back within a tool loop.
+        ...(calls.length && m.reasoning && m.reasoningField === "reasoning_content" ? { reasoning_content: m.reasoning } : {}),
+        ...(calls.length ? { tool_calls: calls.map((c) => ({ id: c.id, type: "function" as const, function: { name: c.name, arguments: c.arguments } })) } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+export function openAIUsage(raw: unknown): Usage | null {
+  if (!raw || typeof raw !== "object") return null;
+  const u = raw as Record<string, unknown>;
+  const prompt = tokenCount(u.prompt_tokens) ?? tokenCount(u.input_tokens);
+  const completion = tokenCount(u.completion_tokens) ?? tokenCount(u.output_tokens);
+  if (prompt === null || completion === null) return null;
+  const details = (u.prompt_tokens_details ?? u.input_tokens_details) as Record<string, unknown> | null | undefined;
+  const cached = Math.min(prompt, tokenCount(details?.cached_tokens) ?? tokenCount(u.prompt_cache_hit_tokens) ?? 0);
+  const out = (u.completion_tokens_details ?? u.output_tokens_details) as Record<string, unknown> | null | undefined;
+  const reasoning = Math.min(completion, tokenCount(out?.reasoning_tokens) ?? 0);
+  return {
+    inputTokens: prompt - cached,
+    cacheReadTokens: cached,
+    cacheWriteTokens: 0,
+    outputTokens: completion,
+    reasoningTokens: reasoning,
+    ...(typeof u.cost === "number" && Number.isFinite(u.cost) ? { costUsd: u.cost } : {}),
+  };
+}
+
+/** The text of `content`: the string itself, or its text parts in order. */
+function textOf(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  let out = "";
+  for (const part of content) {
+    if (part && typeof part === "object" && (part as { type?: unknown }).type === "text" && typeof (part as { text?: unknown }).text === "string") out += (part as { text: string }).text;
+  }
+  return out;
+}
+
+interface CallSlot {
+  id: string;
+  name: string;
+  args: string;
+  object: Record<string, unknown> | null;
+}
+
+export class OpenAIProvider implements Provider {
+  readonly name = "openai" as const;
+  readonly model: string;
+  readonly baseUrl: string;
+  private readonly config: ProviderConfig;
+  private readonly state: Adaptable;
+  private ids = 0;
+
+  constructor(config: ProviderConfig) {
+    this.config = config;
+    this.model = config.model;
+    this.baseUrl = config.baseUrl;
+    this.state = { maxTokens: config.maxOutputTokens, temperature: config.temperature, streamOptions: true };
+  }
+
+  private url(): string {
+    const base = this.baseUrl.replace(/\/+$/, "");
+    return /\/chat\/completions$/.test(base) ? base : joinUrl(base, "chat/completions");
+  }
+
+  private body(request: ModelRequest, maxTokens: number): Record<string, unknown> {
+    return {
+      model: this.model,
+      messages: toOpenAIMessages(request.system, request.messages),
+      stream: true,
+      ...(this.state.streamOptions ? { stream_options: { include_usage: true } } : {}),
+      ...(request.tools.length ? { tools: request.tools.map((t: ToolSpec) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } })) } : {}),
+      max_tokens: maxTokens,
+      ...(this.state.temperature !== undefined ? { temperature: this.state.temperature } : {}),
+    };
+  }
+
+  complete(request: ModelRequest, handlers: StreamHandlers = {}): Promise<ModelResponse> {
+    return adaptiveCall(this.state, request, handlers, this.config.retry, (maxTokens) => this.once(request, handlers, maxTokens));
+  }
+
+  private async once(request: ModelRequest, handlers: StreamHandlers, maxTokens: number): Promise<ModelResponse> {
+    const secrets = this.config.apiKey ? [this.config.apiKey] : [];
+    let text = "";
+    let reasoning = "";
+    let reasoningField: "reasoning_content" | "reasoning" | undefined;
+    let finish: string | null = null;
+    let usage: Usage | null = null;
+    let done = false;
+    const slots: CallSlot[] = [];
+    const byIndex = new Map<number, CallSlot>();
+    const slotFor = (part: { index?: unknown; id?: unknown }): CallSlot => {
+      if (typeof part.index === "number") {
+        let slot = byIndex.get(part.index);
+        if (!slot) {
+          slot = { id: "", name: "", args: "", object: null };
+          byIndex.set(part.index, slot);
+          slots.push(slot);
+        }
+        return slot;
+      }
+      // No index: a new id starts a new call; otherwise it continues the last one.
+      const last = slots[slots.length - 1];
+      if (last && (!part.id || part.id === last.id)) return last;
+      const slot = { id: "", name: "", args: "", object: null };
+      slots.push(slot);
+      return slot;
+    };
+    const readChoice = (choice: Record<string, unknown>): void => {
+      const delta = (choice.delta ?? choice.message ?? {}) as Record<string, unknown>;
+      const said = textOf(delta.content);
+      if (said) {
+        text += said;
+        handlers.onText?.(said);
+      }
+      for (const field of ["reasoning_content", "reasoning"] as const) {
+        const r = delta[field];
+        if (typeof r === "string" && r) {
+          reasoning += r;
+          reasoningField ??= field;
+          handlers.onReasoning?.(r);
+        }
+      }
+      const calls = delta.tool_calls;
+      if (Array.isArray(calls)) {
+        for (const part of calls as Record<string, unknown>[]) {
+          const slot = slotFor(part);
+          if (typeof part.id === "string" && part.id && !slot.id) slot.id = part.id;
+          const fn = (part.function ?? {}) as Record<string, unknown>;
+          if (typeof fn.name === "string" && fn.name && !slot.name) slot.name = fn.name;
+          const args = fn.arguments;
+          if (typeof args === "string") slot.args += args;
+          else if (args && typeof args === "object") slot.object = { ...(slot.object ?? {}), ...(args as Record<string, unknown>) };
+        }
+      }
+      if (typeof choice.finish_reason === "string" && choice.finish_reason) finish = choice.finish_reason;
+    };
+    const streamError = (raw: unknown): ProviderError => {
+      const e = (raw && typeof raw === "object" ? raw : { message: String(raw) }) as Record<string, unknown>;
+      const code = Number(e.code ?? e.status);
+      const message = redact(String(e.message ?? JSON.stringify(raw)), secrets);
+      if (code === 429 || /rate.?limit|too many requests/i.test(message)) return new ProviderError("rate_limit", `Stream error: ${message}`);
+      if (code >= 400 && code < 500 && code !== 408) return new ProviderError("bad_request", `Stream error: ${message}`, { status: code, body: message });
+      return new ProviderError("server", `Stream error: ${message}`);
+    };
+
+    const result = await postStream(
+      this.url(),
+      {
+        headers: this.config.apiKey ? { authorization: `Bearer ${this.config.apiKey}` } : {},
+        body: this.body(request, maxTokens),
+        ...(request.signal ? { signal: request.signal } : {}),
+        idleTimeoutMs: this.config.idleTimeoutMs,
+        secrets,
+      },
+      (event) => {
+        if (event.data === "[DONE]") {
+          done = true;
+          return;
+        }
+        let chunk: Record<string, unknown>;
+        try {
+          chunk = JSON.parse(event.data) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        if (chunk.error) throw streamError(chunk.error);
+        const u = openAIUsage(chunk.usage);
+        if (u) usage = u;
+        const choices = chunk.choices;
+        if (Array.isArray(choices) && choices[0] && typeof choices[0] === "object") readChoice(choices[0] as Record<string, unknown>);
+      },
+    );
+    if (result.json !== undefined) {
+      const body = result.json as Record<string, unknown>;
+      if (body.error) throw streamError(body.error);
+      usage = openAIUsage(body.usage) ?? usage;
+      const choices = body.choices;
+      if (Array.isArray(choices) && choices[0] && typeof choices[0] === "object") readChoice(choices[0] as Record<string, unknown>);
+      done = true;
+    }
+    if (finish === null && !done) {
+      throw new ProviderError("stream", `The response stopped before it was finished (no finish reason, ${text.length} characters of text, ${slots.length} tool calls).`);
+    }
+    const toolCalls = slots
+      .filter((s) => s.name || s.args || s.object)
+      .map((s) => ({
+        id: s.id || `call_${++this.ids}`,
+        name: s.name,
+        arguments: s.object && !s.args ? s.object : s.args,
+      }));
+    // Two calls with one id (some servers): each gets its own.
+    const seen = new Set<string>();
+    for (const call of toolCalls) {
+      if (seen.has(call.id)) call.id = `${call.id}_${++this.ids}`;
+      seen.add(call.id);
+    }
+    return {
+      text,
+      reasoning,
+      thinking: [],
+      toolCalls,
+      finishReason: mapFinish(finish, toolCalls.length > 0),
+      rawFinishReason: finish,
+      usage,
+      ...(reasoningField ? { reasoningField } : {}),
+    };
+  }
+}
