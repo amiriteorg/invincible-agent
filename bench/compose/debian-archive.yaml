@@ -8,7 +8,7 @@
 services:
   main:
     environment:
-      INVBENCH_DEBIAN_ARCHIVE: "1"
+      APT_ARCHIVE_FIX: "1"
     volumes:
-      - ${INVBENCH_RIG_DIR:?run through bench/run.sh}/compose/task-init.sh:/usr/local/sbin/invbench-task-init:ro
-    command: ["/bin/sh", "/usr/local/sbin/invbench-task-init"]
+      - ${INVBENCH_RIG_DIR:?run through bench/run.sh}/compose/task-init.sh:/usr/local/sbin/task-init:ro
+    command: ["/bin/sh", "/usr/local/sbin/task-init"]

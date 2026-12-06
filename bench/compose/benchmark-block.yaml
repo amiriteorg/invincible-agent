@@ -20,14 +20,14 @@ services:
       - "harborframework.com:172.31.240.2"
       - "hub.harborframework.com:172.31.240.2"
     volumes:
-      - ${INVBENCH_FILTER_CA:?run through bench/run.sh}:/usr/local/share/ca-certificates/invbench-filter.crt:ro
-      - ${INVBENCH_RIG_DIR:?run through bench/run.sh}/compose/task-init.sh:/usr/local/sbin/invbench-task-init:ro
+      - ${INVBENCH_FILTER_CA:?run through bench/run.sh}:/usr/local/share/ca-certificates/egress-proxy.crt:ro
+      - ${INVBENCH_RIG_DIR:?run through bench/run.sh}/compose/task-init.sh:/usr/local/sbin/task-init:ro
     environment:
-      NODE_EXTRA_CA_CERTS: /usr/local/share/ca-certificates/invbench-filter.crt
+      NODE_EXTRA_CA_CERTS: /usr/local/share/ca-certificates/egress-proxy.crt
       REQUESTS_CA_BUNDLE: /etc/ssl/certs/ca-certificates.crt
       SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
       PIP_CERT: /etc/ssl/certs/ca-certificates.crt
-    command: ["/bin/sh", "/usr/local/sbin/invbench-task-init"]
+    command: ["/bin/sh", "/usr/local/sbin/task-init"]
 networks:
   invbench-filter:
     external: true

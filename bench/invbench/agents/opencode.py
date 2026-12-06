@@ -54,14 +54,17 @@ class OpenCode(NvmFromCache, OpenCodeV2):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        # A host setting rather than an --ak option: Harbor checks --ak against opencode-v2's schema.
+        # Host settings rather than --ak options: Harbor checks --ak against opencode-v2's schema.
         self._noninteractive = os.environ.get("INVBENCH_NONINTERACTIVE", "") == "1"
+        # A blocked run keeps no search the filter cannot see: OpenCode's would run at the provider.
+        self._no_websearch = self._noninteractive or os.environ.get("INVBENCH_BLOCK_BENCHMARK", "") == "1"
 
     @override
     def _native_config(self) -> dict[str, Any]:
         config = super()._native_config()
-        if self._noninteractive:
+        if self._no_websearch:
             config["websearch"] = False
+        if self._noninteractive:
             config["permissions"] = [*(config.get("permissions") or []), *NONINTERACTIVE_PERMISSIONS]
         return config
 
@@ -69,10 +72,11 @@ class OpenCode(NvmFromCache, OpenCodeV2):
     def populate_context_post_run(self, context: AgentContext) -> None:
         super().populate_context_post_run(context)
         self.record_install_cache(context)
-        if self._noninteractive:
+        if self._noninteractive or self._no_websearch:
             context.metadata = {
                 **(context.metadata or {}),
-                "noninteractive": {"websearch": False, "permissions": NONINTERACTIVE_PERMISSIONS},
+                "websearch": not self._no_websearch,
+                **({"permissions": NONINTERACTIVE_PERMISSIONS} if self._noninteractive else {}),
             }
         extra = reasoning_tokens(iter_json_lines(self.logs_dir / "opencode-v2.txt"))
         if extra and context.n_output_tokens is not None:

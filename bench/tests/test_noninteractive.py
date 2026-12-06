@@ -23,12 +23,18 @@ else:
 
 @unittest.skipIf(OpenCode is None, SKIP)
 class OpenCodeNonInteractiveTest(unittest.TestCase):
-    def make(self, on: bool):
+    def make(self, on: bool, blocked: bool = False):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        env = {"DEEPSEEK_API_KEY": "test", "INVBENCH_NONINTERACTIVE": "1" if on else ""}
+        env = {"DEEPSEEK_API_KEY": "test", "INVBENCH_NONINTERACTIVE": "1" if on else "",
+               "INVBENCH_BLOCK_BENCHMARK": "1" if blocked else ""}
         with mock.patch.dict(os.environ, env):
             return OpenCode(logs_dir=Path(tmp.name), model_name="deepseek/deepseek-flash", version="2.4.5")
+
+    def test_a_blocked_run_turns_search_off_on_its_own(self):
+        config = self.make(False, blocked=True)._native_config()
+        self.assertIs(config["websearch"], False)
+        self.assertNotIn("permissions", config)
 
     def test_off_by_default(self):
         config = self.make(False)._native_config()
@@ -46,6 +52,22 @@ class OpenCodeNonInteractiveTest(unittest.TestCase):
         self.assertIn('"websearch": false', written)
         self.assertIn('"action": "question"', written)
         self.assertIn("deepseek", json.dumps(config.get("providers")))
+
+
+@unittest.skipIf(OpenCode is None, SKIP)
+class NeutralNamesTest(unittest.TestCase):
+    def test_blocked_runs_name_nothing_after_the_rig(self):
+        import importlib
+        from invbench.agents import _common
+        try:
+            with mock.patch.dict(os.environ, {"INVBENCH_NEUTRAL_NAMES": "1"}):
+                importlib.reload(_common)
+                self.assertEqual((_common.INSTRUCTION_PATH, _common.KEY_ENV), ("/tmp/task.txt", "MODEL_API_KEY"))
+            with mock.patch.dict(os.environ, {"INVBENCH_NEUTRAL_NAMES": ""}):
+                importlib.reload(_common)
+                self.assertIn("invbench", _common.INSTRUCTION_PATH)
+        finally:
+            importlib.reload(_common)
 
 
 if __name__ == "__main__":

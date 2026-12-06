@@ -29,7 +29,9 @@
 # INVBENCH_EXTRA_COMPOSE: more Compose overlays for the task containers, ':'-separated (e.g.
 # bench/compose/debian-archive.yaml); each run records the ones it used.
 # INVBENCH_BLOCK_BENCHMARK=1: keep task containers away from the benchmark's own sources through
-# the rig's filter (bench/filter.sh up first); the run records the filter's config hash.
+# the rig's filter (bench/filter.sh up first); the run records the filter's config hash. Blocked
+# runs also take away web searches the filter cannot see (Claude Code's WebSearch, OpenCode's search)
+# and give the rig's files in the container neutral names; recorded as blocked_run_settings.
 # Host slots (invbench.slot_gate): every run's tasks count against the host's 4, across all rig jobs;
 # lower the limit while jobs run with BENCH_ROOT/state/host-slots.json, {"slots": N} (0..4).
 # INVBENCH_NONINTERACTIVE=1: every harness in its documented headless settings, so that nothing waits
@@ -128,6 +130,28 @@ else
     invincible-agent) NONINTERACTIVE_RECORD="-p headless mode allows every action, --allow-outside (as always)" ;;
     terminus-2)  NONINTERACTIVE_RECORD="no permission system (as always)" ;;
   esac
+fi
+
+# Blocked runs: no harness keeps a web search the filter cannot see, and nothing inside the container
+# names the rig (in the full run one agent searched the web for the instruction file's name).
+BLOCKED_SETTINGS=""
+unset INVBENCH_NEUTRAL_NAMES
+if [[ ${INVBENCH_BLOCK_BENCHMARK:-0} == 1 ]]; then
+  export INVBENCH_NEUTRAL_NAMES=1   # invbench.agents._common: instruction file and key variable
+  case $HARNESS in
+    claude-code) AGENT_ARGS+=(--ak disallowed_tools=WebSearch)
+                 search="WebSearch off: it runs on the model provider's servers, out of the filter's sight; WebFetch on, from the container through the filter" ;;
+    opencode)    search="web search off: it needs a search-provider account and would run on the provider's servers; web fetch on, through the filter" ;;
+    droid)       search="WebSearch runs through Factory's API, which needs a Factory login it does not have, so it always fails; unchanged" ;;
+    goose|terminus-2|dsh|invincible-agent)
+                 search="no search tool; all its web access leaves from the container, through the filter" ;;
+    *)           search="no agent" ;;
+  esac
+  case $HARNESS in
+    droid|dsh|invincible-agent) names="instruction file /tmp/task.txt, key variable MODEL_API_KEY" ;;
+    *)                          names="Harbor's own instruction and key handling, which never named the rig" ;;
+  esac
+  BLOCKED_SETTINGS="search: $search. Names inside the container: $names; filter CA egress-proxy.crt, start script /usr/local/sbin/task-init"
 fi
 
 # ------------------------------------------------------------------------------------ model
@@ -349,11 +373,12 @@ git -C "$REPO_DIR" diff --quiet HEAD -- bench 2>/dev/null || rig_commit="$rig_co
 "$VENV/bin/python" -I - "$JOB_DIR/invbench-run.json" "$HARNESS" "$AGENT" "$MODEL" "$ROUTE" \
   "$DATASET" "$REGISTRY" "$TASK_LABEL" "$CONCURRENCY" "$("$HARBOR" --version 2>/dev/null | tail -n 1)" \
   "$rig_commit" "$(hostname -s)" "$AGENT_COMMIT" "$STARTED" "$FINISHED" "$rc" \
-  "$(IFS=:; echo "${EXTRA_COMPOSE[*]}")" "$BLOCK_RECORD" "$CACHE_RECORD" "$NONINTERACTIVE_RECORD" <<'EOF'
+  "$(IFS=:; echo "${EXTRA_COMPOSE[*]}")" "$BLOCK_RECORD" "$CACHE_RECORD" "$NONINTERACTIVE_RECORD" \
+  "$BLOCKED_SETTINGS" <<'EOF'
 import json, sys
 (out, harness, agent, model, route, dataset, registry, tasks, concurrency, harbor_version,
  rig_commit, host, agent_commit, started, finished, rc, extra_compose, block, cache,
- noninteractive) = sys.argv[1:]
+ noninteractive, blocked_settings) = sys.argv[1:]
 with open(registry, encoding="utf-8") as fh:
     dataset_commit = json.load(fh)[0]["tasks"][0]["git_commit_id"]
 record = {
@@ -366,6 +391,7 @@ record = {
     "benchmark_block": block or None,
     "install_cache": cache or None,
     "noninteractive": noninteractive or None,
+    "blocked_run_settings": blocked_settings or None,
 }
 with open(out, "w", encoding="utf-8") as fh:
     json.dump(record, fh, indent=2)

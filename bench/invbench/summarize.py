@@ -364,6 +364,7 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
         "benchmark_block": meta.get("benchmark_block"),
         "install_cache": meta.get("install_cache"),
         "noninteractive": meta.get("noninteractive"),
+        "blocked_run_settings": meta.get("blocked_run_settings"),
         "blocked_requests": {
             "trials_with_refusals": sorted(t["task"] for t in trials if t.get("blocked_requests")),
             "total": sum(t.get("blocked_requests") or 0 for t in trials),
@@ -454,6 +455,8 @@ def render_markdown(s: dict[str, Any]) -> str:
             + (f" ({', '.join(b['trials_with_refusals'])})" if b.get("trials_with_refusals") else "")
             + ".\n"
         )
+    if s.get("blocked_run_settings"):
+        out.append(f"- Blocked-run settings: {s['blocked_run_settings']}.\n")
     if s.get("noninteractive"):
         out.append(f"- Headless settings (INVBENCH_NONINTERACTIVE=1): {s['noninteractive']}.\n")
     if s.get("install_cache"):

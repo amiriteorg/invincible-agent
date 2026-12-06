@@ -37,7 +37,7 @@ certs() {
   log "making this run's CA and filter certificate"
   (
     umask 077
-    openssl req -x509 -newkey rsa:2048 -nodes -days 7 -subj "/CN=invincible-bench filter CA (one run)" \
+    openssl req -x509 -newkey rsa:2048 -nodes -days 7 -subj "/CN=egress proxy CA (one run)" \
       -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
       -keyout "$STATE/ca.key" -out "$STATE/ca.crt" 2>/dev/null
     san=""
@@ -45,7 +45,7 @@ certs() {
       san+="DNS:$domain,DNS:*.$domain,"
     done
     san=${san%,}
-    openssl req -newkey rsa:2048 -nodes -subj "/CN=invincible-bench filter" \
+    openssl req -newkey rsa:2048 -nodes -subj "/CN=egress proxy" \
       -keyout "$STATE/server.key" -out "$STATE/server.csr" 2>/dev/null
     openssl x509 -req -in "$STATE/server.csr" -CA "$STATE/ca.crt" -CAkey "$STATE/ca.key" \
       -CAcreateserial -days 7 -out "$STATE/server.crt" \
@@ -114,8 +114,8 @@ test_filter() {
   # A container set up like a blocked task container. Each check prints PASS or FAIL; the
   # container exits non-zero if any check failed.
   docker run --rm --network "$NET" "${hosts[@]}" --label "$LABEL" --cpu-shares 64 \
-    -v "$STATE/ca.crt:/usr/local/share/ca-certificates/invbench-filter.crt:ro" \
-    -e NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/invbench-filter.crt \
+    -v "$STATE/ca.crt:/usr/local/share/ca-certificates/egress-proxy.crt:ro" \
+    -e NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/egress-proxy.crt \
     -e REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt -e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
     -e PIP_CERT=/etc/ssl/certs/ca-certificates.crt \
     --entrypoint bash "$TEST_IMAGE" -c '

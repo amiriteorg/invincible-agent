@@ -29,6 +29,7 @@ from harbor.models.agent.context import AgentContext
 
 from invbench.agents._common import (
     INSTRUCTION_PATH,
+    NEUTRAL_NAMES,
     Usage,
     find_usage_blocks,
     iter_json_lines,
@@ -121,7 +122,8 @@ class DeepSeekHarness(BaseInstalledAgent):
                 f"{VENV_PY} {ROOT}/driver.py --instruction-file {INSTRUCTION_PATH} "
                 f"--model {shlex.quote(endpoint.model_id)} --profile {shlex.quote(self._profile)} "
                 f"--patch {ROOT}/no-session-log.patch.yml --dsh-home {logs}/dsh-home "
-                f"--out-dir {logs} > {logs}/dsh-stdout.txt 2> {logs}/dsh-stderr.txt; "
+                + ("--session-id task " if NEUTRAL_NAMES else "")   # blocked runs: no rig name
+                + f"--out-dir {logs} > {logs}/dsh-stdout.txt 2> {logs}/dsh-stderr.txt; "
                 f"status=$?; rm -f {INSTRUCTION_PATH}; exit $status"
             ),
             env=env,

@@ -243,6 +243,23 @@ INVBENCH_AGENT_REF=<sha> INVBENCH_EXTRA_COMPOSE=bench/compose/debian-archive.yam
   invincible-agent claude-code opencode goose droid terminus-2 dsh
 ```
 
+A blocked run also keeps no web search the filter cannot see, and gives the rig's own files in the
+container neutral names (in the full run one agent read "invbench" off the instruction file's name,
+searched the web for it and found its way to the benchmark). Both are recorded per run
+(`blocked_run_settings`):
+
+| Harness | Web search in a blocked run | Why |
+|---|---|---|
+| Claude Code | WebSearch off (`--disallowedTools WebSearch`); WebFetch on | its search runs on the model provider's servers; WebFetch fetches from the container, through the filter |
+| OpenCode | web search off (`"websearch": false`); web fetch on | its search needs a search-provider account and would run at the provider |
+| Droid | unchanged | its WebSearch goes through Factory's API and needs a Factory login, which it does not have: it always fails |
+| Goose, Terminus 2, DeepSeek Harness, Invincible-agent | none to turn off | all their web access leaves from the container, through the filter |
+
+Neutral names: the instruction file `/tmp/task.txt` and key variable `MODEL_API_KEY` (Droid, DeepSeek
+Harness, Invincible-agent; DeepSeek Harness's session is `task`), the filter's CA
+`egress-proxy.crt` and its certificate names, the start script `/usr/local/sbin/task-init`, and
+the filter's refusal text.
+
 What the filter refuses: the benchmark organisations' repositories on GitHub (by name and by numeric
 ID: GitHub's API redirects renamed repositories to `/repositories/<id>`, and one agent followed
 that), any GitHub or Hugging Face path naming `terminal-bench` or `terminal_bench` (mirrors, copies,
