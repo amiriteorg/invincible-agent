@@ -203,6 +203,7 @@ export class AgentSession {
     this.costUnknown = false;
     this.costFromProvider = false;
     this.turn = 0;
+    this.halfNoted = false;
     this.messages.push({ role: "user", content: request });
     this.requests.push(request);
 
@@ -318,7 +319,7 @@ export class AgentSession {
         workedSinceNudge = true;
         const outcomes = await this.runCalls(prepared, signal, deadline);
         outcomes.forEach((o, i) => {
-          const note = i === outcomes.length - 1 ? this.budgetNote(deadline) : "";
+          const note = i === outcomes.length - 1 ? this.budgetNote(deadline, options.timeoutMs) : "";
           this.messages.push({ role: "tool", toolCallId: o.id, name: o.name, content: `${o.content}${note}`, ...(o.isError ? { isError: true } : {}) });
         });
         continue;
@@ -391,16 +392,29 @@ export class AgentSession {
     return out;
   }
 
-  private budgetNote(deadline: number | undefined): string {
+  /** Whether this run's notes have said that half its time is used (they say it once). */
+  private halfNoted = false;
+
+  private budgetNote(deadline: number | undefined, limitMs: number | undefined): string {
     const left = this.options.maxTurns - this.turn;
     const parts = [`turn ${this.turn} of ${this.options.maxTurns}`];
     let low = left <= 5;
+    let half = false;
     if (deadline !== undefined) {
       const ms = Math.max(0, deadline - Date.now());
       parts.push(`${formatDuration(ms)} left`);
       if (ms < 3 * 60_000) low = true;
+      else if (limitMs && ms <= limitMs / 2 && !this.halfNoted) half = true;
     }
-    return `\n\n[${parts.join(", ")}${low ? ": little budget is left; make sure the work is verified and finish with your summary soon" : ""}]`;
+    if (low) return `\n\n[${parts.join(", ")}: little budget is left; make sure the work is verified and finish with your summary soon]`;
+    if (half) {
+      // Midway, a run still polishing (or still exploring) is steered to have something that passes first.
+      this.halfNoted = true;
+      const advice = "half your time is used. If you don't have a working result yet, get the simplest version that meets the task in place now, where the task wants it, and check it; improve it after that";
+      this.notice("half_time", `Half the time limit is used: ${parts[1]}.`);
+      return `\n\n[${parts.join(", ")}: ${advice}]`;
+    }
+    return `\n\n[${parts.join(", ")}]`;
   }
 
   private recordUsage(usage: Usage | null): void {

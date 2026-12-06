@@ -81,6 +81,28 @@ describe("the system prompt", () => {
   });
 });
 
+describe("the budget note", () => {
+  // Three commands, then a summary; the note follows each turn's last result.
+  const commands = () =>
+    stub((r) => (r.messages.filter((m) => m.role === "tool").length < 3 ? { toolCalls: [{ id: "call", name: "bash", arguments: { command: "true" } }] } : { text: "done" }));
+  const notes = (s: AgentSession): string[] => s.messages.filter((m) => m.role === "tool").map((m) => /\[turn [^\]]*\]$/.exec(String(m.content))?.[0] ?? "(none)");
+
+  it("says once, when half the time limit is used, to get a working result in place and checked", async () => {
+    const early = session(commands());
+    await early.run("go", { timeoutMs: 10 * 60_000 });
+    assert.deepEqual(
+      notes(early).map((n) => n.replace(/\d+ min \d+ s|\d+ min/, "T")),
+      ["[turn 1 of 20, T left]", "[turn 2 of 20, T left]", "[turn 3 of 20, T left]"],
+    );
+    // Six of ten minutes gone: said with the next note, and not again.
+    const late = session(commands());
+    await late.run("go", { timeoutMs: 10 * 60_000, startedAt: Date.now() - 6 * 60_000 });
+    const [first, ...rest] = notes(late);
+    assert.match(first!, /^\[turn 1 of 20, (3 min \d+ s|4 min) left: half your time is used\. .*working result.* check/);
+    assert.ok(rest.every((n) => !/half/.test(n)), rest.join("\n"));
+  });
+});
+
 describe("a session", () => {
   it("keeps the conversation across runs", async () => {
     const provider = stub((r) => ({ text: `answer ${r.messages.filter((m) => m.role === "user").length}` }));
