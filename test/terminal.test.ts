@@ -191,14 +191,23 @@ describe("terminal tools", { skip: noPty }, () => {
     await call("terminal_close", { id });
   });
 
-  it("stops everything in the terminal when it closes", async () => {
+  it("stops everything in the terminal when it closes, background jobs included", async () => {
     const { id } = await start({ command: "bash --norc --noprofile" });
-    await call("terminal_send", { id, input: "sleep 413 &\n", wait_seconds: 0.5 });
-    await call("terminal_send", { id, input: "sleep 414\n", wait_seconds: 0.5 });
+    const bg = await call("terminal_send", { id, input: 'sleep 413 & echo "bg=$!"\n', wait_for: "bg=\\d+" });
+    const fg = await call("terminal_send", { id, input: "sh -c 'echo fg=$$; exec sleep 414'\n", wait_for: "fg=\\d+" });
+    const pids = [Number(/bg=(\d+)/.exec(bg.content)![1]), Number(/fg=(\d+)/.exec(fg.content)![1])];
+    const alive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    assert.deepEqual(pids.map(alive), [true, true]);
     await call("terminal_close", { id });
     await new Promise((r) => setTimeout(r, 300));
-    const ps = spawnSync("ps", ["-A", "-o", "command="], { encoding: "utf8" }).stdout;
-    assert.doesNotMatch(ps, /^sleep 41[34]$/m);
+    assert.deepEqual(pids.map(alive), [false, false], `still alive: ${pids.filter(alive).join(", ")}`);
   });
 
   it("explains an unknown terminal id", async () => {

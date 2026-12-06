@@ -64,13 +64,15 @@ describe("the shell session", () => {
   it("kills the command and everything it started on timeout, and keeps its state", async () => {
     await run("export BEFORE_TIMEOUT=1");
     const started = Date.now();
-    const r = await run("sleep 30 & sleep 30; echo never", 500);
+    const r = await run('sleep 30 & echo "bg=$!"; sh -c \'echo "fg=$$"; exec sleep 30\'; echo never', 500);
     assert.equal(r.timedOut, true);
     assert.ok(Date.now() - started < 5000);
     assert.doesNotMatch(r.output, /never/);
-    // The background sleep of the killed command is gone too (its process group was killed).
-    const ps = await run("ps -A -o command= | grep -c '^sleep 30$' || true");
-    assert.equal(ps.output.trim(), "0");
+    // Both sleeps are gone, the one started with & too (the command's whole process group was killed).
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    for (const pid of [/bg=(\d+)/, /fg=(\d+)/].map((re) => Number(re.exec(r.output)![1]))) {
+      assert.throws(() => process.kill(pid, 0), `pid ${pid} is gone`);
+    }
     assert.equal((await run('echo "$BEFORE_TIMEOUT"')).output, "1\n");
   });
 

@@ -19,6 +19,7 @@ import { closeSync, existsSync, fstatSync, mkdtempSync, openSync, readSync, rmSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanTerminalOutput, collapseRepeatedLines, formatInt, truncateMiddle } from "../util/text.ts";
+import { guardedKill } from "../util/kill.ts";
 import { TerminalManager } from "./terminal/manager.ts";
 
 export interface ShellOptions {
@@ -291,12 +292,7 @@ export class ShellSession {
     let cancelled = false;
     const pid = child.pid;
     const killGroup = (sig: NodeJS.Signals): void => {
-      if (pid === undefined) return;
-      try {
-        process.kill(-pid, sig);
-      } catch {
-        // already gone
-      }
+      if (pid !== undefined) guardedKill(-pid, sig);
     };
     let hardKill: NodeJS.Timeout | undefined;
     const stop = (): void => {
@@ -334,15 +330,7 @@ export class ShellSession {
     clearInterval(watchdog);
     options.signal?.removeEventListener("abort", onAbort);
     this.running = null;
-    const groupAlive = (): boolean => {
-      if (pid === undefined) return false;
-      try {
-        process.kill(-pid, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    };
+    const groupAlive = (): boolean => pid !== undefined && guardedKill(-pid, 0);
     // Something it started still runs (a server put in the background with &): leave it be, but say so. A command
     // that was killed keeps its SIGKILL timer while anything of its group is left.
     const leftRunning = !timedOut && !cancelled && !flooded && groupAlive();
@@ -476,18 +464,10 @@ export class ShellSession {
 
   async killJob(job: BackgroundJob): Promise<void> {
     if (job.done) return;
-    try {
-      process.kill(-job.pid, "SIGTERM");
-    } catch {
-      // gone
-    }
+    guardedKill(-job.pid, "SIGTERM");
     const quit = await Promise.race([job.exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 2000))]);
     if (!quit) {
-      try {
-        process.kill(-job.pid, "SIGKILL");
-      } catch {
-        // gone
-      }
+      guardedKill(-job.pid, "SIGKILL");
       await Promise.race([job.exited, new Promise((r) => setTimeout(r, 1000))]);
     }
   }

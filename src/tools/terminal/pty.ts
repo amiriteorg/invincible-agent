@@ -9,10 +9,16 @@
  *
  * Inside, a small script reports the shell's pid (so the whole session can be stopped), sets the terminal's size
  * with stty, restores the bash tool's environment, then runs the command. Its output feeds a Screen.
+ *
+ * What the program prints can't choose what gets signalled: the pid report carries a nonce only this session knows,
+ * only the first one counts (it is printed before the program runs), and before any signal the pid is checked to
+ * still be a descendant of the helper this session spawned. Every kill goes through guardedKill.
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { guardedKill, isDescendant, sessionMembers } from "../../util/kill.ts";
 import { cleanTerminalOutput } from "../../util/text.ts";
 import { Screen } from "./emulator.ts";
 
@@ -25,7 +31,7 @@ const PY_HELPER = [
   "sys.exit(code if code >= 0 else 128 - code)",
 ].join("\n");
 
-const BSD_WRAPPER = 'cat | { script -q /dev/null "$1" "$2"; code=$?; printf "\\033]7778;%s\\007" "$code"; kill -KILL 0; }';
+const BSD_WRAPPER = 'cat | { script -q /dev/null "$1" "$2"; code=$?; printf "\\033]7778;%s;%s\\007" "$3" "$code"; kill -KILL 0; }';
 
 const hasCommand = (name: string): boolean => spawnSync("/bin/sh", ["-c", `command -v ${name}`], { stdio: "ignore", timeout: 3000 }).status === 0;
 
@@ -87,8 +93,13 @@ export class PtySession {
   readonly startedAt = Date.now();
   exitCode: number | null = null;
   done = false;
-  /** The shell inside the terminal (the session's leader), once it has said its pid. */
+  /** The shell inside the terminal (the session's leader), once it has said its pid (the first, genuine report). */
   innerPid: number | null = null;
+  /** Said when the session closes, if something about it is worth saying. */
+  closeNote: string | null = null;
+  /** Proves a pid or exit-code report comes from this session's own script, not from the program's output. */
+  private readonly nonce: string;
+  private pidReported = false;
   /** The program's exit code as the BSD wrapper reported it. */
   private reportedExit: number | null = null;
   /** What the PTY helper itself said on stderr (why a session failed to start). */
@@ -107,8 +118,9 @@ export class PtySession {
   private readonly files: string[] = [];
   private readonly decoder = new TextDecoder();
 
-  private constructor(start: PtyStart, child: ChildProcess, files: string[]) {
+  private constructor(start: PtyStart, child: ChildProcess, files: string[], nonce: string) {
     this.id = start.id;
+    this.nonce = nonce;
     this.command = start.command;
     this.rows = start.rows;
     this.cols = start.cols;
@@ -123,10 +135,15 @@ export class PtySession {
       }
     };
     this.screen.onOsc = (payload) => {
-      const pid = /^7777;(\d+)$/.exec(payload);
-      if (pid) this.innerPid = Number(pid[1]);
-      const code = /^7778;(\d+)$/.exec(payload);
-      if (code) this.reportedExit = Number(code[1]);
+      const [tag, nonce, value] = payload.split(";");
+      if (nonce !== this.nonce || value === undefined || !/^\d+$/.test(value)) return;
+      // The pid report: the first one only, printed by our script before the program starts.
+      if (tag === "7777" && !this.pidReported) {
+        this.pidReported = true;
+        this.innerPid = Number(value);
+      }
+      // The BSD wrapper's exit code, printed after the program ended.
+      if (tag === "7778") this.reportedExit = Number(value);
     };
     child.stdout!.on("data", (chunk: Buffer) => {
       const text = this.decoder.decode(chunk, { stream: true });
@@ -172,9 +189,10 @@ export class PtySession {
 
   static async start(start: PtyStart, backend: Backend): Promise<PtySession> {
     const script = join(start.dir, `${start.id}.sh`);
+    const nonce = randomBytes(12).toString("hex");
     const lines = [
       // The session's leader says its pid, so that closing can stop everything in it.
-      "printf '\\033]7777;%s\\007' \"$$\"",
+      `printf '\\033]7777;${nonce};%s\\007' "$$"`,
       `stty rows ${start.rows} cols ${start.cols} 2>/dev/null`,
       start.prelude,
       start.command.trim() ? `exec ${q(start.shellPath)} -c ${q(start.command)}` : `exec ${q(start.shellPath)}${/bash$/.test(start.shellPath) ? " -i" : ""}`,
@@ -191,9 +209,9 @@ export class PtySession {
     } else {
       // cat turns our socket into the pipe BSD script needs. When script ends, its exit code goes out as a private
       // OSC sequence and the wrapper's process group (cat with it) ends, so the session ends when the program does.
-      child = spawn("/bin/sh", ["-c", BSD_WRAPPER, "sh", start.shellPath, script], { cwd: start.cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+      child = spawn("/bin/sh", ["-c", BSD_WRAPPER, "sh", start.shellPath, script, nonce], { cwd: start.cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
     }
-    const session = new PtySession(start, child, files);
+    const session = new PtySession(start, child, files, nonce);
     const stdin = child.stdin!;
     stdin.on("error", () => {});
     session.input = { write: (data) => stdin.write(data), close: () => stdin.end() };
@@ -262,30 +280,44 @@ export class PtySession {
   /** Stops the program and everything in its terminal. */
   async close(): Promise<void> {
     if (!this.done) {
+      const helper = this.child.pid;
+      /** The inner session's leader, if it still is one of ours: a descendant of the helper we spawned. */
+      const inner = (): number | null => {
+        if (this.innerPid === null) return null;
+        if (isDescendant(this.innerPid, helper)) return this.innerPid;
+        this.closeNote ??= `the process inside ${this.id} could no longer be confirmed as this terminal's, so only the terminal's helper was stopped`;
+        return null;
+      };
+      // The helper was spawned detached: its pid is its own process group's.
+      const kill = (pid: number | null | undefined, signal: NodeJS.Signals): void => {
+        if (!pid) return;
+        guardedKill(-pid, signal);
+        guardedKill(pid, signal);
+      };
+      const exitedWithin = (ms: number): Promise<boolean> => Promise.race([this.exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), ms))]);
+      // Everything started in the terminal, background jobs in their own process groups included (a shell passes
+      // a hangup on to its jobs only sometimes), listed from the verified leader while it is there.
+      const leader = inner();
+      const members = leader ? sessionMembers(leader) : null;
+      const signalAll = (signal: NodeJS.Signals): void => {
+        kill(leader !== null ? inner() : null, signal);
+        // Listed again each time: a process that ended (and whose pid went to another) is no longer among them.
+        for (const pid of members?.() ?? []) guardedKill(pid, signal);
+      };
+      // A hangup first, as when a terminal window closes; only then does the input close (a shell that read
+      // end-of-file first would exit without hanging up its jobs).
+      signalAll("SIGHUP");
       try {
         this.input?.close();
       } catch {
         // closed
       }
-      const kill = (pid: number | null | undefined, signal: NodeJS.Signals): void => {
-        if (!pid) return;
-        for (const target of [-pid, pid]) {
-          try {
-            process.kill(target, signal);
-          } catch {
-            // gone
-          }
-        }
-      };
-      const exitedWithin = (ms: number): Promise<boolean> => Promise.race([this.exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), ms))]);
-      // A hangup, as when a terminal window closes; then firmer.
-      kill(this.innerPid, "SIGHUP");
       if (!(await exitedWithin(300))) {
-        kill(this.innerPid, "SIGTERM");
-        kill(this.child.pid, "SIGTERM");
+        signalAll("SIGTERM");
+        kill(helper, "SIGTERM");
         if (!(await exitedWithin(700))) {
-          kill(this.innerPid, "SIGKILL");
-          kill(this.child.pid, "SIGKILL");
+          signalAll("SIGKILL");
+          kill(helper, "SIGKILL");
           await exitedWithin(1000);
         }
       }

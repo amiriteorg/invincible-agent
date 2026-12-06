@@ -1,0 +1,96 @@
+/**
+ * What a terminal shows must never decide what gets signalled. Written so that a regression can't take down the
+ * machine running it: the only real process a test lets the terminal name is a sacrificial sleep of its own, and the
+ * kill guard is checked against a stub, never with real signals to -1, 0, 1 or our own processes.
+ */
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { after, before, describe, it } from "node:test";
+import { defaultTools } from "../src/tools/index.ts";
+import { localFiles } from "../src/tools/paths.ts";
+import { ShellSession } from "../src/tools/shell.ts";
+import { ptyBackend } from "../src/tools/terminal/pty.ts";
+import { guardedKill, ownProcessGroup } from "../src/util/kill.ts";
+import { newWorkState, type ToolContext } from "../src/tools/types.ts";
+import { tempDir } from "./helpers/run.ts";
+
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+describe("the kill guard", () => {
+  it("never passes -1, 0, 1, a negative of those, or our own pid, parent or group to kill", () => {
+    const reached: number[] = [];
+    const stub = (pid: number): boolean => {
+      reached.push(pid);
+      return true;
+    };
+    const group = ownProcessGroup();
+    const refused = [-1, 0, 1, -0, Number.NaN, 1.5, process.pid, -process.pid, process.ppid, -process.ppid, ...(group ? [group, -group] : [])];
+    for (const target of refused) assert.equal(guardedKill(target, "SIGTERM", stub), false, String(target));
+    assert.deepEqual(reached, [], "none of them reached kill");
+    assert.equal(guardedKill(424242, "SIGTERM", stub), true);
+    assert.equal(guardedKill(-424242, "SIGKILL", stub), true);
+    assert.deepEqual(reached, [424242, -424242]);
+  });
+});
+
+describe("a terminal's output", { skip: ptyBackend() ? false : "no PTY helper on this system" }, () => {
+  let dir: ReturnType<typeof tempDir>;
+  let shell: ShellSession;
+  before(() => {
+    dir = tempDir();
+    shell = new ShellSession({ cwd: dir.path });
+  });
+  after(async () => {
+    await shell.dispose();
+    dir.cleanup();
+  });
+
+  it("can't make closing it signal a process it names", async () => {
+    // A sacrificial process in a process group of its own, outside the terminal.
+    const sleeper = spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
+    const pid = sleeper.pid!;
+    try {
+      assert.ok(alive(pid));
+      const tools = defaultTools();
+      const ctx: ToolContext = {
+        root: dir.path,
+        allowOutside: false,
+        shell,
+        files: localFiles,
+        permissions: { ask: async () => true },
+        state: newWorkState(),
+        signal: new AbortController().signal,
+        callId: "s",
+      };
+      // The program prints pid reports of its own: the plain form, and the form with a made-up nonce.
+      const p = tools.prepare({
+        id: "s",
+        name: "terminal_start",
+        arguments: JSON.stringify({ command: `printf '\\033]7777;%s\\007' ${pid}; printf '\\033]7777;0123456789abcdef;%s\\007' ${pid}; echo forged; sleep 30` }),
+      });
+      assert.ok(p.ok, p.ok ? "" : p.error);
+      const started = await p.tool.run(p.args, ctx);
+      assert.match(started.content, /forged/);
+      const session = shell.terminals.list().at(-1)!;
+      assert.notEqual(session.innerPid, pid, "the reported pid is the genuine one, not the program's");
+      const close = tools.prepare({ id: "s", name: "terminal_close", arguments: JSON.stringify({ id: session.id }) });
+      assert.ok(close.ok);
+      await close.tool.run(close.args, ctx);
+      await new Promise((r) => setTimeout(r, 300));
+      assert.equal(alive(pid), true, "the sleeper the terminal named is still alive");
+    } finally {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // gone
+      }
+    }
+  });
+});

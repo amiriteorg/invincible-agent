@@ -240,7 +240,8 @@ export const terminalCloseTool: Tool = {
     if (!session) return fail(unknownTerminal(String(args.id), ctx));
     const wasDone = session.done;
     await ctx.shell.terminals.close(session.id);
-    return ok(`${wasDone ? `${session.id} had already exited (code ${session.exitCode}).` : `Closed ${session.id}.`}\n${renderTerminal(session)}`);
+    const note = session.closeNote ? ` (${session.closeNote})` : "";
+    return ok(`${wasDone ? `${session.id} had already exited (code ${session.exitCode}).` : `Closed ${session.id}${note}.`}\n${renderTerminal(session)}`);
   },
 };
 
