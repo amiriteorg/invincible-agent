@@ -8,7 +8,9 @@
  *   "accept-edits": commands only; "auto", the default: neither), and before a file tool touches a path outside the
  *   session's folder unless --allow-outside;
  * - the client's file system (fs/read_text_file, fs/write_text_file) when it offers it, so edits go through its
- *   buffers.
+ *   buffers;
+ * - the MCP servers session/new names (stdio and HTTP; not the older SSE transport): their tools join the session's
+ *   as mcp__<server>__<tool>, and their instructions join the system prompt.
  *
  * Nothing but the protocol is ever written to stdout: commands write to files, notes go to stderr.
  */
@@ -26,6 +28,8 @@ import {
   type AgentContext,
   type ClientCapabilities,
   type ContentBlock,
+  type McpServer,
+  type McpServerStdio,
   type SessionModeState,
   type SessionUpdate,
   type StopReason,
@@ -37,7 +41,9 @@ import { AgentSession } from "./agent/session.ts";
 import { createProvider } from "./providers/index.ts";
 import { defaultTools } from "./tools/index.ts";
 import { localFiles } from "./tools/paths.ts";
-import type { ToolRegistry } from "./tools/registry.ts";
+import { ToolRegistry } from "./tools/registry.ts";
+import { McpConnection, type McpServerSpec } from "./mcp/client.ts";
+import { mcpTools } from "./mcp/tools.ts";
 import { ShellSession } from "./tools/shell.ts";
 import type { FileAccess, Permission, PermissionGate } from "./tools/types.ts";
 import { formatDuration, preview } from "./util/text.ts";
@@ -56,6 +62,10 @@ const isMode = (value: unknown): value is PermissionMode => value === "auto" || 
 
 interface AcpSession {
   id: string;
+  /** The session's MCP servers. */
+  mcp: McpConnection[];
+  /** What the client should hear at the first prompt (an MCP server that failed to start). */
+  notices: string[];
   cwd: string;
   mode: PermissionMode;
   alwaysAllow: Set<Permission>;
@@ -119,7 +129,47 @@ function stopReason(status: string): StopReason {
   }
 }
 
+/**
+ * The environment an MCP server's process gets: ours, without the keys the shell doesn't see either (unless passed
+ * through by name), with the variables the client set for it.
+ */
+function serverEnv(config: AgentConfig, extra: readonly { name: string; value: string }[]): NodeJS.ProcessEnv {
+  const hidden = new Set(config.hiddenEnv);
+  const passed = new Set(config.passEnv);
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined) continue;
+    if (!passed.has(key) && (hidden.has(key) || key.startsWith("INVINCIBLE_AGENT_") || (config.apiKey !== undefined && value === config.apiKey))) continue;
+    env[key] = value;
+  }
+  for (const { name, value } of extra) env[name] = value;
+  return env;
+}
+
 export async function runAcp(config: AgentConfig): Promise<number> {
+  /** Starts a session's MCP servers, all at once; one that fails is left out and said so. */
+  const connectMcpServers = async (servers: readonly McpServer[], cwd: string): Promise<{ connections: McpConnection[]; notices: string[] }> => {
+    const notices: string[] = [];
+    const specs: McpServerSpec[] = [];
+    for (const server of servers) {
+      if ("type" in server && server.type === "sse") {
+        notices.push(`MCP server "${server.name}" uses the SSE transport, which this agent doesn't support (it takes stdio and HTTP servers): left out.`);
+      } else if ("type" in server && server.type === "http") {
+        specs.push({ name: server.name, transport: "http", url: server.url, headers: Object.fromEntries((server.headers ?? []).map((h) => [h.name, h.value])) });
+      } else {
+        const stdio = server as McpServerStdio;
+        specs.push({ name: stdio.name, transport: "stdio", command: stdio.command, args: stdio.args ?? [], env: serverEnv(config, stdio.env ?? []), cwd });
+      }
+    }
+    const settled = await Promise.allSettled(specs.map((spec) => McpConnection.connect(spec)));
+    const connections: McpConnection[] = [];
+    for (const result of settled) {
+      if (result.status === "fulfilled") connections.push(result.value);
+      else notices.push(`${(result.reason as Error).message} Its tools are not available in this session.`);
+    }
+    return { connections, notices };
+  };
+
   for (const warning of config.warnings) process.stderr.write(`invincible-agent: ${warning}\n`);
   const sessions = new Map<string, AcpSession>();
   let clientCaps: ClientCapabilities = {};
@@ -254,6 +304,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
         agentCapabilities: {
           loadSession: false,
           promptCapabilities: { image: false, audio: false, embeddedContext: true },
+          mcpCapabilities: { http: true, sse: false },
           sessionCapabilities: { close: {} },
         },
         agentInfo: { name: NAME, title: "Invincible-agent", version: VERSION },
@@ -261,7 +312,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       };
     })
     .onRequest("authenticate", () => ({}))
-    .onRequest("session/new", ({ params }) => {
+    .onRequest("session/new", async ({ params }) => {
       if (!isAbsolute(params.cwd) || !existsSync(params.cwd) || !statSync(params.cwd).isDirectory()) {
         throw RequestError.invalidParams({ cwd: params.cwd }, "cwd must be an absolute path to an existing folder");
       }
@@ -269,9 +320,25 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       const meta = (params._meta ?? {}) as Record<string, unknown>;
       const asked = meta.mode ?? meta.permissionMode;
       const id = randomUUID();
+      const { connections, notices } = await connectMcpServers(params.mcpServers ?? [], cwd);
+      for (const notice of notices) process.stderr.write(`invincible-agent: ${notice}\n`);
       const shell = new ShellSession({ cwd, hideEnv: config.hiddenEnv, hideValues: config.apiKey ? [config.apiKey] : [], passEnv: config.passEnv });
-      const tools = defaultTools({ defaultTimeoutS: config.bashTimeoutS });
-      const s = { id, cwd, mode: isMode(asked) ? asked : config.mode, alwaysAllow: new Set<Permission>(), shell, tools, controller: null, client: null, updates: Promise.resolve() } as unknown as AcpSession;
+      const builtIn = defaultTools({ defaultTimeoutS: config.bashTimeoutS });
+      const tools = connections.length ? new ToolRegistry([...builtIn.tools, ...mcpTools(connections, new Set(builtIn.names))]) : builtIn;
+      const s = {
+        id,
+        cwd,
+        mode: isMode(asked) ? asked : config.mode,
+        alwaysAllow: new Set<Permission>(),
+        shell,
+        tools,
+        mcp: connections,
+        notices,
+        controller: null,
+        client: null,
+        updates: Promise.resolve(),
+      } as unknown as AcpSession;
+      const serverInstructions = Object.fromEntries(connections.filter((c) => c.instructions).map((c) => [c.name, c.instructions!]));
       s.agent = new AgentSession({
         provider: createProvider(config),
         tools,
@@ -287,6 +354,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
         priceSource: config.priceSource,
         interactive: true,
         defaultTimeoutS: config.bashTimeoutS,
+        serverInstructions,
         sink: bridge(s),
         stream: {
           onText: (text) => send(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } }),
@@ -308,6 +376,10 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       if (!s) throw RequestError.sessionNotFound(params.sessionId);
       if (s.agent.busy) throw RequestError.invalidRequest(undefined, "a prompt is already running in this session");
       s.client = client;
+      if (s.notices.length) {
+        send(s, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: `${s.notices.map((n) => `[${n}]`).join("\n")}\n` } });
+        s.notices = [];
+      }
       const request = promptText(params.prompt);
       if (!request) return { stopReason: "end_turn" };
       const controller = new AbortController();
@@ -332,7 +404,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       if (s) {
         s.controller?.abort();
         sessions.delete(params.sessionId);
-        await s.shell.dispose();
+        await Promise.all([s.shell.dispose(), ...s.mcp.map((c) => c.close())]);
       }
       return {};
     });
@@ -342,7 +414,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
   await connection.closed;
   for (const s of sessions.values()) {
     s.controller?.abort();
-    await s.shell.dispose();
+    await Promise.all([s.shell.dispose(), ...s.mcp.map((c) => c.close())]);
   }
   transcript?.close();
   return 0;

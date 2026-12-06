@@ -10,9 +10,12 @@ import { Readable, Writable } from "node:stream";
 import { after, before, describe, it } from "node:test";
 import { client as acpClient, ndJsonStream, type ClientContext, type RequestPermissionRequest, type SessionNotification } from "@agentclientprotocol/sdk";
 import { lastToolResult, openAIMessages, startFakeModel, type FakeModel, type RecordedRequest, type Script } from "./helpers/fake-model.ts";
+import { startHttpMcp, STDIO_FIXTURE } from "./helpers/mcp.ts";
 import { CLI, modelArgs, ROOT, tempDir, testEnv } from "./helpers/run.ts";
 
 interface Harness {
+  /** What initialize answered. */
+  init: Record<string, unknown>;
   updates: SessionNotification[];
   permissions: RequestPermissionRequest[];
   writes: Map<string, string>;
@@ -31,7 +34,7 @@ async function withAgent(
   let stderr = "";
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (d: string) => (stderr += d));
-  const h: Harness = { updates: [], permissions: [], writes: new Map(), stderr: () => stderr };
+  const h: Harness = { init: {}, updates: [], permissions: [], writes: new Map(), stderr: () => stderr };
   const stream = ndJsonStream(Writable.toWeb(child.stdin) as WritableStream<Uint8Array>, Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>);
   const app = acpClient({ name: "test-client" })
     .onNotification("session/update", ({ params }) => {
@@ -55,6 +58,7 @@ async function withAgent(
       });
       assert.equal(init.protocolVersion, 1);
       assert.equal(init.agentInfo?.name, "invincible-agent");
+      h.init = init as unknown as Record<string, unknown>;
       await op(agent, h);
     });
   } finally {
@@ -181,6 +185,58 @@ describe("ACP", () => {
       });
     } finally {
       await model.close();
+    }
+  });
+
+  it("connects the session's MCP servers and gives the model their tools, saying which it couldn't use", async () => {
+    const http = await startHttpMcp();
+    const model = await startFakeModel("openai", [
+      (req) => {
+        const tools = (req.body.tools as { function: { name: string } }[]).map((t) => t.function.name);
+        for (const name of ["mcp__calc__add", "mcp__calc__keys", "mcp__remote__echo"]) assert.ok(tools.includes(name), `${name} is offered`);
+        assert.match(String(openAIMessages(req)[0]!.content), /# MCP servers[^]*## calc\nUse add for any arithmetic\./, "the server's instructions are in the system prompt");
+        return {
+          toolCalls: [
+            { name: "mcp__calc__add", arguments: { a: 2, b: 3 } },
+            { name: "mcp__remote__echo", arguments: { text: "hi" } },
+            { name: "mcp__calc__greet", arguments: {} },
+            { name: "mcp__calc__keys", arguments: {} },
+          ],
+        };
+      },
+      (req) => {
+        assert.deepEqual(toolResults(req).map((r) => r.replace(/\n\n\[turn.*\]$/, "")), ["5", "echo: hi", "hello from ACP", "none"]);
+        return { text: "2 + 3 is 5." };
+      },
+    ]);
+    try {
+      await withAgent(model, {}, async (agent, h) => {
+        assert.deepEqual((h.init.agentCapabilities as { mcpCapabilities?: unknown }).mcpCapabilities, { http: true, sse: false });
+        const session = await agent.request("session/new", {
+          cwd: dir.path,
+          mcpServers: [
+            { name: "calc", command: process.execPath, args: [STDIO_FIXTURE], env: [{ name: "FIXTURE_GREETING", value: "hello from ACP" }] },
+            { type: "http", name: "remote", url: http.url, headers: [{ name: "authorization", value: "Bearer test-token" }] },
+            { type: "sse", name: "legacy", url: "http://127.0.0.1:9/sse", headers: [] },
+            { name: "broken", command: "/no/such/mcp-server", args: [], env: [] },
+          ],
+        });
+        const result = await agent.request("session/prompt", { sessionId: session.sessionId, prompt: [{ type: "text", text: "What is 2 + 3?" }] });
+        assert.equal(result.stopReason, "end_turn", h.stderr());
+        if (model.errors.length) throw model.errors[0];
+        const thoughts = updatesOf(h, "agent_thought_chunk")
+          .map((u) => (u.content as { text: string }).text)
+          .join("");
+        assert.match(thoughts, /MCP server "legacy" uses the SSE transport/);
+        assert.match(thoughts, /MCP server "broken" didn't start/);
+        const titles = updatesOf(h, "tool_call").map((u) => u.title);
+        assert.ok(titles.includes('calc: add {"a":2,"b":3}'), titles.join(" | "));
+        assert.ok(http.requests.some((r) => r.headers.authorization === "Bearer test-token"));
+      });
+      assert.ok(http.requests.some((r) => r.method === "DELETE"), "the HTTP server's session ended with the agent");
+    } finally {
+      await model.close();
+      await http.close();
     }
   });
 
