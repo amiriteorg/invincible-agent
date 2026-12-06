@@ -522,17 +522,22 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       return {};
     });
 
-  /** Every session stopped: its prompt, commands, background jobs, terminals and MCP servers. */
-  const closeAll = async (): Promise<void> => {
-    const open = [...sessions.values()];
-    sessions.clear();
-    await Promise.all(
-      open.map(async (s) => {
-        s.controller?.abort();
-        await Promise.all([s.shell.dispose(), ...s.mcp.map((c) => c.close())]);
-      }),
-    );
-  };
+  /**
+   * Every session stopped: its prompt, commands, background jobs, terminals and MCP servers. Once: a signal and the
+   * client going at the same moment (an editor closing) wait for the same stop, so neither exits before it's done.
+   */
+  let closing: Promise<void> | null = null;
+  const closeAll = (): Promise<void> =>
+    (closing ??= (async () => {
+      const open = [...sessions.values()];
+      sessions.clear();
+      await Promise.all(
+        open.map(async (s) => {
+          s.controller?.abort();
+          await Promise.all([s.shell.dispose(), ...s.mcp.map((c) => c.close())]);
+        }),
+      );
+    })());
 
   // Told to stop (an editor closing it, Ctrl-C): the sessions are stopped as when the client goes, then the agent
   // exits. What they started runs in process groups of their own, so it would outlive an agent that simply died. A

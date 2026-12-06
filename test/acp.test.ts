@@ -452,50 +452,67 @@ describe("ACP", () => {
     }
   });
 
-  it("stops its sessions when it is told to stop (SIGTERM), what their MCP servers started included", async () => {
-    const log = join(dir.path, "stopped-mcp.log");
-    const alive = (pid: number): boolean => {
+  // Told to stop (SIGTERM), alone and as an editor closing it does: the signal and the client gone at once.
+  for (const [what, stubborn, closeInput] of [
+    ["when it is told to stop (SIGTERM), what their MCP servers started included", false, false],
+    ["when told to stop as the client goes, waiting for the stop's last step (a child that ignores SIGTERM)", true, true],
+  ] as const) {
+    it(`stops its sessions ${what}`, async () => {
+      const log = join(dir.path, `stopped-mcp-${stubborn ? "stubborn" : "plain"}.log`);
+      const alive = (pid: number): boolean => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      const pidsFromLog = (): number[] => [...readFileSync(log, "utf8").matchAll(/^(?:server|child) (\d+)$/gm)].map((m) => Number(m[1]));
+      const model = await startFakeModel("openai", []);
+      let pids: number[] = [];
+      let exited: Promise<{ code: number | null; signal: string | null }> | undefined;
       try {
-        process.kill(pid, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    const pidsFromLog = (): number[] => [...readFileSync(log, "utf8").matchAll(/^(?:server|child) (\d+)$/gm)].map((m) => Number(m[1]));
-    const model = await startFakeModel("openai", []);
-    let pids: number[] = [];
-    let exited: Promise<{ code: number | null; signal: string | null }> | undefined;
-    try {
-      try {
-        await withAgent(model, {}, async (agent, h) => {
-          await agent.request("session/new", {
-            cwd: dir.path,
-            mcpServers: [{ name: "calc", command: process.execPath, args: [STDIO_FIXTURE], env: [{ name: "MCP_FIXTURE_CHILD", value: "1" }, { name: "MCP_FIXTURE_LOG", value: log }] }],
+        try {
+          await withAgent(model, {}, async (agent, h) => {
+            await agent.request("session/new", {
+              cwd: dir.path,
+              mcpServers: [
+                {
+                  name: "calc",
+                  command: process.execPath,
+                  args: [STDIO_FIXTURE],
+                  env: [
+                    { name: "MCP_FIXTURE_CHILD", value: stubborn ? "stubborn" : "1" },
+                    { name: "MCP_FIXTURE_LOG", value: log },
+                  ],
+                },
+              ],
+            });
+            pids = pidsFromLog();
+            assert.equal(pids.length, 2, "the MCP server and the child it started");
+            assert.ok(pids.every(alive));
+            exited = new Promise((r) => h.child.once("exit", (code, signal) => r({ code, signal })));
+            h.child.kill("SIGTERM");
+            if (closeInput) h.child.stdin!.end();
+            await exited;
           });
-          pids = pidsFromLog();
-          assert.equal(pids.length, 2, "the MCP server and the child it started");
-          assert.ok(pids.every(alive));
-          exited = new Promise((r) => h.child.once("exit", (code, signal) => r({ code, signal })));
-          h.child.kill("SIGTERM");
-          await exited;
-        });
-      } catch (error) {
-        // The agent ends the connection as it exits: what was asked of it.
-        if (!exited || !/ACP connection closed/.test(String((error as Error)?.message))) throw error;
+        } catch (error) {
+          // The agent ends the connection as it exits: what was asked of it.
+          if (!exited || !/ACP connection closed/.test(String((error as Error)?.message))) throw error;
+        }
+        const outcome = await Promise.race([exited!, new Promise<"slow">((r) => setTimeout(() => r("slow"), 8000).unref())]);
+        for (let waited = 0; pids.some(alive) && waited < 3000; waited += 50) await new Promise((r) => setTimeout(r, 50));
+        assert.deepEqual(
+          { outcome, outlived: pids.filter(alive) },
+          { outcome: { code: 0, signal: null }, outlived: [] },
+          "it stopped its sessions, MCP servers and what they started included, then exited",
+        );
+      } finally {
+        for (const pid of pids) if (alive(pid)) process.kill(pid, "SIGKILL");
+        await model.close();
       }
-      const outcome = await Promise.race([exited!, new Promise<"slow">((r) => setTimeout(() => r("slow"), 8000).unref())]);
-      for (let waited = 0; pids.some(alive) && waited < 3000; waited += 50) await new Promise((r) => setTimeout(r, 50));
-      assert.deepEqual(
-        { outcome, outlived: pids.filter(alive) },
-        { outcome: { code: 0, signal: null }, outlived: [] },
-        "it stopped its sessions, MCP servers and what they started included, then exited",
-      );
-    } finally {
-      for (const pid of pids) if (alive(pid)) process.kill(pid, "SIGKILL");
-      await model.close();
-    }
-  });
+    });
+  }
 
   it("cancels a running prompt, killing its command", async () => {
     const work = join(dir.path, "cancel");
