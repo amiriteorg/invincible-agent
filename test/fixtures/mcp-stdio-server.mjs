@@ -3,9 +3,9 @@
 // file it records calls, cancellations and the ping's answer in.
 //
 // Misbehaving on request: MCP_FIXTURE_CHILD starts a child process of its own (as a server run through npx or a shell
-// is several processes; "stubborn", one that ignores SIGTERM), its pid and the server's logged; MCP_FIXTURE_FLOOD=<n> answers initialize with n bytes that never end their
-// line; and an unlisted tool, "exit", makes it exit on its own. MCP_FIXTURE_SPLIT=<n> sends instructions of n "é"s, in
-// pieces.
+// is several processes; "stubborn", one that ignores SIGTERM), its pid and the server's logged; MCP_FIXTURE_FLOOD=<n>
+// answers initialize with n bytes that never end their line; and an unlisted tool, "exit", makes it exit on its own.
+// MCP_FIXTURE_SPLIT=<n> sends instructions of n "é"s, in pieces.
 import { spawn } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
