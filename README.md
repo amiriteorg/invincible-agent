@@ -131,7 +131,7 @@ an error the retries couldn't fix, a refusal, cancelled); `2` a usage error, fou
 
 | `type` | Fields |
 |---|---|
-| `start` | `version`, `provider`, `model`, `base_url`, `cwd`, `max_turns`, `timeout_s`, `context_window`, `reasoning` (`thinking`, `effort`, `budget_tokens`: what was asked, `null` where the endpoint's default applies), `instructions` (the project instruction files in the prompt, by path from `cwd`; ` (cut short)` after one that was), `task` |
+| `start` | `version`, `provider`, `model`, `base_url`, `cwd`, `max_turns`, `timeout_s`, `context_window`, `reasoning` (`thinking`, `effort`, `budget_tokens`: what was asked, `null` where the endpoint's default applies), `instructions` (the project instruction files in the prompt, by path from `cwd`; ` (cut short)` after one that was), `instructions_skipped` (those neither read nor named, with why), `task` |
 | `assistant` | `turn`, `text`, `reasoning`? |
 | `tool_call` | `turn`, `id`, `name`, `args`, `repairs`? (what was repaired in the call, in words) |
 | `tool_result` | `turn`, `id`, `name`, `is_error`, `exit_code`? (bash), `content` (what the model was told), `ms` |
@@ -161,12 +161,15 @@ owner only (mode 0600), since it holds command output and file contents.
 **Project instructions:** the project's instruction files join the system prompt, as other coding agents read them:
 `AGENTS.md`, or `CLAUDE.md` in a folder that has no `AGENTS.md`, from the repository's root (the nearest folder above
 the working directory that holds `.git`; outside a repository, the working directory itself) down to the working
-directory, then from the folders below it, shallower first. Dependency, build and cache folders (`node_modules`,
-`vendor`, `dist`, `build`, `target`, dot-folders and the like) aren't searched, nor more than 500 folders. The model is
-told to follow them unless the task says otherwise, each for its own folder and those below it, the deeper winning. At
-most 32 KiB of them is included: the file that doesn't fit is cut short at a line's end, and those after it are named for
-the model to read. ACP sessions read them from their own folder. `INVINCIBLE_AGENT_INSTRUCTIONS=off` reads none; with
-none found the prompt is exactly as it was without them.
+directory. The model is told to follow them unless the task says otherwise, each for its own folder and those below
+it, the deeper winning. Those in the folders below the working directory are only named, for the model to read when it
+works there: they may be a test fixture or someone else's code as easily as the project's rules. Dependency, build and
+cache folders (`node_modules`, `vendor`, `dist`, `build`, `target`, dot-folders and the like) aren't searched, nor more
+than 500 folders. A repository is untrusted: a file whose real path is outside it (a link to anywhere else) is neither
+read nor named, and the `start` event says so. At most 32 KiB of them is read, no more of any file than that: the file
+that doesn't fit is cut short at a line's end, and those after it are named for the model to read. ACP sessions read
+them from their own folder. `INVINCIBLE_AGENT_INSTRUCTIONS=off` reads none; with none read or named, the prompt is
+exactly as it was without them.
 
 **The final check:** when a headless run that used tools first means to finish, the model is asked once to check its
 result the way the task's checker will, one requirement at a time: the task's exact wording, its outputs read back as a

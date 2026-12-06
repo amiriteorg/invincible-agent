@@ -84,7 +84,7 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
   const mcp = await startMcpServers(config, startedAt);
   const tools = mcp.connections.length ? new ToolRegistry([...builtIn.tools, ...mcpTools(mcp.connections, new Set(builtIn.names))]) : builtIn;
   const serverInstructions = Object.fromEntries(mcp.connections.filter((c) => c.instructions).map((c) => [c.name, c.instructions!]));
-  const instructions = config.instructions ? findInstructions(config.cwd) : { files: [], unread: [] };
+  const instructions = config.instructions ? findInstructions(config.cwd) : { files: [], unread: [], nested: [], skipped: [] };
   const session = new AgentSession({
     provider: createProvider(config),
     tools,
@@ -120,6 +120,7 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     context_window: config.contextWindow,
     reasoning: reasoningRecord(config.reasoning),
     instructions: instructions.files.map((f) => (f.truncated ? `${f.path} (cut short)` : f.path)),
+    instructions_skipped: instructions.skipped,
     task,
   });
   for (const notice of mcp.notices) sink.emit({ type: "notice", turn: 0, kind: "mcp", message: notice });

@@ -342,6 +342,7 @@ describe("headless runs", () => {
       assert.match(system, /^# Project instructions$/m);
       assert.ok(system.indexOf("ROOT-RULE") > 0 && system.indexOf("ROOT-RULE") < system.indexOf("PKG-RULE"), "the root's first, then the working directory's");
       assert.deepEqual(ofType(run.events, "start")[0]!.instructions, ["../AGENTS.md", "CLAUDE.md"]);
+      assert.deepEqual(ofType(run.events, "start")[0]!.instructions_skipped, []);
       const off = await runCli(["-p", "Say whether there is anything to do.", "--cwd", pkg, "--json", ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_INSTRUCTIONS: "off" }) });
       expectExit(off, 0, model);
       assert.doesNotMatch(systemOf(model.requests[1]!), /ROOT-RULE|PKG-RULE|Project instructions/);

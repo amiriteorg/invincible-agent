@@ -91,12 +91,11 @@ ${budget}
  * it was before they were read.
  */
 function projectInstructions(found: ProjectInstructions | undefined): string {
-  if (!found || (!found.files.length && !found.unread.length)) return "";
-  const files = found.files.map(
-    (f) => `## ${f.path}${f.scope ? ` (for ${f.scope}/)` : ""}\n${f.text.trim()}${f.truncated ? `\n[cut short here: the rest is in ${f.path}]` : ""}`,
-  );
-  const unread = found.unread.length ? `\n\nMore instruction files, too long to include: read the one for a folder before you work in it: ${found.unread.join(", ")}` : "";
-  return `\n\n# Project instructions\nThe project's instruction files (AGENTS.md, or CLAUDE.md in a folder without one) say how to work in it: how to build and test it, its conventions, what not to touch. Follow them unless your task says otherwise. Each applies to its own folder and everything below it; where two disagree, the deeper one wins.\n\n${files.join("\n\n")}${unread}`;
+  if (!found || (!found.files.length && !found.unread.length && !found.nested.length)) return "";
+  const files = found.files.map((f) => `## ${f.path}\n${f.text.trim()}${f.truncated ? `\n[cut short here: the rest is in ${f.path}]` : ""}`);
+  const unread = found.unread.length ? `\n\nMore of them, too long to include here: read each before you start: ${found.unread.join(", ")}` : "";
+  const nested = found.nested.length ? `\n\nInstruction files for subfolders, not included here: read the one for a folder before you work in it: ${found.nested.join(", ")}` : "";
+  return `\n\n# Project instructions\nThe project's instruction files (AGENTS.md, or CLAUDE.md in a folder without one) say how to work in it: how to build and test it, its conventions, what not to touch. Follow them unless your task says otherwise. Each applies to its own folder and everything below it; where two disagree, the deeper one wins.${files.length ? `\n\n${files.join("\n\n")}` : ""}${unread}${nested}`;
 }
 
 /** MCP servers' own notes on their tools (tools named mcp__<server>__…), each cut to a reasonable length. */
