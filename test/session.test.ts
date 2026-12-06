@@ -109,6 +109,14 @@ describe("the system prompt", () => {
     assert.equal(cgroupCpuLimit(files({ "/sys/fs/cgroup/cpu/cpu.cfs_quota_us": "-1\n", "/sys/fs/cgroup/cpu/cpu.cfs_period_us": "100000\n" })), null);
     assert.equal(cgroupCpuLimit(files({})), null);
   });
+
+  it("asks for the task itself to be solved: no hunting for hidden tests, graders or published answers", () => {
+    // TB2 transcripts showed agents looking for the checker's files and for the answer online; documentation is fine.
+    assert.match(
+      session(stub(() => ({}))).system,
+      /^- Solve the task itself\. Don't search for hidden tests, graders or published answers to copy, and don't special-case code to pass a check\. Looking up documentation is fine\.$/m,
+    );
+  });
 });
 
 describe("the budget note", () => {
