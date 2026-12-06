@@ -224,6 +224,17 @@ switches a session to another of them between prompts: the same endpoint and key
 and price (as known, unless `--context-window` or `--max-output-tokens` set them for all), and its thinking blocks
 dropped where the new endpoint binds them. A model whose reasoning settings don't suit is refused, saying why. The
 choice is kept with the session, and a loaded one goes on with it while it is still offered.
+**Slash commands:** a session offers `/compact`, `/init` and `/review` with `available_commands_update`, just after
+`session/new` answers (and before `session/load` or `session/resume` does). A prompt whose first text starts with one
+runs it, the rest of that text being its input; any other text starting with `/` is an ordinary prompt. `/compact`
+compacts the conversation now, between prompts: what came before the model's last reply becomes one message (the
+requests, and the model's summary of the rest, keeping what the input names), and the reply stays as it was, so the
+next prompt follows it as usual. The agent replies with what it came to, and a `usage_update` gives the context's
+size after it (estimated, until the next model request gives it). A summary that fails leaves the conversation as it
+was. `/init` asks the model to write an AGENTS.md at the repository's root from what it finds there (or improve the
+one there), and `/review` to review the changes not committed yet (or the branch's commits, or what the input names)
+and report what it finds, changing nothing. The client is shown the prompt as typed; the model is given the request
+written out.
 Modes: `auto` (the default) asks nothing; `accept-edits` asks before commands; `ask` asks before
 edits and commands, through `session/request_permission` (Allow, Allow all of that kind for the session, Reject). A
 session's mode is set by `--mode`, by `_meta.mode` on `session/new`, or by `session/set_mode`. A file tool reaching
@@ -249,10 +260,10 @@ token can sit. A request that times out or is cancelled stops reading the stream
 
 Sessions are kept on disk, so a client can load one later with `session/load` (`initialize` says `loadSession:
 true`). Loading one shows the client the conversation again: the user's prompts, the replies, the tool calls with
-their results and the plan, as `session/update`s, then a `usage_update` with the session's total so far, before the
-answer. The model then carries on from it, and the cost from that total (unknown for a session an older version kept).
+their results and the plan, as `session/update`s, then a `usage_update` with the session's total so far, and its
+commands, before the answer. The model then carries on from it, and the cost from that total (unknown for a session an older version kept).
 `session/resume` opens one again in the same way without showing the conversation (the client already has it): only
-the `usage_update`. It takes a session that is already open, in the same folder, as it is.
+the `usage_update` and the commands. It takes a session that is already open, in the same folder, as it is.
 Its thinking blocks are left out, since the model reading the history now may not be the one that wrote it. A session loads in
 its own folder only, and not while it is open. Each session is one file, written after every prompt, readable by its
 owner only (mode 0600, in a 0700 folder): it holds command output and file contents, and its `usage` holds every

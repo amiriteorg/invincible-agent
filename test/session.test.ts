@@ -441,4 +441,48 @@ describe("a session", () => {
     assert.match(again, /request 9 y{10}/);
     assert.match(again, /1\. request 1\n/);
   });
+
+  it("compacts at the user's request: what came before the last reply is summarized and the reply kept; a failed summary changes nothing", async () => {
+    let refuse = false;
+    const provider = stub((r) => {
+      if (r.tools.length) return { text: `reply to ${String(r.messages.at(-1)!.content)}` };
+      if (refuse) throw new Error("summary refused");
+      return { text: "SUMMARY OF EARLIER WORK" };
+    });
+    const s = session(provider);
+    const signal = new AbortController().signal;
+    assert.equal(await s.compact(signal), null, "nothing to compact before a reply");
+    await s.run("request 1");
+    assert.equal(await s.compact(signal), null, "nor in one request and its reply");
+    assert.equal(provider.requests.length, 1, "and the model isn't asked");
+    await s.run("request 2");
+    const history = structuredClone(s.messages);
+    refuse = true;
+    await assert.rejects(s.compact(signal), /summary refused/);
+    assert.deepEqual(s.messages, history, "a summary that fails leaves the conversation as it was");
+    refuse = false;
+    const before = s.estimatedTokens();
+    const done = await s.compact(signal, "keep the numbers");
+    assert.deepEqual(done, { before, after: s.estimatedTokens(), summarized: 3 });
+    assert.match(String(provider.requests.at(-1)!.messages[0]!.content), /reply to request 1[\s\S]*keep the numbers/, "the summary keeps what the user asked");
+    assert.deepEqual(
+      s.messages.map((m) => m.role),
+      ["user", "assistant"],
+    );
+    const compacted = String(s.messages[0]!.content);
+    assert.match(compacted, /^\[The conversation so far was compacted at the user's request\.\]/);
+    assert.match(compacted, /1\. request 1\n\n2\. request 2\n/);
+    assert.match(compacted, /SUMMARY OF EARLIER WORK/);
+    assert.equal(s.messages[1]!.content, "reply to request 2", "the last reply, as it was");
+    assert.equal(await s.compact(signal), null, "compacted already, with nothing since");
+    await s.run("request 3");
+    assert.deepEqual(
+      provider.requests.at(-1)!.messages.map((m) => m.role),
+      ["user", "assistant", "user"],
+      "the next request follows the reply, as usual",
+    );
+    const running = s.run("request 4");
+    await assert.rejects(s.compact(signal), /only between runs/);
+    await running;
+  });
 });

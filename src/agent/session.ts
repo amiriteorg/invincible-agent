@@ -9,7 +9,7 @@
  *   or to say why it can't (again only after it has done more work);
  * - every tool result carries the remaining budget (turns, time);
  * - read-only calls of a turn run in parallel, everything else in order;
- * - the history is compacted before it outgrows the window, or when the provider says it has.
+ * - the history is compacted before it outgrows the window, when the provider says it has, or when the user asks.
  */
 import { addUsage, emptyUsage, promptTokens, ProviderError, type ChatMessage, type ModelResponse, type Provider, type Usage, type ImageBlock } from "../providers/types.ts";
 import { costOf, type Price } from "../providers/models.ts";
@@ -675,33 +675,73 @@ export class AgentSession {
     let start = keepFrom(this.messages, keepChars);
     const older = start === -1 ? this.messages.slice(0) : this.messages.slice(0, start);
     if (start === -1) start = this.messages.length;
-    // The first request (the task), and the latest ones, the one being worked on above all; the rest is summarized.
-    const requests = this.requests.length <= 6 ? this.requests : [this.requests[0]!, ...this.requests.slice(-5)];
     let summary: string | null = null;
     try {
-      const transcript = renderTranscript(older, this.estimator.chars(Math.min(budget * 0.6, 200_000)));
-      const response = await this.options.provider.complete(
-        { system: SUMMARY_SYSTEM, messages: [{ role: "user", content: summaryRequest(transcript) }], tools: [], signal },
-        {},
-      );
-      this.recordUsage(response.usage);
-      summary = response.text.trim() || null;
+      summary = await this.summarize(older, budget, signal);
     } catch (error) {
       if (signal.aborted) return;
       this.notice("compaction_failed", `The summary for compaction failed (${preview((error as Error).message, 200)}): dropping older turns instead.`);
     }
-    const asked = requests.map((r, i) => `${requests.length > 1 ? `${i + 1}. ` : ""}${truncateMiddle(r, 8000).text}`).join("\n\n");
-    const kept = this.messages.slice(start);
-    const content = [
+    this.replaceBefore(
+      start,
+      summary,
       "[The conversation so far was compacted to stay within the model's context window.]",
-      `The request${requests.length > 1 ? "s" : ""}:\n${asked}`,
-      summary ? `Summary of the work so far:\n${summary}` : `${plural(older.length, "earlier message")} were dropped without a summary. Check the current state of the files before continuing.`,
-      kept.length ? "The latest turns follow. Continue the task from where it stands." : "Continue the task from where it stands.",
-    ].join("\n\n");
-    this.messages.splice(0, this.messages.length, { role: "user", content }, ...kept);
-    this.historyEdited();
+      start < this.messages.length ? "The latest turns follow. Continue the task from where it stands." : "Continue the task from where it stands.",
+    );
     this.counters.compactions++;
     this.notice("compaction", `Context at about ${formatInt(before)} of ${formatInt(budget)} tokens: summarized ${plural(older.length, "older message")} (now about ${formatInt(this.estimatedTokens())}).`);
+  }
+
+  /**
+   * Compacts the conversation now, between runs, at the user's request (ACP's /compact): what came before the model's
+   * last reply is summarized, and the reply kept, so the next request follows it as usual. Null when there is nothing
+   * to compact (no reply yet, or one request and its reply). A summary that fails, or is empty, leaves the
+   * conversation as it was, and throws.
+   */
+  async compact(signal: AbortSignal, focus = ""): Promise<{ before: number; after: number; summarized: number } | null> {
+    if (this.running) throw new Error("A session compacts its conversation only between runs.");
+    let last = this.messages.length - 1;
+    while (last > 0 && this.messages[last]!.role !== "assistant") last--;
+    if (last < 2) return null;
+    this.running = true;
+    try {
+      const before = this.estimatedTokens();
+      const older = this.messages.slice(0, last);
+      const summary = await this.summarize(older, Math.max(8_000, this.options.contextWindow - this.options.reserveTokens), signal, focus);
+      if (!summary) throw new Error("the model's summary was empty");
+      this.replaceBefore(last, summary, "[The conversation so far was compacted at the user's request.]", "Your last reply follows, then the user's next request.");
+      return { before, after: this.estimatedTokens(), summarized: older.length };
+    } finally {
+      this.running = false;
+    }
+  }
+
+  /** The model's summary of `older`, for compaction (its request counted with the others); null if it gave none. */
+  private async summarize(older: readonly ChatMessage[], budget: number, signal: AbortSignal, focus = ""): Promise<string | null> {
+    const transcript = renderTranscript(older, this.estimator.chars(Math.min(budget * 0.6, 200_000)));
+    const response = await this.options.provider.complete(
+      { system: SUMMARY_SYSTEM, messages: [{ role: "user", content: summaryRequest(transcript, focus) }], tools: [], signal },
+      {},
+    );
+    this.recordUsage(response.usage);
+    return response.text.trim() || null;
+  }
+
+  /**
+   * Replaces the messages before `start` with one: `why`, the requests, the summary of those messages, and `next`,
+   * what follows it. The requests are the first one (the task) and the latest ones, the one being worked on above all.
+   */
+  private replaceBefore(start: number, summary: string | null, why: string, next: string): void {
+    const requests = this.requests.length <= 6 ? this.requests : [this.requests[0]!, ...this.requests.slice(-5)];
+    const asked = requests.map((r, i) => `${requests.length > 1 ? `${i + 1}. ` : ""}${truncateMiddle(r, 8000).text}`).join("\n\n");
+    const content = [
+      why,
+      `The request${requests.length > 1 ? "s" : ""}:\n${asked}`,
+      summary ? `Summary of the work so far:\n${summary}` : `${plural(start, "earlier message")} were dropped without a summary. Check the current state of the files before continuing.`,
+      next,
+    ].join("\n\n");
+    this.messages.splice(0, start, { role: "user", content });
+    this.historyEdited();
   }
 
   /**
