@@ -16,7 +16,8 @@ git clone https://github.com/amiriteorg/invincible-agent.git /srv/invincible-ben
 cd /srv/invincible-bench/rig
 git checkout <rig commit from the result you are reproducing>
 bench/setup-ultra.sh --prefetch-images       # idempotent; seconds once done. The 89 task images
-                                             # are 48 GB to download, ~115 GB on disk.
+                                             # are 48 GB (~115 GB on disk); pulls are throttled
+                                             # to spare Docker Hub's quota, ~3 hours in all.
 
 # One line, the API key, mode 600. run.sh reads it into the run's environment and nowhere else.
 install -d -m 700 /root/invincible-bench/keys
@@ -123,20 +124,21 @@ working tree committed here; each record's `rig_commit` shows Ultra's checkout b
 - **Oracle**, `run.sh oracle none --tasks 5`: 5/5, 6 min 51 s. The rig, Harbor and the task images
   work end to end.
 - **Smoke comparison**, `compare.sh deepseek/deepseek-flash --tasks 5` (a Sunday, so off-peak
-  prices), the first five tasks of the fixed order:
+  prices), the first five tasks of the fixed order. Invincible-agent (0.1.0, `efcc90a`, built from
+  `main`) ran the same tasks the same way an hour later, once its CLI had landed:
 
-| Task | terminus-2 | claude-code | opencode | goose | droid | dsh |
-|---|---|---|---|---|---|---|
-| crack-7z-hash | pass | pass | pass | pass | pass | pass |
-| fix-git | pass | pass | pass | pass | pass | pass |
-| pytorch-model-cli | fail | fail | fail | fail | fail | fail |
-| pytorch-model-recovery | pass | pass | pass | pass | pass | pass |
-| torch-pipeline-parallelism | pass | pass | pass | pass | pass | fail |
-| **Passed** | **4/5** | **4/5** | **4/5** | **4/5** | **4/5** | **3/5** |
-| Input tokens (cached) | 0.54M (0.47M) | 2.04M (1.94M) | 2.45M (2.41M) | 1.03M (0.98M) | 3.61M (3.53M) | 1.94M (1.85M) |
-| Output tokens | 242k | 68k | 76k | 49k | 99k | 142k |
-| Cost | $0.16 | $0.06 | $0.06 | $0.04 | $0.08 | $0.10 |
-| Wall time, one task at a time | 26 min | 15 min | 20 min | 14 min | 22 min | 28 min |
+| Task | terminus-2 | claude-code | opencode | goose | droid | dsh | invincible-agent |
+|---|---|---|---|---|---|---|---|
+| crack-7z-hash | pass | pass | pass | pass | pass | pass | pass |
+| fix-git | pass | pass | pass | pass | pass | pass | pass |
+| pytorch-model-cli | fail | fail | fail | fail | fail | fail | fail |
+| pytorch-model-recovery | pass | pass | pass | pass | pass | pass | pass |
+| torch-pipeline-parallelism | pass | pass | pass | pass | pass | fail | pass |
+| **Passed** | **4/5** | **4/5** | **4/5** | **4/5** | **4/5** | **3/5** | **4/5** |
+| Input tokens (cached) | 0.54M (0.47M) | 2.04M (1.94M) | 2.45M (2.41M) | 1.03M (0.98M) | 3.61M (3.53M) | 1.94M (1.85M) | 1.40M (1.35M) |
+| Output tokens | 242k | 68k | 76k | 49k | 99k | 142k | 64k |
+| Cost | $0.16 | $0.06 | $0.06 | $0.04 | $0.08 | $0.10 | $0.05 |
+| Wall time, one task at a time | 26 min | 15 min | 20 min | 14 min | 22 min | 28 min | 16 min |
 
 Five tasks separate nothing; they show every harness reaching the same model and finishing
 tasks, and what each spends. Droid's first run (`smoke-20261206__droid…`, 2/5) hit an adapter bug, since
@@ -158,9 +160,10 @@ every task running to its timeout, at the same token rate.
 | goose | 1.6 h | $1.28 | $2.56 | 10.6 h, $20.55 |
 | dsh | 3.5 h | $3.42 | $6.85 | 10.7 h, $22.64 |
 | droid | 2.5 h | $2.72 | $5.43 | 10.9 h, $28.58 |
+| invincible-agent | 1.9 h | $1.64 | $3.29 | 10.6 h, $21.61 |
 
-All six one after another: about 15 hours and $17 (off-peak) to $33 (peak), within a ceiling of
-about 65 hours and $166. Expect more than the projection, not less: the smoke tasks were ones most
+All seven one after another: about 17 hours and $18 (off-peak) to $37 (peak), within a ceiling
+of about 75 hours and $188. Expect more than the projection, not less: the smoke tasks were ones most
 harnesses solved quickly, and the full set's hard tasks keep agents busy longer. For scale,
 tbench.ai lists $0.2k for Claude Code + DeepSeek V4.1 Flash at max effort on Terminal-Bench 4.1
 (66 tasks, 5 attempts each with its `-k 5`), roughly $0.45-0.75 a trial; the ceiling here is
