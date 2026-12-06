@@ -581,6 +581,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       images: settings.images,
       serverInstructions,
       ...(config.instructions ? { instructions: findInstructions(cwd) } : {}),
+      ...(config.blockRules.length ? { blockRules: config.blockRules } : {}),
       sink: bridge(s),
       // Kept as each tool call starts and ends, so an agent stopped mid-prompt loses no finished work.
       onCheckpoint: () => persist(s, true),

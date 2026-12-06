@@ -24,6 +24,10 @@ export interface ShellLine {
   bare: string[][];
   /** Files read with `<`. */
   inputs: ShellWord[];
+  /** The bodies of its heredocs. */
+  heredocs: string[];
+  /** The command lines of its substitutions in double quotes ("$(…)", "`…`"); those outside quotes are in `commands`. */
+  scripts: string[];
   /** Output to a file: `>`, `>>`, `>|`, `<>`, `&>`, `>&file`; not to /dev/null or another descriptor. */
   writes: boolean;
   /** A command or process substitution, $(…), `…`, <(…), >(…), here or in a heredoc that expands. */
@@ -56,9 +60,25 @@ function delimiter(command: string, i: number): { tag: string; quoted: boolean; 
   return { tag, quoted, end: j - 1 };
 }
 
+/** The index of the ")" that closes the "(" at `open`, quoted text and nested parentheses skipped over; -1 if none. */
+function closing(command: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < command.length; i++) {
+    const c = command[i]!;
+    if (c === "\\") i++;
+    else if (c === "'" || c === '"') {
+      const end = command.indexOf(c, i + 1);
+      if (end < 0) return -1;
+      i = end;
+    } else if (c === "(") depth++;
+    else if (c === ")" && --depth === 0) return i;
+  }
+  return -1;
+}
+
 /** Splits a command line into its simple commands, noting what a reader can't do. */
 export function readLine(command: string): ShellLine {
-  const line: ShellLine = { commands: [], bare: [], inputs: [], writes: false, substitutes: false, expands: false, background: false, unclosed: false };
+  const line: ShellLine = { commands: [], bare: [], inputs: [], heredocs: [], scripts: [], writes: false, substitutes: false, expands: false, background: false, unclosed: false };
   let words: ShellWord[] = [];
   // Set in the closures below, so declared without narrowing to its first value.
   let word = null as ShellWord | null;
@@ -90,15 +110,18 @@ export function readLine(command: string): ShellLine {
   /** Past the newline at `i`: the bodies of the heredocs started on that line, to their delimiters. */
   const skipHeredocs = (i: number): number => {
     for (const { tag, quoted, strip } of heredocs) {
+      const body: string[] = [];
       for (;;) {
         const end = command.indexOf("\n", i + 1);
         const text = command.slice(i + 1, end < 0 ? command.length : end);
         i = end < 0 ? command.length : end;
         if ((strip ? text.replace(/^\t+/, "") : text) === tag || end < 0) break;
+        body.push(text);
         // An unquoted delimiter: the body is expanded, substitutions run.
         if (!quoted && /`|\$\(/.test(text)) line.substitutes = true;
         else if (!quoted && text.includes("$")) line.expands = true;
       }
+      line.heredocs.push(body.join("\n"));
     }
     heredocs.length = 0;
     return i;
@@ -127,8 +150,23 @@ export function readLine(command: string): ShellLine {
           bare += "_";
           continue;
         }
-        if (d === "`" || (d === "$" && command[j + 1] === "(")) line.substitutes = true;
-        else if (d === "$") line.expands = true;
+        // A substitution in double quotes ("$(…)", "`…`"): its commands run, so they are read too (line.scripts).
+        if ((d === "$" && command[j + 1] === "(") || d === "`") {
+          line.substitutes = true;
+          let end: number;
+          if (d === "$") end = closing(command, j + 1);
+          else for (end = j + 1; end < command.length && command[end] !== "`"; end += command[end] === "\\" ? 2 : 1);
+          if (end < 0 || end >= command.length) {
+            line.unclosed = true;
+            end = command.length - 1;
+          }
+          line.scripts.push(command.slice(j + (d === "$" ? 2 : 1), end));
+          text += command.slice(j, end + 1);
+          bare += d + "_".repeat(end - j);
+          j = end;
+          continue;
+        }
+        if (d === "$") line.expands = true;
         text += d;
         bare += d === "$" || d === "`" ? d : "_";
       }
@@ -350,3 +388,115 @@ export function insideRoot(command: string, cwd: string, rootPath: string): bool
     return words.every((word) => dirs.every((dir) => argInside(word, dir, root)));
   });
 }
+
+/** Programs that run the command after them, and which of their options take a value (the next word). */
+const WRAPPERS: Record<string, readonly string[]> = {
+  sudo: ["-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U", "-T", "--user", "--group", "--host", "--prompt", "--close-from", "--chdir", "--role", "--type", "--other-user", "--command-timeout"],
+  doas: ["-u", "-C"],
+  env: ["-u", "-C", "-S", "--unset", "--chdir", "--split-string"],
+  command: [],
+  builtin: [],
+  exec: ["-a"],
+  nohup: [],
+  nice: ["-n", "--adjustment"],
+  timeout: ["-s", "-k", "--signal", "--kill-after"],
+  stdbuf: ["-i", "-o", "-e", "--input", "--output", "--error"],
+  ionice: ["-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid"],
+  xargs: ["-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--eof", "--replace", "--max-lines", "--max-args", "--max-procs", "--max-chars", "--process-slot-var"],
+  watch: ["-n", "--interval"],
+  time: ["-f", "-o", "--format", "--output"],
+};
+/** Words that start a command without being it. */
+const RESERVED = new Set(["if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}"]);
+/** git's own options before its subcommand that take a value. */
+const GIT_VALUES = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish"]);
+
+/** The command words run: assignments, reserved words and wrappers taken off, the program's folder too, git's own options. */
+function unwrap(words: readonly string[]): string[] {
+  let w = [...words];
+  for (let guard = 0; guard < 20 && w.length; guard++) {
+    const first = w[0]!;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(first) || RESERVED.has(first)) {
+      w = w.slice(1);
+      continue;
+    }
+    const name = first.slice(first.lastIndexOf("/") + 1);
+    if (!Object.hasOwn(WRAPPERS, name)) {
+      w = [name, ...w.slice(1)];
+      break;
+    }
+    const values = WRAPPERS[name]!;
+    let i = 1;
+    for (; i < w.length; i++) {
+      const arg = w[i]!;
+      if (arg === "--") {
+        i++;
+        break;
+      }
+      if (name === "env" && /^[A-Za-z_][A-Za-z0-9_]*=/.test(arg)) continue;
+      if (!arg.startsWith("-") || arg === "-") break;
+      if (values.includes(arg)) i++;
+    }
+    // timeout's duration comes before its command.
+    if (name === "timeout") i++;
+    w = w.slice(i);
+  }
+  if (w[0] !== "git") return w;
+  let i = 1;
+  while (i < w.length && w[i]!.startsWith("-")) i += GIT_VALUES.has(w[i]!) ? 2 : 1;
+  return ["git", ...w.slice(i)];
+}
+
+/**
+ * Every command a command line runs, as words (unwrap): those it runs itself, and, three levels deep at most, those
+ * of a script given to a shell (sh -c '…', a heredoc fed to one), to eval, or to find -exec.
+ */
+export function commandsIn(command: string, depth = 0): string[][] {
+  const line = readLine(command);
+  const found: string[][] = [];
+  const visit = (words: readonly string[]): void => {
+    const w = unwrap(words);
+    if (!w.length) return;
+    found.push(w);
+    if (depth >= 3) return;
+    const [name, ...args] = w;
+    if (SHELLS.has(name!)) {
+      const c = args.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a));
+      if (c >= 0 && args[c + 1] !== undefined) found.push(...commandsIn(args[c + 1]!, depth + 1));
+    } else if (name === "eval") {
+      found.push(...commandsIn(args.join(" "), depth + 1));
+    } else if (name === "find") {
+      args.forEach((arg, i) => {
+        if (!/^-(exec|execdir|ok|okdir)$/.test(arg)) return;
+        const end = args.findIndex((a, j) => j > i && (a === ";" || a === "+"));
+        visit(args.slice(i + 1, end < 0 ? undefined : end));
+      });
+    }
+  };
+  for (const words of line.commands) visit(words);
+  if (depth < 3) {
+    for (const script of line.scripts) found.push(...commandsIn(script, depth + 1));
+    if (line.commands.some((words) => SHELLS.has(unwrap(words)[0] ?? ""))) {
+      for (const body of line.heredocs) found.push(...commandsIn(body, depth + 1));
+    }
+  }
+  return found;
+}
+
+/**
+ * The rule (INVINCIBLE_AGENT_BLOCK) a command line breaks, or null: a rule's words are a command's first words, as
+ * commandsIn finds them ("git push" blocks `sudo git -C x push`, not `git log --grep push`). A guard against
+ * mistakes, not a sandbox: a script written to a file, or a command built at run time, gets past it.
+ */
+export function blockedBy(command: string, rules: readonly (readonly string[])[]): string | null {
+  if (!rules.length) return null;
+  for (const words of commandsIn(command)) {
+    for (const rule of rules) if (rule.length <= words.length && rule.every((word, i) => words[i] === word)) return rule.join(" ");
+  }
+  return null;
+}
+
+/** What the model is told of a command a rule blocks. */
+export const blockedNote = (rule: string): string =>
+  `This command is blocked by the rule "${rule}" (INVINCIBLE_AGENT_BLOCK). Don't run it, nor anything that does the same another way: do the rest of the task, and say what you couldn't do and why.`;

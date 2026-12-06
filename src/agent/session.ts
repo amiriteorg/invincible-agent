@@ -67,6 +67,8 @@ export interface SessionOptions {
    * start, and after each one ends. snapshot() then closes the turn, the calls not done marked interrupted.
    */
   onCheckpoint?: () => void;
+  /** Commands refused whatever the mode (INVINCIBLE_AGENT_BLOCK). */
+  blockRules?: readonly (readonly string[])[];
 }
 
 export interface RunOptions {
@@ -695,6 +697,7 @@ export class AgentSession {
         callId: p.id,
         ...(deadline !== undefined ? { deadline } : {}),
         ...(this.options.images ? { images: true } : {}),
+        ...(this.options.blockRules?.length ? { blockRules: this.options.blockRules } : {}),
         onPlan: (items) => this.options.sink.emit({ type: "plan", turn: this.turn, items }),
       };
       try {

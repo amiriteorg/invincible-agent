@@ -58,6 +58,8 @@ export interface AgentConfig {
   passEnv: string[];
   /** MCP servers for a headless run (--mcp-config). */
   mcpServers: McpServerConfig[];
+  /** Commands refused in every mode (INVINCIBLE_AGENT_BLOCK): each rule the words a command starts with. */
+  blockRules: string[][];
   /** Where ACP sessions are kept for session/load (INVINCIBLE_AGENT_SESSIONS), or null for none. */
   sessionsDir: string | null;
   /** Kept sessions not written to in this many days are removed when ACP starts; 0 keeps them all. */
@@ -301,6 +303,10 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     hiddenEnv,
     passEnv,
     mcpServers,
+    blockRules: (env.INVINCIBLE_AGENT_BLOCK ?? "")
+      .split(",")
+      .map((rule) => rule.trim().split(/\s+/).filter(Boolean))
+      .filter((rule) => rule.length > 0),
     sessionsDir: sessionsDir(env),
     sessionsKeepDays,
   };

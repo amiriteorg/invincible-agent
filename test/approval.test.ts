@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { insideRoot, readLine, readsOnly } from "../src/tools/approval.ts";
+import { blockedBy, insideRoot, readLine, readsOnly } from "../src/tools/approval.ts";
 import { tempDir } from "./helpers/run.ts";
 
 describe("shell commands graded for approval", () => {
@@ -90,6 +90,33 @@ describe("shell commands graded for approval", () => {
     ]) {
       assert.equal(readsOnly(command), false, command);
     }
+  });
+
+  it("are blocked by a rule naming their program and first words, through wrappers, sh -c, eval, find -exec and git's own options", () => {
+    const rules = [["git", "push"], ["npm", "publish"], ["rm"]];
+    for (const [command, rule] of [
+      ["git push origin main", "git push"],
+      ["sudo -u root git -C repo -c a=b push", "git push"],
+      ["cd x && /usr/bin/git push", "git push"],
+      ["FOO=1 nice -n 5 git push", "git push"],
+      ["timeout -s KILL 10 git push", "git push"],
+      ["bash -lc 'npm publish --tag next'", "npm publish"],
+      ["eval git push", "git push"],
+      ["find . -name x -exec rm {} \\;", "rm"],
+      ["ls | xargs -0 -n 1 rm", "rm"],
+      ["echo $(git push)", "git push"],
+      ["if true; then git push; fi", "git push"],
+      ["bash <<EOF\ngit push\nEOF", "git push"],
+      [`echo "pushed: $(git push)"`, "git push"],
+      ['echo "`npm publish`"', "npm publish"],
+      [`echo "$(echo "$(git push)")"`, "git push"],
+    ] as const) {
+      assert.equal(blockedBy(command, rules), rule, command);
+    }
+    for (const command of ["git log --grep push", "git pushx", "echo git push", "grep -r 'npm publish' .", "cat <<EOF\ngit push\nEOF", "npm run publish", "printf rm"]) {
+      assert.equal(blockedBy(command, rules), null, command);
+    }
+    assert.equal(blockedBy("rm -rf x", []), null, "no rules, nothing blocked");
   });
 
   it("stay inside the working directory: every path a reader names resolves there, links followed", () => {

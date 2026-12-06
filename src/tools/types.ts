@@ -66,6 +66,8 @@ export interface ToolContext {
   deadline?: number;
   /** The model takes images: the read tool shows it an image file. */
   images?: boolean;
+  /** Commands refused whatever the mode (INVINCIBLE_AGENT_BLOCK): each rule the words a command starts with. */
+  blockRules?: readonly (readonly string[])[];
   /** The plan changed (ACP shows it). */
   onPlan?(items: PlanItem[]): void;
 }

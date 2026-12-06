@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { formatDuration, preview } from "../util/text.ts";
-import { insideRoot, readsOnly } from "./approval.ts";
+import { blockedBy, blockedNote, insideRoot, readsOnly } from "./approval.ts";
 import { applyPatch } from "./patch.ts";
 import { patchInCommand } from "./patch-apply.ts";
 import { MAX_COMMAND_OUTPUT, type CommandResult } from "./shell.ts";
@@ -202,6 +202,8 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
       // agent applies the patch itself, asking about each file as an edit.
       const patch = patchInCommand(command);
       if (patch) return applyPatch(patch.text, ctx, patch.cd ? resolve(ctx.shell.cwd, patch.cd) : ctx.shell.cwd);
+      const rule = blockedBy(command, ctx.blockRules ?? []);
+      if (rule) return fail(blockedNote(rule));
       // A command that can only read, inside the working directory: accept-edits mode runs it without asking.
       const readOnly = readsOnly(command) && (ctx.allowOutside || insideRoot(command, ctx.shell.cwd, ctx.root));
       const allowed = await ctx.permissions.ask("command", { toolCallId: ctx.callId, title: `Run ${preview(command, 200)}`, toolKind: "execute", rawInput: args, ...(readOnly ? { readOnly } : {}) });

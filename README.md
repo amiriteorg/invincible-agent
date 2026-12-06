@@ -121,6 +121,14 @@ request whose prompt is over 100K tokens (cache reads and writes included) on it
 In ACP mode, `INVINCIBLE_AGENT_SESSIONS` is where sessions are kept for `session/load` (`off` for nowhere), and
 `INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS` how long one not written to is kept (30 days; `0` forever).
 
+**Blocked commands:** `INVINCIBLE_AGENT_BLOCK="git push,npm publish,rm"` names commands refused in every mode, headless
+runs and ACP alike: the tool tells the model so, and it goes on without them. A rule is the words a command starts
+with, once `sudo`, `env`, `nice`, `timeout`, `xargs` and the like, the program's folder, and git's own options are taken
+off: `git push` blocks `sudo git -C repo push`, not `git log --grep push`. Rules hold inside `sh -c '…'`, `eval`,
+`find -exec`, a heredoc fed to a shell, a terminal's command, and each line typed into a terminal. They guard against
+mistakes, and are not a sandbox: a script written to a file and run, or a command put together at run time, gets past
+them.
+
 ## The contract
 
 Benchmarks and Invincible Wrangler rely on this; it changes only by adding.

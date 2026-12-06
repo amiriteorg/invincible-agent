@@ -4,6 +4,7 @@
  * password, a confirmation, ssh), a VM's console.
  */
 import { formatDuration, preview, truncateMiddle } from "../../util/text.ts";
+import { blockedBy, blockedNote } from "../approval.ts";
 import { fail, ok, type Tool, type ToolContext } from "../types.ts";
 import { describeInput, keyBytes, textToBytes } from "./keys.ts";
 import type { PtySession, WaitOutcome } from "./pty.ts";
@@ -110,6 +111,8 @@ export const terminalStartTool: Tool = {
       return fail("No terminal can be opened here: this system has neither util-linux script, BSD script nor python3's pty module. Use bash, with the program's non-interactive options.");
     }
     const command = typeof args.command === "string" ? args.command : "";
+    const rule = blockedBy(command, ctx.blockRules ?? []);
+    if (rule) return fail(blockedNote(rule));
     const allowed = await ctx.permissions.ask("command", { toolCallId: ctx.callId, title: `Start a terminal: ${preview(command || "interactive shell", 200)}`, toolKind: "execute", rawInput: args });
     if (!allowed) return fail("The user declined to start this terminal. Don't start it again; choose another approach or explain what you need.");
     let session: PtySession;
@@ -202,6 +205,11 @@ export const terminalSendTool: Tool = {
     const input = typeof args.input === "string" ? args.input : "";
     if (input) {
       if (session.done) return fail(`${session.id} has exited; it takes no more input.\n${renderTerminal(session)}`);
+      // Each line typed (to Enter) as a command a shell may run: a rule holds there too.
+      for (const typed of textToBytes(input, false).split(/[\r\n]/)) {
+        const rule = blockedBy(typed.replace(/[\x00-\x1f\x7f]/g, ""), ctx.blockRules ?? []);
+        if (rule) return fail(`${blockedNote(rule)}\n${renderTerminal(session)}`);
+      }
       const allowed = await ctx.permissions.ask("command", { toolCallId: ctx.callId, title: `Type into ${session.id}: ${preview(describeInput(input), 200)}`, toolKind: "execute", rawInput: args });
       if (!allowed) return fail("The user declined this input. Don't send it again; choose another approach or explain what you need.");
     }
