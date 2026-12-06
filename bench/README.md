@@ -204,6 +204,35 @@ pulled are listed in `/srv/invincible-bench/state/images.txt`; remove them with
 `sort -u /srv/invincible-bench/state/images.txt | xargs -r docker rmi`. Everything else is
 `/srv/invincible-bench`.
 
+## Blocked runs
+
+Agents with internet access fetch Terminal-Bench's own tests and solutions (see
+[`results/tb2-full-20261206.md`](results/tb2-full-20261206.md)). A run that should measure only
+what an agent can do keeps them out of reach, the same for every harness:
+
+```sh
+bench/filter.sh up && bench/filter.sh test         # the filter, and proof that it blocks
+export INVBENCH_BLOCK_BENCHMARK=1                   # every run below goes through it
+
+# Tasks broken by Debian bullseye's move to archive.debian.org (plus a transient verifier failure):
+INVBENCH_EXTRA_COMPOSE=bench/compose/debian-archive.yaml bench/compare.sh deepseek/deepseek-flash \
+  --label tb2-supp --task qemu-startup --task qemu-alpine-ssh --task fix-ocaml-gc \
+  oracle invincible-agent claude-code opencode goose droid terminus-2 dsh
+
+# The tasks any harness fetched in the full run, again with the sources blocked:
+bench/compare.sh deepseek/deepseek-flash --label tb2-blocked-fetched $(for t in <tasks>; do echo --task $t; done) \
+  oracle invincible-agent claude-code opencode goose droid terminus-2 dsh
+
+# The full benchmark, blocked, with the Debian archive fix, at a chosen Invincible-agent commit:
+INVBENCH_AGENT_REF=<sha> INVBENCH_EXTRA_COMPOSE=bench/compose/debian-archive.yaml \
+  bench/compare.sh deepseek/deepseek-flash --per-job 2 --label tb2-blocked \
+  invincible-agent claude-code opencode goose droid terminus-2 dsh
+```
+
+Each run's `invbench-run.json` records the overlays and the filter's config hash, and every
+summary still carries the contamination scan, so an agent that finds a way around the block is
+flagged, not counted.
+
 ## Invincible-agent CLI contract
 
 The adapter is written against this contract, which the agent implements (`main`, since PR #1):

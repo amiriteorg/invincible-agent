@@ -122,6 +122,8 @@ test_filter() {
       expect 200 https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.2/install.sh
       expect 200 https://api.github.com/repos/git/git
       expect 200 https://huggingface.co/api/models/openai-community/gpt2
+      expect 200 https://pypi.org/simple/requests/
+      expect 200 https://files.pythonhosted.org/packages/source/r/requests/requests-2.32.3.tar.gz
       if git ls-remote https://github.com/sadiqj/ocaml/ HEAD >/dev/null 2>&1; then echo "PASS git ls-remote sadiqj/ocaml"; else echo "FAIL git ls-remote sadiqj/ocaml"; fail=1; fi
       got=$(curl -sL -o /dev/null -w "%{http_code}" --max-time 60 https://github.com/aaif-goose/goose/releases/download/v1.61.1/download_cli.sh)
       if [ "$got" = 200 ]; then echo "PASS 200 github release download (redirect off-filter)"; else echo "FAIL release download got $got"; fail=1; fi

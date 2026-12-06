@@ -11,7 +11,8 @@
 #   --task NAME        run this task; repeatable, replaces --tasks
 #   --concurrency C    tasks at once, 1..4 (default and host maximum: 4)
 #   --job-name NAME    Harbor job name (default: <UTC time>__<harness>__<model>__<tasks>)
-#   --agent-ref REF    invincible-agent only: git ref of amiriteorg/invincible-agent to build (default: main)
+#   --agent-ref REF    invincible-agent only: git ref of amiriteorg/invincible-agent to build
+#                      (default: $INVBENCH_AGENT_REF, else main)
 #   --agent-package F  invincible-agent only: install this npm tarball instead of building --agent-ref
 #   --dry-run          resolve the job and the model routing; start nothing
 #   --no-wait          exit 75 instead of waiting while a CI job runs
@@ -55,7 +56,7 @@ if [[ $# -ge 1 && ( $1 == -h || $1 == --help ) ]]; then usage; exit 0; fi
 [[ $# -ge 2 ]] || { usage >&2; exit 2; }
 HARNESS=$1 MODEL=$2
 shift 2
-TASKS="" CONCURRENCY=$MAX_CONCURRENCY JOB_NAME="" AGENT_REF="main" AGENT_PACKAGE="" DRY_RUN=0 WAIT=1
+TASKS="" CONCURRENCY=$MAX_CONCURRENCY JOB_NAME="" AGENT_REF="${INVBENCH_AGENT_REF:-main}" AGENT_PACKAGE="" DRY_RUN=0 WAIT=1
 TASK_NAMES=() EXTRA=()
 while [[ $# -gt 0 ]]; do
   case $1 in

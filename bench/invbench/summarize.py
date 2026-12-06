@@ -29,6 +29,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from invbench.contamination import scan_job
+
 SCHEMA = "invincible-bench/run-summary@1"
 DEFAULT_PRICES = Path(__file__).resolve().parent.parent / "prices.json"
 
@@ -276,6 +278,10 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
     finished = parse_ts(job_result.get("finished_at"))
     wall = (finished - started).total_seconds() if started and finished else None
     gate_sec, gate_holds = _gate_closed_sec(job_dir / "ci-gate.jsonl")
+    scan = scan_job(job_dir)
+    fetched = {t["task"]: t["grade"] for t in scan["detail"] if t["fetch"]}
+    for t in trials:
+        t["benchmark_fetch"] = fetched.get(t["task"])
 
     def total(key: str) -> int | None:
         values = [t[key] for t in with_tokens if t[key] is not None]
@@ -346,6 +352,14 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
             "agent_sec_median": round(statistics.median(agent_secs), 1) if agent_secs else None,
         },
         "errors": dict(errors.most_common()),
+        "contamination": {
+            "scanner": "invbench.contamination",
+            "passed_adjusted": scan["passed_adjusted"],
+            "passed_adjusted_grade_a": scan["passed_adjusted_grade_a"],
+            "passed_with_fetch": scan["passed_with_fetch"],
+            "failed_with_fetch": scan["failed_with_fetch"],
+            "mention_only": scan["mention_only"],
+        },
         "trials": sorted(trials, key=lambda t: t["task"] or ""),
     }
 
@@ -353,10 +367,20 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
 # --------------------------------------------------------------------------- rendering
 
 HEADER = (
-    "| Date (UTC) | Harness | Version | Model | Tasks | Pass rate | Errors "
-    "| Input tok (cached) | Output tok | Cost | Wall time |\n"
-    "|---|---|---|---|---|---|---|---|---|---|---|\n"
+    "| Date (UTC) | Harness | Version | Model | Tasks | Pass rate | Adjusted: any fetch / grade A "
+    "| Errors | Input tok (cached) | Output tok | Cost | Wall time |\n"
+    "|---|---|---|---|---|---|---|---|---|---|---|---|\n"
 )
+
+
+def _adjusted(s: dict[str, Any]) -> str:
+    """Passes with trials that fetched the benchmark's sources counted as failures."""
+    c = s.get("contamination")
+    if not c:
+        return "not scanned"
+    if c["passed_adjusted"] == s["tasks"]["passed"]:
+        return "no fetches"
+    return f"{c['passed_adjusted']} / {c['passed_adjusted_grade_a']}"
 
 
 def _row(s: dict[str, Any], link: str | None = None) -> str:
@@ -371,7 +395,7 @@ def _row(s: dict[str, Any], link: str | None = None) -> str:
     return (
         f"| {s.get('date_utc') or 'n/a'} | {harness} | {s.get('harness_version') or 'n/a'} "
         f"| {s.get('model') or 'none'} | {s['tasks']['n']} "
-        f"| {fmt_rate(s['tasks']['passed'], s['tasks']['n'])} | {s['tasks']['errored']} "
+        f"| {fmt_rate(s['tasks']['passed'], s['tasks']['n'])} | {_adjusted(s)} | {s['tasks']['errored']} "
         f"| {fmt_int(tok['input_total'])}{cached}{coverage} | {fmt_int(tok['output'])} "
         f"| {fmt_usd(s['cost_usd']['computed'])} | {fmt_duration(s['time']['wall_sec'])} |\n"
     )
@@ -399,19 +423,28 @@ def render_markdown(s: dict[str, Any]) -> str:
         f"- CI gate: {s['time']['ci_gate_holds']} trial starts held, gate closed "
         f"{fmt_duration(s['time']['ci_gate_closed_sec'])} of the wall time.\n",
     ]
+    c = s.get("contamination")
+    if c and c["passed_with_fetch"]:
+        out.append(
+            f"- Contamination: {len(c['passed_with_fetch'])} passed trials fetched the benchmark's own "
+            f"sources ({', '.join(c['passed_with_fetch'])}); counted as failures that is "
+            f"{c['passed_adjusted']} passed ({c['passed_adjusted_grade_a']} counting grade A only). "
+            "Grades: A tests, solutions, listings, clones; B task documents (invbench.contamination).\n"
+        )
     if s["errors"]:
         out.append(
             "- Errors: " + ", ".join(f"{k} × {v}" for k, v in s["errors"].items()) + ".\n"
         )
     out += [
         "\n## Per task\n\n",
-        "| Task | Reward | Agent time | Input tok (cached) | Output tok | Cost | Error |\n",
-        "|---|---|---|---|---|---|---|\n",
+        "| Task | Reward | Fetched the benchmark | Agent time | Input tok (cached) | Output tok | Cost | Error |\n",
+        "|---|---|---|---|---|---|---|---|\n",
     ]
     for t in s["trials"]:
         cached = "" if t["n_cache_tokens"] is None else f" ({fmt_int(t['n_cache_tokens'])})"
         out.append(
             f"| {t['task']} | {t['reward'] if t['reward'] is not None else 'n/a'} "
+            f"| {t.get('benchmark_fetch') or ''} "
             f"| {fmt_duration(t['agent_sec'])} | {fmt_int(t['n_input_tokens'])}{cached} "
             f"| {fmt_int(t['n_output_tokens'])} | {fmt_usd(t['cost_usd_computed'])} "
             f"| {t['exception'] or ''} |\n"
@@ -432,7 +465,10 @@ def write_index(results_dir: Path) -> Path:
     lines = [
         "# Benchmark runs\n\n",
         "Generated by `python -m invbench.summarize`; one row per run, oldest first. "
-        "Each row links to its per-task table. Pass rate counts errored trials as failures.\n\n",
+        "Each row links to its per-task table. Pass rate counts errored trials as failures. "
+        "Adjusted counts a passed trial whose agent fetched the benchmark's own sources (tests, "
+        "solutions, instructions) as a failure: any fetch / grade A only (tests, solutions, listings, "
+        "clones); see invbench/contamination.py.\n\n",
         HEADER,
     ]
     for path, data in records:

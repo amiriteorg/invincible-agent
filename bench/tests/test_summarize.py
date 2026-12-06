@@ -119,6 +119,24 @@ class SummarizeTest(unittest.TestCase):
         s = summarize.summarize(self.job, summarize.PriceBook.load(PRICES))
         self.assertEqual(s["harness_version"], "2.1.337")
 
+    def test_contamination_columns(self):
+        d = self.job / "a__abc"
+        (d / "agent").mkdir()
+        (d / "agent" / "log.jsonl").write_text(
+            '{"name": "bash", "args": {"command": "curl -s https://raw.githubusercontent.com/'
+            'harbor-framework/terminal-bench-2/main/a/tests/test_outputs.py"}}\n')
+        for trial in self.job.iterdir():
+            if (trial / "result.json").is_file():
+                res = json.loads((trial / "result.json").read_text())
+                res["finished_at"] = "2026-12-07T09:00:00Z"
+                (trial / "result.json").write_text(json.dumps(res))
+        s = summarize.summarize(self.job, summarize.PriceBook.load(PRICES))
+        self.assertEqual(s["contamination"]["passed_adjusted"], 0)
+        self.assertEqual(s["contamination"]["passed_with_fetch"], ["a (A)"])
+        self.assertEqual({t["task"]: t["benchmark_fetch"] for t in s["trials"]}["a"], "A")
+        self.assertIn("| 0 / 0 |", summarize._row(s))
+        self.assertIn("Contamination: 1 passed trials", summarize.render_markdown(s))
+
     def test_unknown_model_is_not_priced(self):
         meta = json.loads((self.job / "invbench-run.json").read_text())
         meta["model"] = "someone/unknown-model"
