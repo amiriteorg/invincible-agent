@@ -18,7 +18,7 @@ import type { PreparedCall, ToolRegistry, ToolSpec } from "../tools/registry.ts"
 import type { ShellSession } from "../tools/shell.ts";
 import { fail, newWorkState, type FileAccess, type PermissionGate, type PlanItem, type ToolContext, type ToolResult, type WorkState } from "../tools/types.ts";
 import { extractTextToolCalls } from "../util/textcalls.ts";
-import { formatDuration, formatInt, plural, preview, truncateMiddle } from "../util/text.ts";
+import { formatDuration, formatInt, formatUsd, plural, preview, truncateMiddle } from "../util/text.ts";
 import { missingPaths } from "./task-paths.ts";
 import { dropOldImages, historyChars, isGarbled, keepFrom, pruneToolResults, renderTranscript, TokenEstimator } from "./context.ts";
 import { newCounters, type Counters, type EventSink, type RunStatus, type UsageTotals } from "./events.ts";
@@ -70,6 +70,11 @@ export interface RunOptions {
   startedAt?: number;
   /** Images the person attached to the request (ACP), for a model that takes images. */
   images?: ImageBlock[];
+  /**
+   * The run's spend ceiling in USD (a headless run's --max-budget-usd): once its cost has reached this, it stops
+   * before the next model request. A request whose cost isn't known stops it too, since the ceiling can't be held.
+   */
+  maxBudgetUsd?: number;
 }
 
 /** What a later session needs to carry on from this one (ACP session/load). */
@@ -129,6 +134,8 @@ export class AgentSession {
   private cost = 0;
   private costUnknown = false;
   private costFromProvider = false;
+  /** The run's spend ceiling in USD (RunOptions.maxBudgetUsd), if it has one. */
+  private ceiling: number | undefined;
   private turn = 0;
   private running = false;
   /** Every request the session was given, in order. */
@@ -229,6 +236,7 @@ export class AgentSession {
     this.cost = 0;
     this.costUnknown = false;
     this.costFromProvider = false;
+    this.ceiling = options.maxBudgetUsd;
     this.turn = 0;
     this.halfNoted = false;
     this.messages.push({ role: "user", content: request, ...(options.images?.length ? { images: options.images } : {}) });
@@ -254,8 +262,16 @@ export class AgentSession {
       if (signal.aborted) return finish("cancelled");
       if (deadline !== undefined && Date.now() >= deadline) return finish("timeout", { error: `The time limit (${formatDuration(options.timeoutMs!)}) was reached.` });
       if (this.turn >= maxTurns) return finish("max_turns", { error: `The turn limit (${maxTurns}) was reached.` });
+      let spent = this.overBudget();
+      if (spent) return finish(spent.status, { error: spent.error });
       this.turn++;
       await this.maybeCompact(signal, false);
+      // A compaction's summary costs too: past the ceiling, the turn's own request isn't made.
+      spent = this.overBudget();
+      if (spent) {
+        this.turn--;
+        return finish(spent.status, { error: spent.error });
+      }
 
       let response: ModelResponse;
       try {
@@ -457,6 +473,7 @@ export class AgentSession {
   }
 
   private budgetNote(deadline: number | undefined, limitMs: number | undefined, request: string): string {
+    const ceiling = this.ceiling;
     const left = this.options.maxTurns - this.turn;
     const parts = [`turn ${this.turn} of ${this.options.maxTurns}`];
     let low = left <= 5;
@@ -466,6 +483,10 @@ export class AgentSession {
       parts.push(`${formatDuration(ms)} left`);
       if (ms < 3 * 60_000) low = true;
       else if (limitMs && ms <= limitMs / 2 && !this.halfNoted) half = true;
+    }
+    if (ceiling !== undefined && !this.costUnknown) {
+      parts.push(`${formatUsd(this.cost)} of ${formatUsd(ceiling)} spent`);
+      if (this.cost >= ceiling * 0.8) low = true;
     }
     if (low) {
       // Near the end, what would otherwise be lost: an output never written, a test run left going.
@@ -480,6 +501,20 @@ export class AgentSession {
       return `\n\n[${parts.join(", ")}: ${advice}]`;
     }
     return `\n\n[${parts.join(", ")}]`;
+  }
+
+  /** Why the run must stop for its spend ceiling (reached, or a request's cost not known), or null while it is under it. */
+  private overBudget(): { status: RunStatus; error: string } | null {
+    const ceiling = this.ceiling;
+    if (ceiling === undefined) return null;
+    if (this.costUnknown) {
+      return {
+        status: "error",
+        error: `A model request's cost isn't known, so the spend ceiling (${formatUsd(ceiling)}) can't be held: the model's price isn't known (INVINCIBLE_AGENT_PRICE gives one), or the endpoint gave no usage.`,
+      };
+    }
+    if (this.cost >= ceiling) return { status: "max_budget", error: `The spend ceiling (${formatUsd(ceiling)}) was reached: the run cost ${formatUsd(this.cost)}.` };
+    return null;
   }
 
   private recordUsage(usage: Usage | null): void {
@@ -660,6 +695,8 @@ export class AgentSession {
    * enough (or `force`), has the model summarize the older turns.
    */
   private async maybeCompact(signal: AbortSignal, force: boolean): Promise<void> {
+    // No summary once the spend ceiling is reached (a reply cut off by a full window, say): the run stops instead.
+    if (this.overBudget()) return;
     const budget = Math.max(8_000, this.options.contextWindow - this.options.reserveTokens);
     const before = this.estimatedTokens();
     if (!force && before <= budget * 0.8) return;

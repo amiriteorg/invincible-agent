@@ -89,7 +89,7 @@ export const newCounters = (): Counters => ({
   reasoning_chars_replayed: 0,
 });
 
-export type RunStatus = "done" | "max_turns" | "timeout" | "cancelled" | "error" | "refusal";
+export type RunStatus = "done" | "max_turns" | "timeout" | "cancelled" | "error" | "refusal" | "max_budget";
 
 export interface UsageTotals {
   input_tokens: number;
@@ -116,6 +116,8 @@ export type AgentEvent =
       cwd: string;
       max_turns: number;
       timeout_s: number | null;
+      /** The spend ceiling in USD (--max-budget-usd), or null. */
+      max_budget_usd: number | null;
       context_window: number;
       /** The reasoning settings asked for: null where the endpoint's default applies. */
       reasoning: ReasoningRecord;

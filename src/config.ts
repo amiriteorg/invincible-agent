@@ -24,6 +24,8 @@ export interface AgentConfig {
   cwd: string;
   maxTurns: number;
   timeoutS: number | null;
+  /** The run's spend ceiling in USD (--max-budget-usd), for headless runs; null for none. */
+  maxBudgetUsd: number | null;
   allowOutside: boolean;
   contextWindow: number;
   maxOutputTokens: number;
@@ -70,6 +72,7 @@ export interface CliValues {
   cwd?: string | undefined;
   "max-turns"?: string | undefined;
   timeout?: string | undefined;
+  "max-budget-usd"?: string | undefined;
   "allow-outside"?: boolean | undefined;
   "context-window"?: string | undefined;
   "max-output-tokens"?: string | undefined;
@@ -197,6 +200,12 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
   }
 
   const info = modelInfo(model, env);
+  const maxBudgetUsd = positiveNumber("--max-budget-usd", values["max-budget-usd"]) ?? null;
+  if (maxBudgetUsd !== null && info.priceSource === "none") {
+    warnings.push(
+      "--max-budget-usd: the model's price isn't known (INVINCIBLE_AGENT_PRICE gives one), so the ceiling holds only where the endpoint reports each request's cost; the run stops at the first request whose cost it doesn't know.",
+    );
+  }
   const temperature = values.temperature !== undefined ? Number(values.temperature) : undefined;
   if (temperature !== undefined && (!Number.isFinite(temperature) || temperature < 0 || temperature > 2)) {
     throw new UsageError(`--temperature must be a number from 0 to 2, not "${values.temperature}".`);
@@ -271,6 +280,7 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     cwd,
     maxTurns: positiveInt("--max-turns", values["max-turns"]) ?? 200,
     timeoutS: positiveNumber("--timeout", values.timeout) ?? null,
+    maxBudgetUsd,
     allowOutside: values["allow-outside"] === true,
     contextWindow: givenWindow ?? info.contextWindow,
     maxOutputTokens,
