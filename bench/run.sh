@@ -85,7 +85,7 @@ case $HARNESS in
                     AGENT_ARGS+=(--ak "version=$GOOSE_VERSION") ;;
   droid)            # Anthropic route: Droid's chat-completions provider drops DeepSeek's reasoning_content
                     AGENT=invbench.agents.droid:Droid ROUTE=anthropic
-                    if [[ -n ${DROID_VERSION:-} ]]; then AGENT_ARGS+=(--ak "version=$DROID_VERSION"); fi ;;
+                    AGENT_ARGS+=(--ak "version=$DROID_VERSION") ;;
   dsh)              AGENT=invbench.agents.dsh:DeepSeekHarness
                     AGENT_ARGS+=(--ak "version=$DSH_SDK_VERSION") ;;
   invincible-agent) AGENT=invbench.agents.invincible:InvincibleAgent ROUTE=openai ;;
