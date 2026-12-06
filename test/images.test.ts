@@ -2,9 +2,15 @@
  * Images the read tool can show the model: told apart by their first bytes, with their size in pixels.
  */
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import { imageInfo } from "../src/util/images.ts";
 import { png } from "./helpers/images.ts";
+import { ROOT } from "./helpers/run.ts";
+
+/** Small images real encoders wrote (ImageMagick 7), one of each kind the parser tells apart. */
+export const IMAGE_FIXTURES = join(ROOT, "test", "fixtures", "images");
 
 describe("images", () => {
   it("knows a PNG and its size", () => {
@@ -33,6 +39,23 @@ describe("images", () => {
     // VP8X: flags, then width-1 and height-1 in 24 bits each.
     const extended = riff("VP8X", Buffer.from([0, 0, 0, 0, 0xff, 0x03, 0x00, 0xb3, 0x02, 0x00]));
     assert.deepEqual(imageInfo(extended), { mediaType: "image/webp", width: 1024, height: 692 });
+  });
+
+  it("reads the small images real encoders wrote: every kind of JPEG and WebP it handles", () => {
+    const expected: Record<string, [string, number, number]> = {
+      "tiny.png": ["image/png", 16, 12],
+      "baseline.jpg": ["image/jpeg", 20, 10],
+      "progressive.jpg": ["image/jpeg", 20, 10], // SOF2
+      "exif.jpg": ["image/jpeg", 20, 10], // its frame header after a 3 KB EXIF segment, as a camera's
+      "tiny.gif": ["image/gif", 12, 8],
+      "lossy.webp": ["image/webp", 24, 16], // VP8
+      "lossless.webp": ["image/webp", 24, 16], // VP8L
+      "alpha.webp": ["image/webp", 24, 16], // VP8X
+    };
+    assert.deepEqual(readdirSync(IMAGE_FIXTURES).sort(), Object.keys(expected).sort(), "every fixture has its case, and every case its file");
+    for (const [file, [mediaType, width, height]] of Object.entries(expected)) {
+      assert.deepEqual(imageInfo(readFileSync(join(IMAGE_FIXTURES, file))), { mediaType, width, height }, file);
+    }
   });
 
   it("says no to anything else, a truncated image included", () => {

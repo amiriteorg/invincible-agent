@@ -10,7 +10,7 @@ import { localFiles } from "../src/tools/paths.ts";
 import { ShellSession } from "../src/tools/shell.ts";
 import { newWorkState, type PermissionGate, type ToolContext, type ToolResult } from "../src/tools/types.ts";
 import { png, pngHeader } from "./helpers/images.ts";
-import { tempDir } from "./helpers/run.ts";
+import { ROOT, tempDir } from "./helpers/run.ts";
 
 const registry = defaultTools();
 let dir: ReturnType<typeof tempDir>;
@@ -93,6 +93,16 @@ describe("read", () => {
     assert.match(huge.content, /^huge\.png is a 4000×3000 PNG image of 4,000,033 bytes, too large to show: make a smaller copy/);
     writeFileSync(join(dir.path, "wide.png"), Buffer.concat([pngHeader(9000, 20), Buffer.alloc(100)]));
     assert.match((await call("read", { path: "wide.png" }, context({ images: true }))).content, /9000×20 PNG image .*too large to show/);
+  });
+
+  it("shows a real JPEG, progressive, as an image of its kind and size, byte for byte", async () => {
+    const file = readFileSync(join(ROOT, "test", "fixtures", "images", "progressive.jpg"));
+    writeFileSync(join(dir.path, "photo.jpg"), file);
+    const shown = await call("read", { path: "photo.jpg" }, context({ images: true }));
+    assert.equal(shown.content, `photo.jpg: a 20×10 JPEG image (${file.length} bytes), shown below.`);
+    const [image] = shown.images!;
+    assert.deepEqual([image!.mediaType, image!.width, image!.height], ["image/jpeg", 20, 10]);
+    assert.deepEqual(Buffer.from(image!.data, "base64"), file);
   });
 
   it("stays inside the working directory, symlinks included", async () => {
