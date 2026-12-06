@@ -50,6 +50,8 @@ export interface Counters {
   repeated_calls: number;
   compactions: number;
   context_overflows: number;
+  /** Reasoning sent back to a Chat Completions endpoint (reasoning_content), in characters, summed over requests. */
+  reasoning_chars_replayed: number;
 }
 
 export const newCounters = (): Counters => ({
@@ -84,6 +86,7 @@ export const newCounters = (): Counters => ({
   repeated_calls: 0,
   compactions: 0,
   context_overflows: 0,
+  reasoning_chars_replayed: 0,
 });
 
 export type RunStatus = "done" | "max_turns" | "timeout" | "cancelled" | "error" | "refusal";

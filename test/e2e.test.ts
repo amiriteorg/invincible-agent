@@ -673,6 +673,32 @@ describe("headless runs", () => {
     }
   });
 
+  it("sends reasoning back with every turn that had it, a reply without tool calls too, and counts it", async () => {
+    const work = join(dir.path, "replay");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const [first, second] = ["a".repeat(10), "b".repeat(20)];
+    const model = await startFakeModel("openai", [
+      { reasoning: first, toolCalls: [{ name: "write", arguments: { path: "a.txt", content: "hi\n" } }] },
+      // It means to stop without checking: the agent objects, and the next request carries this reply back.
+      { reasoning: second, text: "Done." },
+      (req) => {
+        const done = openAIMessages(req).find((m) => m.role === "assistant" && m.content === "Done.") as { reasoning_content?: string } | undefined;
+        assert.equal(done?.reasoning_content, second, "the reply without tool calls goes back with its reasoning");
+        return { toolCalls: [{ name: "bash", arguments: { command: "cat a.txt" } }] };
+      },
+      { text: "Checked." },
+    ]);
+    try {
+      const run = await runCli(["-p", "Write a.txt.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
+      // Each request sends the history back: none, then the first turn's, then both, then both again.
+      assert.equal(counters(run.events).reasoning_chars_replayed, 0 + 10 + 30 + 30);
+      assert.equal(model.requests.length, 4);
+    } finally {
+      await model.close();
+    }
+  });
+
   it("counts the way the model chose to change files: edit, write, a patch, a diff, or apply_patch typed into bash", async () => {
     const work = join(dir.path, "formats");
     await import("node:fs").then((fs) => fs.mkdirSync(work));

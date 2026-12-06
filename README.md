@@ -141,6 +141,10 @@ an error the retries couldn't fix, a refusal, cancelled); `2` a usage error, fou
 `stop_nudges`, `repeated_calls`, `compactions`, `context_overflows`. And the way the model chose to change files, by
 call: `edits_with_edit`, `edits_with_write`, `edits_with_patch` (`apply_patch`, `*** Begin Patch` format),
 `edits_with_diff` (`apply_patch` with a unified diff) and `edits_with_patch_in_bash` (`apply_patch` typed into `bash`).
+And `reasoning_chars_replayed`: the reasoning sent back to a Chat Completions endpoint, in characters, summed over
+requests. Reasoning that came as `reasoning_content` (DeepSeek's thinking mode, and others like it) goes back with every
+assistant turn, tool calls or not, as DeepSeek's docs require when a request carries tools, so each request pays for
+it again as input.
 
 **The transcript** (`--transcript`) has every event above plus `system` (the prompt and tools), `model_request` and
 `model_response` (the model's text, reasoning and raw tool calls), each with `seq` and `t_ms`. Given the same model

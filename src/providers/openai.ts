@@ -21,6 +21,17 @@ type OpenAIMessage =
     }
   | { role: "tool"; tool_call_id: string; content: string };
 
+/**
+ * The reasoning an assistant turn is sent back with: on every turn that came with reasoning_content, tool calls or
+ * not. DeepSeek's docs require it whenever a request carries tools, and ignore it otherwise; a turn without it would
+ * be a 400 the day they enforce that.
+ */
+export const replayedReasoning = (m: ChatMessage): string | null =>
+  m.role === "assistant" && m.reasoning && m.reasoningField === "reasoning_content" ? m.reasoning : null;
+
+/** How much reasoning a request sends back, in characters: it is paid for as input. */
+export const replayedReasoningChars = (messages: readonly ChatMessage[]): number => messages.reduce((n, m) => n + (replayedReasoning(m)?.length ?? 0), 0);
+
 export function toOpenAIMessages(system: string, messages: readonly ChatMessage[]): OpenAIMessage[] {
   const out: OpenAIMessage[] = [{ role: "system", content: system }];
   for (const m of messages) {
@@ -28,11 +39,11 @@ export function toOpenAIMessages(system: string, messages: readonly ChatMessage[
     else if (m.role === "tool") out.push({ role: "tool", tool_call_id: m.toolCallId, content: m.content || "(no output)" });
     else {
       const calls = m.toolCalls ?? [];
+      const reasoning = replayedReasoning(m);
       out.push({
         role: "assistant",
         content: m.content || (calls.length ? null : ""),
-        // Reasoning models (DeepSeek's thinking mode) want their reasoning back within a tool loop.
-        ...(calls.length && m.reasoning && m.reasoningField === "reasoning_content" ? { reasoning_content: m.reasoning } : {}),
+        ...(reasoning !== null ? { reasoning_content: reasoning } : {}),
         ...(calls.length ? { tool_calls: calls.map((c) => ({ id: c.id, type: "function" as const, function: { name: c.name, arguments: c.arguments } })) } : {}),
       });
     }

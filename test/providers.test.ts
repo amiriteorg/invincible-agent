@@ -242,7 +242,8 @@ describe("OpenAI-compatible provider", () => {
       { role: "user", content: "go" },
       { role: "assistant", content: null, reasoning_content: "r", tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: '{"command":"ls"}' } }] },
       { role: "tool", tool_call_id: "c1", content: "(no output)" },
-      { role: "assistant", content: "done" },
+      // Its reasoning too, though it called no tool: DeepSeek's docs want it back on every turn when tools are sent.
+      { role: "assistant", content: "done", reasoning_content: "r2" },
     ]);
   });
 
