@@ -59,7 +59,7 @@ describe("headless runs", () => {
       assert.equal(first.headers.authorization, "Bearer sk-test-not-a-real-key-0123456789");
       assert.deepEqual(
         (first.body.tools as { function: { name: string } }[]).map((t) => t.function.name),
-        ["bash", "read", "edit", "write", "glob", "grep", "plan", "bash_output", "bash_kill", "terminal_start", "terminal_send", "terminal_close"],
+        ["bash", "read", "edit", "apply_patch", "write", "glob", "grep", "plan", "bash_output", "bash_kill", "terminal_start", "terminal_send", "terminal_close"],
       );
       assert.match(lastToolResult(model.requests[1]!), /\[turn 1 of 200\]/);
       // The key never reaches stdout or stderr.
@@ -668,6 +668,39 @@ describe("headless runs", () => {
       expectExit(plain, 0, model);
       assert.deepEqual(final(plain.events).reasoning, { thinking: null, effort: null, budget_tokens: null });
       assert.equal("reasoning_effort" in model.requests[2]!.body, false);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("counts the way the model chose to change files: edit, write, a patch, a diff, or apply_patch typed into bash", async () => {
+    const work = join(dir.path, "formats");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const model = await startFakeModel("openai", [
+      {
+        toolCalls: [
+          { name: "apply_patch", arguments: { input: "*** Begin Patch\n*** Add File: a.txt\n+one\n*** End Patch" } },
+          { name: "apply_patch", arguments: { input: "--- /dev/null\n+++ b/b.txt\n@@ -0,0 +1 @@\n+bee\n" } },
+          { name: "bash", arguments: { command: "apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: c.txt\n+sea\n*** End Patch\nEOF" } },
+          { name: "edit", arguments: { path: "a.txt", old_string: "one", new_string: "uno" } },
+          { name: "write", arguments: { path: "d.txt", content: "dee\n" } },
+        ],
+      },
+      { toolCalls: [{ name: "bash", arguments: { command: "cat a.txt b.txt c.txt d.txt" } }] },
+      (req) => {
+        assert.match(lastToolResult(req), /uno\nbee\nsea\ndee/);
+        return { text: "Done." };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "Make the four files.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
+      const c = counters(run.events);
+      assert.deepEqual(
+        [c.edits_with_patch, c.edits_with_diff, c.edits_with_patch_in_bash, c.edits_with_edit, c.edits_with_write],
+        [1, 1, 1, 1, 1],
+      );
+      assert.equal(c.tool_errors, 0);
     } finally {
       await model.close();
     }

@@ -21,6 +21,7 @@ import { extractTextToolCalls } from "../util/textcalls.ts";
 import { formatDuration, formatInt, plural, preview, truncateMiddle } from "../util/text.ts";
 import { historyChars, isGarbled, keepFrom, pruneToolResults, renderTranscript, TokenEstimator } from "./context.ts";
 import { newCounters, type Counters, type EventSink, type RunStatus, type UsageTotals } from "./events.ts";
+import { isUnifiedDiff, patchInCommand } from "../tools/patch-apply.ts";
 import { SUMMARY_SYSTEM, summaryRequest, systemPrompt } from "./prompt.ts";
 
 export interface SessionOptions {
@@ -496,6 +497,7 @@ export class AgentSession {
     } catch {
       args = p.canonicalArgs;
     }
+    if (p.ok) countEditFormat(c, p.tool.name, p.args);
     this.options.sink.emit({ type: "tool_call", turn: this.turn, id: p.id, name, args, ...(p.repairs.notes.length ? { repairs: p.repairs.notes } : {}) });
     const started = Date.now();
     let result: ToolResult;
@@ -629,6 +631,16 @@ export class AgentSession {
       }
     }
   }
+}
+
+/** The way the model chose to change files, counted by call. */
+function countEditFormat(c: Counters, tool: string, args: Record<string, unknown>): void {
+  if (tool === "edit") c.edits_with_edit++;
+  else if (tool === "write") c.edits_with_write++;
+  else if (tool === "apply_patch") {
+    if (isUnifiedDiff(String(args.input ?? ""))) c.edits_with_diff++;
+    else c.edits_with_patch++;
+  } else if (tool === "bash" && patchInCommand(String(args.command ?? ""))) c.edits_with_patch_in_bash++;
 }
 
 /** A tool name as history may carry it (OpenAI-compatible endpoints refuse other characters). */

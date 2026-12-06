@@ -22,6 +22,13 @@ export interface Counters {
   names_repaired: number;
   /** Text-editor calls (view/create/str_replace) translated to read, write, edit. */
   editor_translated: number;
+  /** The way the model chose to change files, by call: edit (old and new strings), write (a whole file), apply_patch
+   * with the *** Begin Patch format, apply_patch with a unified diff, and apply_patch typed into bash. */
+  edits_with_edit: number;
+  edits_with_write: number;
+  edits_with_patch: number;
+  edits_with_diff: number;
+  edits_with_patch_in_bash: number;
   /** Argument names or values repaired. */
   args_repaired: number;
   unknown_tools: number;
@@ -54,6 +61,11 @@ export const newCounters = (): Counters => ({
   text_tool_calls: 0,
   names_repaired: 0,
   editor_translated: 0,
+  edits_with_edit: 0,
+  edits_with_write: 0,
+  edits_with_patch: 0,
+  edits_with_diff: 0,
+  edits_with_patch_in_bash: 0,
   args_repaired: 0,
   unknown_tools: 0,
   bad_json: 0,

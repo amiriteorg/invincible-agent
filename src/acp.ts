@@ -237,7 +237,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
         case "tool_result": {
           const full = s.agent.lastResults.get(event.id);
           const content: ToolCallContent[] = [];
-          if (full?.diff && !event.is_error) content.push({ type: "diff", path: full.diff.path, oldText: full.diff.oldText, newText: full.diff.newText });
+          if (!event.is_error) for (const d of full?.diffs ?? (full?.diff ? [full.diff] : [])) content.push({ type: "diff", path: d.path, oldText: d.oldText, newText: d.newText });
           content.push({ type: "content", content: { type: "text", text: event.content } });
           send(s, {
             sessionUpdate: "tool_call_update",
