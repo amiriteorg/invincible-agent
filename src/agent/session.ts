@@ -40,6 +40,8 @@ export interface SessionOptions {
   contextWindow: number;
   /** Tokens of the window kept free for the reply. */
   reserveTokens: number;
+  /** The longest reply a request may get (max_tokens), for its worst-case cost under a spend ceiling; reserveTokens if not given. */
+  maxOutputTokens?: number;
   price: Price | null;
   priceSource: "table" | "env" | "none";
   interactive: boolean;
@@ -262,15 +264,13 @@ export class AgentSession {
       if (signal.aborted) return finish("cancelled");
       if (deadline !== undefined && Date.now() >= deadline) return finish("timeout", { error: `The time limit (${formatDuration(options.timeoutMs!)}) was reached.` });
       if (this.turn >= maxTurns) return finish("max_turns", { error: `The turn limit (${maxTurns}) was reached.` });
-      let spent = this.overBudget();
-      if (spent) return finish(spent.status, { error: spent.error });
       this.turn++;
-      await this.maybeCompact(signal, false);
-      // A compaction's summary costs too: past the ceiling, the turn's own request isn't made.
-      spent = this.overBudget();
-      if (spent) {
+      // Under a spend ceiling, no request starts whose worst case could cross it: a compaction's summary, then the
+      // turn's own.
+      const stop = (await this.maybeCompact(signal, false)) ?? this.budgetStop(this.estimatedTokens());
+      if (stop) {
         this.turn--;
-        return finish(spent.status, { error: spent.error });
+        return finish(stop.status, { error: stop.error });
       }
 
       let response: ModelResponse;
@@ -282,8 +282,9 @@ export class AgentSession {
           overflows++;
           this.counters.context_overflows++;
           this.notice("context_overflow", `The provider says the conversation is too long for the model: compacting. (${preview(error.message, 200)})`);
-          await this.maybeCompact(signal, true);
+          const stop = await this.maybeCompact(signal, true);
           this.turn--;
+          if (stop) return finish(stop.status, { error: stop.error });
           continue;
         }
         if (deadline !== undefined && Date.now() >= deadline) return finish("timeout", { error: `The time limit was reached during a model call: ${(error as Error).message}` });
@@ -296,7 +297,8 @@ export class AgentSession {
         if (++overflows > 3) return finish("error", { error: "The model's context window stayed full after compacting three times." });
         this.counters.context_overflows++;
         this.notice("context_overflow", "The model's context window is full: compacting.");
-        await this.maybeCompact(signal, true);
+        const stop = await this.maybeCompact(signal, true);
+        if (stop) return finish(stop.status, { error: stop.error });
         continue;
       }
       overflows = 0;
@@ -486,7 +488,9 @@ export class AgentSession {
     }
     if (ceiling !== undefined && !this.costUnknown) {
       parts.push(`${formatUsd(this.cost)} of ${formatUsd(ceiling)} spent`);
-      if (this.cost >= ceiling * 0.8) low = true;
+      // Low: most of it spent, or room for one more request at most (the run stops before one that could cross it).
+      const worst = this.worstCost(this.estimatedTokens());
+      if (this.cost >= ceiling * 0.8 || (worst !== null && this.cost + 2 * worst > ceiling)) low = true;
     }
     if (low) {
       // Near the end, what would otherwise be lost: an output never written, a test run left going.
@@ -503,18 +507,41 @@ export class AgentSession {
     return `\n\n[${parts.join(", ")}]`;
   }
 
-  /** Why the run must stop for its spend ceiling (reached, or a request's cost not known), or null while it is under it. */
-  private overBudget(): { status: RunStatus; error: string } | null {
+  /**
+   * Why no request of about `promptTokens` tokens may start under the run's spend ceiling: the cost so far and the
+   * most it could cost may cross it, or a cost can't be known (no price, or a response without usage). Null without a
+   * ceiling, or within it.
+   */
+  private budgetStop(promptTokens: number): { status: RunStatus; error: string } | null {
     const ceiling = this.ceiling;
     if (ceiling === undefined) return null;
-    if (this.costUnknown) {
+    const worst = this.costUnknown ? null : this.worstCost(promptTokens);
+    if (worst === null) {
       return {
         status: "error",
-        error: `A model request's cost isn't known, so the spend ceiling (${formatUsd(ceiling)}) can't be held: the model's price isn't known (INVINCIBLE_AGENT_PRICE gives one), or the endpoint gave no usage.`,
+        error: `A model request's cost can't be known, so the spend ceiling (${formatUsd(ceiling)}) can't be held: the model's price isn't known (INVINCIBLE_AGENT_PRICE gives one), or the endpoint gave no usage.`,
       };
     }
-    if (this.cost >= ceiling) return { status: "max_budget", error: `The spend ceiling (${formatUsd(ceiling)}) was reached: the run cost ${formatUsd(this.cost)}.` };
+    if (this.cost + worst > ceiling) {
+      return {
+        status: "max_budget",
+        error: `The spend ceiling (${formatUsd(ceiling)}) could be crossed by the next request: the run cost ${formatUsd(this.cost)}, and the next could cost up to ${formatUsd(worst)}.`,
+      };
+    }
     return null;
+  }
+
+  /**
+   * The most a request of about `promptTokens` tokens could cost, at this hour's price: its prompt and a fifth more,
+   * none of it read from a cache (or all of it written to one, where that costs more), and a reply as long as the
+   * limit. Null when the price isn't known.
+   */
+  private worstCost(promptTokens: number): number | null {
+    const prompt = Math.ceil(promptTokens * 1.2);
+    const reply = this.options.maxOutputTokens ?? this.options.reserveTokens;
+    const uncached = costOf({ inputTokens: prompt, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: reply }, this.options.price);
+    const written = costOf({ inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: prompt, outputTokens: reply }, this.options.price);
+    return uncached === null || written === null ? null : Math.max(uncached, written);
   }
 
   private recordUsage(usage: Usage | null): void {
@@ -692,31 +719,33 @@ export class AgentSession {
 
   /**
    * Keeps the next request inside the window: prunes old tool outputs past 80% of the budget, and if that isn't
-   * enough (or `force`), has the model summarize the older turns.
+   * enough (or `force`), has the model summarize the older turns. Under a spend ceiling, a summary whose request could
+   * cross it isn't asked for: the run's stop is returned instead.
    */
-  private async maybeCompact(signal: AbortSignal, force: boolean): Promise<void> {
-    // No summary once the spend ceiling is reached (a reply cut off by a full window, say): the run stops instead.
-    if (this.overBudget()) return;
+  private async maybeCompact(signal: AbortSignal, force: boolean): Promise<{ status: RunStatus; error: string } | null> {
     const budget = Math.max(8_000, this.options.contextWindow - this.options.reserveTokens);
     const before = this.estimatedTokens();
-    if (!force && before <= budget * 0.8) return;
+    if (!force && before <= budget * 0.8) return null;
     const pruned = pruneToolResults(this.messages, 6);
     if (pruned.pruned) this.historyEdited();
     const afterPrune = this.estimatedTokens();
     if (!force && afterPrune <= budget * 0.6) {
       this.counters.compactions++;
       this.notice("compaction", `Context at about ${formatInt(before)} of ${formatInt(budget)} tokens: removed ${plural(pruned.pruned, "old tool output")} (now about ${formatInt(afterPrune)}).`);
-      return;
+      return null;
     }
     const keepChars = this.estimator.chars(budget * 0.25);
     let start = keepFrom(this.messages, keepChars);
     const older = start === -1 ? this.messages.slice(0) : this.messages.slice(0, start);
     if (start === -1) start = this.messages.length;
+    const content = this.summaryContent(older, budget);
+    const stop = this.budgetStop(this.estimator.tokens(SUMMARY_SYSTEM.length + content.length));
+    if (stop) return stop;
     let summary: string | null = null;
     try {
-      summary = await this.summarize(older, budget, signal);
+      summary = await this.summarize(content, signal);
     } catch (error) {
-      if (signal.aborted) return;
+      if (signal.aborted) return null;
       this.notice("compaction_failed", `The summary for compaction failed (${preview((error as Error).message, 200)}): dropping older turns instead.`);
     }
     this.replaceBefore(
@@ -727,6 +756,7 @@ export class AgentSession {
     );
     this.counters.compactions++;
     this.notice("compaction", `Context at about ${formatInt(before)} of ${formatInt(budget)} tokens: summarized ${plural(older.length, "older message")} (now about ${formatInt(this.estimatedTokens())}).`);
+    return null;
   }
 
   /**
@@ -744,7 +774,7 @@ export class AgentSession {
     try {
       const before = this.estimatedTokens();
       const older = this.messages.slice(0, last);
-      const summary = await this.summarize(older, Math.max(8_000, this.options.contextWindow - this.options.reserveTokens), signal, focus);
+      const summary = await this.summarize(this.summaryContent(older, Math.max(8_000, this.options.contextWindow - this.options.reserveTokens), focus), signal);
       if (!summary) throw new Error("the model's summary was empty");
       this.replaceBefore(last, summary, "[The conversation so far was compacted at the user's request.]", "Your last reply follows, then the user's next request.");
       return { before, after: this.estimatedTokens(), summarized: older.length };
@@ -753,13 +783,14 @@ export class AgentSession {
     }
   }
 
-  /** The model's summary of `older`, for compaction (its request counted with the others); null if it gave none. */
-  private async summarize(older: readonly ChatMessage[], budget: number, signal: AbortSignal, focus = ""): Promise<string | null> {
-    const transcript = renderTranscript(older, this.estimator.chars(Math.min(budget * 0.6, 200_000)));
-    const response = await this.options.provider.complete(
-      { system: SUMMARY_SYSTEM, messages: [{ role: "user", content: summaryRequest(transcript, focus) }], tools: [], signal },
-      {},
-    );
+  /** The summarizer's request for `older`: their transcript, within the budget, and what the user asked it to keep. */
+  private summaryContent(older: readonly ChatMessage[], budget: number, focus = ""): string {
+    return summaryRequest(renderTranscript(older, this.estimator.chars(Math.min(budget * 0.6, 200_000))), focus);
+  }
+
+  /** The model's summary, from the summarizer's request (its cost counted with the others); null if it gave none. */
+  private async summarize(content: string, signal: AbortSignal): Promise<string | null> {
+    const response = await this.options.provider.complete({ system: SUMMARY_SYSTEM, messages: [{ role: "user", content }], tools: [], signal }, {});
     this.recordUsage(response.usage);
     return response.text.trim() || null;
   }

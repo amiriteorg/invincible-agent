@@ -96,6 +96,7 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     maxTurns: config.maxTurns,
     contextWindow: config.contextWindow,
     reserveTokens: Math.min(config.maxOutputTokens, Math.floor(config.contextWindow / 4)),
+    maxOutputTokens: config.maxOutputTokens,
     price: config.price,
     priceSource: config.priceSource,
     interactive: false,
