@@ -4,6 +4,7 @@
     python -m invbench.swebench images pull [--first N | --task ID ...] [--per-hour 60]
     python -m invbench.swebench images verify [--first N | --task ID ...]
     python -m invbench.swebench images gitcheck [--first N | --task ID ...] [--out FILE]
+    python -m invbench.swebench images build [--first N | --task ID ...]
 
 The dataset is pinned by its content digest in ``datasets/swe-bench-verified.json``; Harbor
 fetches its task files by that digest. Each task's Dockerfile starts ``FROM
@@ -15,6 +16,10 @@ Pulls are spaced (at most ``--per-hour``, default 60), keep ``--headroom`` (defa
 Hub's 100 anonymous pulls an hour spare for the host's CI, which pulls from the same address, run
 at low priority, wait while a CI job runs, and happen outside any task slot. Each pulled image is
 listed in ``state/images.txt`` for cleanup (README, "Cleaning up").
+
+``images build`` builds each task's own Dockerfile (the pinned image plus a ``uv`` install, which
+downloads from astral.sh and GitHub) into Docker's build cache ahead of time, so the build Harbor
+runs inside a task slot is a cache hit with no download.
 
 ``images gitcheck`` answers the first contamination question for each image: does the repository
 in /testbed carry history past the task's base commit (later commits, refs, remotes, unreachable
@@ -299,6 +304,30 @@ def pull(ids: list[str], per_hour: int = 60, headroom: int = 40, log=print) -> d
     return result
 
 
+def build(ids: list[str], tasks_dir: Path = DEFAULT_TASKS_DIR, log=print) -> dict[str, str]:
+    """Build each task's environment into Docker's build cache (same context, same Dockerfile as
+    Harbor's build, so Harbor's is a cache hit). Low priority, never while a CI job runs."""
+    lock = load_lock()["images"]
+    out: dict[str, str] = {}
+    for task in ids:
+        folder = task_files(tasks_dir, task)
+        if folder is None or not (folder / "environment" / "Dockerfile").is_file():
+            out[task] = "not cached: harbor datasets download ... --cache"
+            continue
+        if image_state(lock[task]) != "ok":
+            out[task] = "image not pulled at its pinned digest"
+            continue
+        while ci_busy():
+            log(f"[swebench] a CI job is running; waiting before building {task}")
+            time.sleep(60)
+        done = subprocess.run(["nice", "-n", "19", "ionice", "-c", "3", "docker", "build", "-q",
+                               "--label", LABEL, str(folder / "environment")],
+                              capture_output=True, text=True, timeout=1800)
+        out[task] = "built" if done.returncode == 0 else "failed: " + (done.stderr.strip().splitlines() or ["?"])[-1][:200]
+        log(f"[swebench] {task}: {out[task]}")
+    return out
+
+
 def verify(ids: list[str]) -> dict[str, str]:
     lock = load_lock()["images"]
     return {task: image_state(lock[task]) for task in ids}
@@ -382,7 +411,7 @@ def main(argv: list[str] | None = None) -> int:
     t = sub.add_parser("tasks", help="Harbor task names in the pinned order")
     t.add_argument("--first", type=int)
     i = sub.add_parser("images", help="pull, verify or check the task images")
-    i.add_argument("action", choices=["pull", "verify", "gitcheck"])
+    i.add_argument("action", choices=["pull", "verify", "gitcheck", "build"])
     i.add_argument("--first", type=int)
     i.add_argument("--task", action="append")
     i.add_argument("--per-hour", type=int, default=60)
@@ -400,6 +429,11 @@ def main(argv: list[str] | None = None) -> int:
         failed = {k: v for k, v in result.items() if v.startswith("failed")}
         print(json.dumps({"pulled": sum(v == "pulled" for v in result.values()),
                           "present": sum(v == "present" for v in result.values()), "failed": failed}))
+        return 1 if failed else 0
+    if args.action == "build":
+        result = build(ids, args.tasks_dir, log=lambda m: print(m, file=sys.stderr, flush=True))
+        failed = {k: v for k, v in result.items() if v != "built"}
+        print(json.dumps({"built": len(result) - len(failed), "failed": failed}))
         return 1 if failed else 0
     if args.action == "verify":
         result = verify(ids)

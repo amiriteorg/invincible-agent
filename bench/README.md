@@ -425,7 +425,9 @@ pass). Same harnesses, adapters, headless settings, model and host rules as Term
   one, and `python -m invbench.swebench images pull [--first N]` pulls by that digest and tags it,
   so the build (Harbor builds without `--pull`) uses the pinned image. `run.sh` checks every task's
   image first (`images verify`) and refuses to start without it: no task slot ever waits on a
-  download. Docker Hub allows 100 anonymous pulls an hour per address, and the host's CI uses the
+  download. Each task's Dockerfile adds a `uv` install (from astral.sh and GitHub) to the image;
+  `images build` builds that into Docker's build cache beforehand, so the build in the task slot
+  is a cache hit. Docker Hub allows 100 anonymous pulls an hour per address, and the host's CI uses the
   same address, so the puller takes at most 60 an hour and leaves 40 spare. On disk: instances of
   the same project version share their environment layers (80 versions in all); 24 images took
   43 GB, so the 100-task sample takes about 110 GB and all 500 about 270 GB.
@@ -435,6 +437,7 @@ cd /srv/invincible-bench/rig
 bench/setup-ultra.sh --swe-bench                        # cache the pinned task definitions
 PYTHONPATH=bench ../tools/venv/bin/python -m invbench.swebench images pull --first 100   # ~1 h 40 m
 PYTHONPATH=bench ../tools/venv/bin/python -m invbench.swebench images gitcheck --first 100 --out ../state/swebv-gitcheck.json
+PYTHONPATH=bench ../tools/venv/bin/python -m invbench.swebench images build --first 100   # warm the build cache
 INVBENCH_BENCHMARK=swe-bench-verified bench/run.sh oracle none --tasks 20 --concurrency 2
 INVBENCH_BENCHMARK=swe-bench-verified INVBENCH_BLOCK_BENCHMARK=1 INVBENCH_INSTALL_CACHE=1 \
 INVBENCH_NONINTERACTIVE=1 bench/compare.sh deepseek/deepseek-flash --tasks 100 --per-job 2 \
