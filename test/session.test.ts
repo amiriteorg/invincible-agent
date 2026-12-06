@@ -83,6 +83,26 @@ describe("a session", () => {
     assert.deepEqual(second.counters, newCounters());
   });
 
+  it("carries on from another's snapshot, without its thinking blocks, and only before a run of its own", async () => {
+    const first = session(stub(() => ({ text: "noted", thinking: [{ type: "thinking", thinking: "remember it", signature: "sig" }] })));
+    await first.run("remember 42");
+    const snapshot = first.snapshot();
+    assert.ok(snapshot.messages.some((m) => m.role === "assistant" && m.thinking?.length), "the snapshot has what the session had");
+    const provider = stub(() => ({ text: "42" }));
+    const second = session(provider);
+    second.restore(snapshot);
+    snapshot.messages.length = 0;
+    assert.equal((await second.run("what was it?")).summary, "42");
+    const sent = provider.requests[0]!.messages;
+    assert.deepEqual(
+      sent.map((m) => `${m.role}: ${m.content}`),
+      ["user: remember 42", "assistant: noted", "user: what was it?"],
+      "the conversation so far (a copy: emptying the snapshot changed nothing), then the new request",
+    );
+    assert.ok(sent.every((m) => m.role !== "assistant" || !m.thinking), "thinking blocks aren't sent back to a model that may not have written them");
+    assert.throws(() => second.restore(first.snapshot()), /only before its first run/);
+  });
+
   it("keeps the first request and the latest ones, the current one above all, when it compacts", async () => {
     const provider = stub((r) => (r.tools.length === 0 ? { text: "SUMMARY OF EARLIER WORK" } : { text: "ok" }));
     const s = session(provider, 12_000);

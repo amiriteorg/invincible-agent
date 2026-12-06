@@ -16,7 +16,7 @@ import { costOf, type Price } from "../providers/models.ts";
 import { openItems } from "../tools/plan.ts";
 import type { PreparedCall, ToolRegistry, ToolSpec } from "../tools/registry.ts";
 import type { ShellSession } from "../tools/shell.ts";
-import { fail, newWorkState, type FileAccess, type PermissionGate, type ToolContext, type ToolResult, type WorkState } from "../tools/types.ts";
+import { fail, newWorkState, type FileAccess, type PermissionGate, type PlanItem, type ToolContext, type ToolResult, type WorkState } from "../tools/types.ts";
 import { extractTextToolCalls } from "../util/textcalls.ts";
 import { formatDuration, formatInt, plural, preview, truncateMiddle } from "../util/text.ts";
 import { historyChars, isGarbled, keepFrom, pruneToolResults, renderTranscript, TokenEstimator } from "./context.ts";
@@ -56,6 +56,14 @@ export interface RunOptions {
   timeoutMs?: number;
   /** When the time limit started counting, if before the run (while its MCP servers started, say). */
   startedAt?: number;
+}
+
+/** What a later session needs to carry on from this one (ACP session/load). */
+export interface SessionSnapshot {
+  messages: ChatMessage[];
+  /** Every request the session was given, in order. */
+  requests: string[];
+  plan: PlanItem[];
 }
 
 export interface RunResult {
@@ -124,6 +132,23 @@ export class AgentSession {
 
   get busy(): boolean {
     return this.running;
+  }
+
+  snapshot(): SessionSnapshot {
+    return structuredClone({ messages: this.messages, requests: this.requests, plan: this.state.plan });
+  }
+
+  /**
+   * Carries on from a snapshot, before the session's first run. Its thinking blocks are dropped, as for an edited
+   * history: the model reading it now may not be the one that wrote them.
+   */
+  restore(snapshot: SessionSnapshot): void {
+    if (this.running || this.messages.length || this.requests.length) throw new Error("A session takes a snapshot only before its first run.");
+    const copy = structuredClone(snapshot);
+    this.messages.push(...copy.messages);
+    this.requests.push(...copy.requests);
+    this.state.plan = copy.plan;
+    this.historyEdited();
   }
 
   /** The tokens the next request would be, estimated. */

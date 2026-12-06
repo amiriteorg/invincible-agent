@@ -4,7 +4,8 @@
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { after, before, describe, it } from "node:test";
@@ -25,12 +26,17 @@ interface Harness {
 type Decide = (request: RequestPermissionRequest) => string;
 
 /** Runs `op` against a fresh `invincible-agent acp` process. */
+// Sessions are kept in a folder of the tests' own, never in the home directory.
+const keptSessions = tempDir();
+after(() => keptSessions.cleanup());
+
 async function withAgent(
   model: FakeModel,
-  options: { args?: string[]; decide?: Decide; clientFs?: boolean; buffers?: Map<string, string> },
+  options: { args?: string[]; decide?: Decide; clientFs?: boolean; buffers?: Map<string, string>; env?: Record<string, string> },
   op: (agent: ClientContext, h: Harness) => Promise<void>,
 ): Promise<void> {
-  const child = spawn(process.execPath, [CLI, "acp", ...modelArgs(model.url), ...(options.args ?? [])], { cwd: ROOT, env: testEnv(), stdio: ["pipe", "pipe", "pipe"] });
+  const env = testEnv({ INVINCIBLE_AGENT_SESSIONS: keptSessions.path, ...options.env });
+  const child = spawn(process.execPath, [CLI, "acp", ...modelArgs(model.url), ...(options.args ?? [])], { cwd: ROOT, env, stdio: ["pipe", "pipe", "pipe"] });
   let stderr = "";
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (d: string) => (stderr += d));
@@ -237,6 +243,100 @@ describe("ACP", () => {
     } finally {
       await model.close();
       await http.close();
+    }
+  });
+
+  it("keeps a session, and a later agent loads it: the client is shown it again, and the model carries on from it", async () => {
+    const sessions = join(dir.path, "kept");
+    const work = join(dir.path, "load");
+    mkdirSync(work);
+    const first = await startFakeModel("openai", [
+      { text: "Writing it.", toolCalls: [{ name: "write", arguments: { path: "a.txt", content: "hello\n" } }] },
+      { toolCalls: [{ name: "bash", arguments: { command: "cat a.txt" } }] },
+      { text: "Wrote a.txt." },
+    ]);
+    let id = "";
+    try {
+      await withAgent(first, { env: { INVINCIBLE_AGENT_SESSIONS: sessions } }, async (agent, h) => {
+        assert.equal((h.init.agentCapabilities as { loadSession?: boolean }).loadSession, true);
+        id = (await agent.request("session/new", { cwd: work, mcpServers: [], _meta: { mode: "accept-edits" } })).sessionId;
+        const result = await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: "Write a.txt saying hello." }] });
+        assert.equal(result.stopReason, "end_turn", h.stderr());
+        if (first.errors.length) throw first.errors[0];
+      });
+    } finally {
+      await first.close();
+    }
+    assert.equal(statSync(join(sessions, `${id}.json`)).mode & 0o777, 0o600, "the session's file is its owner's only");
+    assert.equal(statSync(sessions).mode & 0o777, 0o700);
+
+    const second = await startFakeModel("openai", [
+      (req) => {
+        const messages = openAIMessages(req);
+        assert.deepEqual(
+          messages.filter((m) => m.role === "user").map((m) => m.content),
+          ["Write a.txt saying hello.", "What did you do?"],
+          "the conversation so far, then the new request",
+        );
+        assert.ok(messages.some((m) => m.role === "assistant" && m.content === "Wrote a.txt."));
+        assert.ok(messages.some((m) => m.role === "tool" && /a\.txt/.test(String(m.content))));
+        return { text: "I wrote a.txt." };
+      },
+    ]);
+    try {
+      await withAgent(second, { env: { INVINCIBLE_AGENT_SESSIONS: sessions } }, async (agent, h) => {
+        const loaded = await agent.request("session/load", { sessionId: id, cwd: work, mcpServers: [] });
+        assert.equal(loaded.modes?.currentModeId, "accept-edits", "the session's mode is kept");
+        // Shown again, before the answer: the prompt, the reply, the tool calls and their results, the last reply.
+        const replay = h.updates.map((n) => n.update as unknown as Record<string, unknown>);
+        assert.deepEqual(
+          replay.map((u) => u.sessionUpdate),
+          ["user_message_chunk", "agent_message_chunk", "tool_call", "tool_call_update", "tool_call", "tool_call_update", "agent_message_chunk"],
+        );
+        assert.deepEqual(replay[0]!.content, { type: "text", text: "Write a.txt saying hello." });
+        assert.deepEqual(replay[1]!.content, { type: "text", text: "Writing it." });
+        assert.equal(replay[2]!.title, "Write a.txt");
+        assert.equal(replay[3]!.status, "completed");
+        assert.match(JSON.stringify(replay[5]!.content), /hello/, "the command's output, as it was shown");
+        assert.deepEqual(replay[6]!.content, { type: "text", text: "Wrote a.txt." });
+        const result = await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: "What did you do?" }] });
+        assert.equal(result.stopReason, "end_turn", h.stderr());
+        if (second.errors.length) throw second.errors[0];
+      });
+    } finally {
+      await second.close();
+    }
+  });
+
+  it("loads only a kept session that isn't open, in its own folder; keeps none when told not to", async () => {
+    const sessions = join(dir.path, "refusals");
+    const elsewhere = join(dir.path, "elsewhere");
+    mkdirSync(elsewhere);
+    const model = await startFakeModel("openai", []);
+    const load = (agent: ClientContext, sessionId: string, cwd = dir.path): Promise<string> =>
+      agent.request("session/load", { sessionId, cwd, mcpServers: [] }).then(
+        () => "loaded",
+        (error: Error & { data?: unknown }) => `${error.message} ${JSON.stringify(error.data ?? null)}`,
+      );
+    try {
+      let id = "";
+      await withAgent(model, { env: { INVINCIBLE_AGENT_SESSIONS: sessions } }, async (agent) => {
+        id = (await agent.request("session/new", { cwd: dir.path, mcpServers: [] })).sessionId;
+        assert.match(await load(agent, id), /already open/);
+        assert.match(await load(agent, randomUUID()), /not found/i);
+        assert.match(await load(agent, "../../../etc/passwd"), /not found/i, "an id that isn't one never names a file");
+      });
+      await withAgent(model, { env: { INVINCIBLE_AGENT_SESSIONS: sessions } }, async (agent) => {
+        assert.match(await load(agent, id, elsewhere), /was in /, "a session loads only in its own folder");
+        assert.equal(await load(agent, id), "loaded", "kept since it was created, though it never got a prompt");
+      });
+      await withAgent(model, { env: { INVINCIBLE_AGENT_SESSIONS: "off" } }, async (agent, h) => {
+        assert.equal((h.init.agentCapabilities as { loadSession?: boolean }).loadSession, false);
+        await agent.request("session/new", { cwd: dir.path, mcpServers: [] });
+        assert.match(await load(agent, id), /not found/i);
+      });
+    } finally {
+      await model.close();
     }
   });
 

@@ -45,6 +45,7 @@ import { ToolRegistry } from "./tools/registry.ts";
 import type { McpConnection, McpServerSpec } from "./mcp/client.ts";
 import { connectServers, serverEnv, sseNotice } from "./mcp/connect.ts";
 import { mcpTools } from "./mcp/tools.ts";
+import { SessionStore, type StoredSession } from "./sessions.ts";
 import { ShellSession } from "./tools/shell.ts";
 import type { FileAccess, Permission, PermissionGate } from "./tools/types.ts";
 import { formatDuration, preview } from "./util/text.ts";
@@ -77,7 +78,14 @@ interface AcpSession {
   client: AgentContext | null;
   /** Updates go out in order, and all of them before the prompt's response. */
   updates: Promise<void>;
+  /** What the client was sent (streamed text joined) and the user's prompts, kept for session/load. */
+  record: SessionUpdate[];
+  created: string;
 }
+
+/** The text of a streamed chunk of the agent's, to join with the next. */
+const chunkText = (u: SessionUpdate): string | null =>
+  (u.sessionUpdate === "agent_message_chunk" || u.sessionUpdate === "agent_thought_chunk") && u.content.type === "text" ? u.content.text : null;
 
 /** The prompt's content blocks as one request. */
 export function promptText(blocks: readonly ContentBlock[]): string {
@@ -155,10 +163,36 @@ export async function runAcp(config: AgentConfig): Promise<number> {
   let clientCaps: ClientCapabilities = {};
   const transcript = config.transcript ? new Transcript(config.transcript) : undefined;
 
-  const send = (s: AcpSession, update: SessionUpdate): void => {
+  const store = config.sessionsDir ? new SessionStore(config.sessionsDir) : null;
+  let saveFailed = false;
+  /** Saves the session for session/load. A failure is said once, on stderr; the session goes on. */
+  const persist = (s: AcpSession): void => {
+    if (!store) return;
+    try {
+      store.save({ version: 1, id: s.id, cwd: s.cwd, mode: s.mode, created: s.created, updated: new Date().toISOString(), history: s.agent.snapshot(), updates: s.record });
+    } catch (error) {
+      if (!saveFailed) process.stderr.write(`invincible-agent: couldn't keep session ${s.id} for session/load: ${(error as Error).message}\n`);
+      saveFailed = true;
+    }
+  };
+  /** Keeps an update for session/load, joining streamed text to the chunk before it. */
+  const remember = (s: AcpSession, update: SessionUpdate): void => {
+    if (!store) return;
+    const last = s.record.at(-1);
+    const lastText = last ? chunkText(last) : null;
+    const text = chunkText(update);
+    if (last && lastText !== null && text !== null && last.sessionUpdate === update.sessionUpdate) {
+      s.record[s.record.length - 1] = { ...last, content: { type: "text", text: lastText + text } } as SessionUpdate;
+    } else s.record.push(update);
+  };
+  const notify = (s: AcpSession, update: SessionUpdate): void => {
     const client = s.client;
     if (!client) return;
     s.updates = s.updates.then(() => client.notify("session/update", { sessionId: s.id, update })).catch(() => {});
+  };
+  const send = (s: AcpSession, update: SessionUpdate): void => {
+    remember(s, update);
+    notify(s, update);
   };
 
   const bridge = (s: AcpSession): EventSink => ({
@@ -276,13 +310,74 @@ export async function runAcp(config: AgentConfig): Promise<number> {
     };
   };
 
+  /** A client's folder for a session: an absolute path to an existing folder, as its real path. */
+  const folder = (path: string): string => {
+    if (!isAbsolute(path) || !existsSync(path) || !statSync(path).isDirectory()) {
+      throw RequestError.invalidParams({ cwd: path }, "cwd must be an absolute path to an existing folder");
+    }
+    return realpathSync(path);
+  };
+
+  /** Sessions being loaded, not open yet. */
+  const loading = new Set<string>();
+
+  /** A session in a folder, with its MCP servers: a new one, or one carrying on from a stored session. */
+  const open = async (id: string, cwd: string, mode: PermissionMode, servers: readonly McpServer[], stored?: StoredSession): Promise<AcpSession> => {
+    const { connections, notices } = await connectMcpServers(servers, cwd);
+    for (const notice of notices) process.stderr.write(`invincible-agent: ${notice}\n`);
+    const shell = new ShellSession({ cwd, hideEnv: config.hiddenEnv, hideValues: config.apiKey ? [config.apiKey] : [], passEnv: config.passEnv });
+    const builtIn = defaultTools({ defaultTimeoutS: config.bashTimeoutS });
+    const tools = connections.length ? new ToolRegistry([...builtIn.tools, ...mcpTools(connections, new Set(builtIn.names))]) : builtIn;
+    const s = {
+      id,
+      cwd,
+      mode,
+      alwaysAllow: new Set<Permission>(),
+      shell,
+      tools,
+      mcp: connections,
+      notices,
+      controller: null,
+      client: null,
+      updates: Promise.resolve(),
+      record: stored ? [...stored.updates] : [],
+      created: stored?.created ?? new Date().toISOString(),
+    } as unknown as AcpSession;
+    const serverInstructions = Object.fromEntries(connections.filter((c) => c.instructions).map((c) => [c.name, c.instructions!]));
+    s.agent = new AgentSession({
+      provider: createProvider(config),
+      tools,
+      shell,
+      root: cwd,
+      allowOutside: config.allowOutside,
+      files: files(s),
+      permissions: gate(s),
+      maxTurns: config.maxTurns,
+      contextWindow: config.contextWindow,
+      reserveTokens: Math.min(config.maxOutputTokens, Math.floor(config.contextWindow / 4)),
+      price: config.price,
+      priceSource: config.priceSource,
+      interactive: true,
+      defaultTimeoutS: config.bashTimeoutS,
+      serverInstructions,
+      sink: bridge(s),
+      stream: {
+        onText: (text) => send(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } }),
+        onReasoning: (text) => send(s, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text } }),
+      },
+    });
+    if (stored) s.agent.restore(stored.history);
+    sessions.set(id, s);
+    return s;
+  };
+
   const app = acpAgent({ name: NAME })
     .onRequest("initialize", ({ params }) => {
       clientCaps = params.clientCapabilities ?? {};
       return {
         protocolVersion: PROTOCOL_VERSION,
         agentCapabilities: {
-          loadSession: false,
+          loadSession: store !== null,
           promptCapabilities: { image: false, audio: false, embeddedContext: true },
           mcpCapabilities: { http: true, sse: false },
           sessionCapabilities: { close: {} },
@@ -293,62 +388,47 @@ export async function runAcp(config: AgentConfig): Promise<number> {
     })
     .onRequest("authenticate", () => ({}))
     .onRequest("session/new", async ({ params }) => {
-      if (!isAbsolute(params.cwd) || !existsSync(params.cwd) || !statSync(params.cwd).isDirectory()) {
-        throw RequestError.invalidParams({ cwd: params.cwd }, "cwd must be an absolute path to an existing folder");
-      }
-      const cwd = realpathSync(params.cwd);
+      const cwd = folder(params.cwd);
       const meta = (params._meta ?? {}) as Record<string, unknown>;
       const asked = meta.mode ?? meta.permissionMode;
-      const id = randomUUID();
-      const { connections, notices } = await connectMcpServers(params.mcpServers ?? [], cwd);
-      for (const notice of notices) process.stderr.write(`invincible-agent: ${notice}\n`);
-      const shell = new ShellSession({ cwd, hideEnv: config.hiddenEnv, hideValues: config.apiKey ? [config.apiKey] : [], passEnv: config.passEnv });
-      const builtIn = defaultTools({ defaultTimeoutS: config.bashTimeoutS });
-      const tools = connections.length ? new ToolRegistry([...builtIn.tools, ...mcpTools(connections, new Set(builtIn.names))]) : builtIn;
-      const s = {
-        id,
-        cwd,
-        mode: isMode(asked) ? asked : config.mode,
-        alwaysAllow: new Set<Permission>(),
-        shell,
-        tools,
-        mcp: connections,
-        notices,
-        controller: null,
-        client: null,
-        updates: Promise.resolve(),
-      } as unknown as AcpSession;
-      const serverInstructions = Object.fromEntries(connections.filter((c) => c.instructions).map((c) => [c.name, c.instructions!]));
-      s.agent = new AgentSession({
-        provider: createProvider(config),
-        tools,
-        shell,
-        root: cwd,
-        allowOutside: config.allowOutside,
-        files: files(s),
-        permissions: gate(s),
-        maxTurns: config.maxTurns,
-        contextWindow: config.contextWindow,
-        reserveTokens: Math.min(config.maxOutputTokens, Math.floor(config.contextWindow / 4)),
-        price: config.price,
-        priceSource: config.priceSource,
-        interactive: true,
-        defaultTimeoutS: config.bashTimeoutS,
-        serverInstructions,
-        sink: bridge(s),
-        stream: {
-          onText: (text) => send(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } }),
-          onReasoning: (text) => send(s, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text } }),
-        },
-      });
-      sessions.set(id, s);
-      return { sessionId: id, modes: { currentModeId: s.mode, availableModes: MODES } };
+      const s = await open(randomUUID(), cwd, isMode(asked) ? asked : config.mode, params.mcpServers ?? []);
+      persist(s);
+      return { sessionId: s.id, modes: { currentModeId: s.mode, availableModes: MODES } };
+    })
+    .onRequest("session/load", async ({ params, client }) => {
+      if (!store) throw RequestError.methodNotFound("session/load");
+      const cwd = folder(params.cwd);
+      const id = params.sessionId;
+      if (sessions.has(id) || loading.has(id)) throw RequestError.invalidRequest({ sessionId: id }, "this session is already open");
+      let stored: StoredSession | null;
+      try {
+        stored = store.load(id);
+      } catch (error) {
+        throw RequestError.internalError({ sessionId: id }, (error as Error).message);
+      }
+      if (!stored) throw RequestError.sessionNotFound(id);
+      if (stored.cwd !== cwd) throw RequestError.invalidParams({ cwd: params.cwd }, `session ${id} was in ${stored.cwd}`);
+      const meta = (params._meta ?? {}) as Record<string, unknown>;
+      const asked = meta.mode ?? meta.permissionMode;
+      loading.add(id);
+      let s: AcpSession;
+      try {
+        s = await open(id, cwd, isMode(asked) ? asked : isMode(stored.mode) ? stored.mode : config.mode, params.mcpServers ?? [], stored);
+      } finally {
+        loading.delete(id);
+      }
+      s.client = client;
+      // The conversation so far, as the client was shown it, before the answer.
+      for (const update of stored.updates) notify(s, update);
+      await s.updates;
+      return { modes: { currentModeId: s.mode, availableModes: MODES } };
     })
     .onRequest("session/set_mode", ({ params }) => {
       const s = sessions.get(params.sessionId);
       if (!s) throw RequestError.sessionNotFound(params.sessionId);
       if (!isMode(params.modeId)) throw RequestError.invalidParams({ modeId: params.modeId }, "unknown mode");
       s.mode = params.modeId;
+      persist(s);
       return {};
     })
     .onRequest("session/prompt", async ({ params, client }) => {
@@ -362,6 +442,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       }
       const request = promptText(params.prompt);
       if (!request) return { stopReason: "end_turn" };
+      for (const block of params.prompt) remember(s, { sessionUpdate: "user_message_chunk", content: block });
       const controller = new AbortController();
       s.controller = controller;
       try {
@@ -374,6 +455,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
         return { stopReason: stopReason(result.status) };
       } finally {
         s.controller = null;
+        persist(s);
       }
     })
     .onNotification("session/cancel", ({ params }) => {
