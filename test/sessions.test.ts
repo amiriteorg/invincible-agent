@@ -7,7 +7,7 @@ import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync,
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { page, SessionStore, sessionsDir, type StoredSession } from "../src/sessions.ts";
+import { keptUsage, page, SessionStore, sessionsDir, type StoredSession } from "../src/sessions.ts";
 import { tempDir } from "./helpers/run.ts";
 
 const session = (id: string): StoredSession => ({
@@ -40,6 +40,26 @@ describe("kept sessions", () => {
       assert.deepEqual(readdirSync(store.dir), [`${id}.json`], "no temporary file left");
       assert.equal(statSync(join(store.dir, `${id}.json`)).mode & 0o777, 0o600);
       assert.equal(statSync(store.dir).mode & 0o777, 0o700);
+    } finally {
+      dir.cleanup();
+    }
+  });
+
+  it("keep their usage ahead of the history, and only a sound one is taken back", () => {
+    const dir = tempDir();
+    try {
+      const store = new SessionStore(dir.path);
+      const id = randomUUID();
+      store.save({ ...session(id), usage: { used: 4010, costUsd: 0.00612 } });
+      const text = readFileSync(join(dir.path, `${id}.json`), "utf8");
+      assert.ok(text.indexOf('"usage"') < text.indexOf('"history"'), "in the head, which a list reads");
+      const kept = store.load(id)!;
+      assert.deepEqual(keptUsage(kept), { used: 4010, costUsd: 0.00612 });
+      assert.deepEqual(keptUsage({ ...kept, usage: { used: 10, costUsd: null } }), { used: 10, costUsd: null }, "a cost that wasn't known stays unknown");
+      assert.equal(keptUsage(session(id)), null, "a file from before usage was kept has none");
+      for (const usage of [{ used: "10", costUsd: 0 }, { used: -1, costUsd: 0 }, { used: 10, costUsd: -1 }, { used: 10, costUsd: "1" }, { used: 10 }, null]) {
+        assert.equal(keptUsage({ ...kept, usage } as unknown as StoredSession), null, JSON.stringify(usage));
+      }
     } finally {
       dir.cleanup();
     }

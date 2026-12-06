@@ -289,12 +289,14 @@ describe("ACP", () => {
       await withAgent(second, { env: { INVINCIBLE_AGENT_SESSIONS: sessions } }, async (agent, h) => {
         const loaded = await agent.request("session/load", { sessionId: id, cwd: work, mcpServers: [] });
         assert.equal(loaded.modes?.currentModeId, "accept-edits", "the session's mode is kept");
-        // Shown again, before the answer: the prompt, the reply, the tool calls and their results, the last reply.
+        // Shown again, before the answer: the prompt, the reply, the tool calls and their results, the last reply, and
+        // where the usage stands.
         const replay = h.updates.map((n) => n.update as unknown as Record<string, unknown>);
         assert.deepEqual(
           replay.map((u) => u.sessionUpdate),
-          ["user_message_chunk", "agent_message_chunk", "tool_call", "tool_call_update", "tool_call", "tool_call_update", "agent_message_chunk"],
+          ["user_message_chunk", "agent_message_chunk", "tool_call", "tool_call_update", "tool_call", "tool_call_update", "agent_message_chunk", "usage_update"],
         );
+        assert.equal(replay[7]!.used, 1050, "the last request's prompt and reply");
         assert.deepEqual(replay[0]!.content, { type: "text", text: "Write a.txt saying hello." });
         assert.deepEqual(replay[1]!.content, { type: "text", text: "Writing it." });
         assert.equal(replay[2]!.title, "Write a.txt");
@@ -307,6 +309,86 @@ describe("ACP", () => {
       });
     } finally {
       await second.close();
+    }
+  });
+
+  it("tells the client the context's size and the session's cost after each model request; a loaded session goes on from its total", async () => {
+    const sessions = join(dir.path, "usage");
+    const work = join(dir.path, "usage-work");
+    mkdirSync(work);
+    // USD per million tokens: input 1, output 2, cache reads 0.5.
+    const priced = { INVINCIBLE_AGENT_SESSIONS: sessions, INVINCIBLE_AGENT_PRICE: "1,2,0.5" };
+    const args = ["--context-window", "200000"];
+    const usageOf = (h: Harness) => updatesOf(h, "usage_update").map((u) => ({ used: u.used, size: u.size, cost: u.cost as { amount: number; currency: string } | undefined }));
+    const near = (actual: number | undefined, expected: number, what: string): void =>
+      assert.ok(actual !== undefined && Math.abs(actual - expected) < 1e-12, `${what}: ${actual} is not ${expected}`);
+    const first = await startFakeModel("openai", [
+      // 1000 tokens in, 400 of them cached, and 100 out: 600 × $1 + 400 × $0.5 + 100 × $2 per million = $0.001.
+      { toolCalls: [{ name: "bash", arguments: { command: "true" } }], usage: { input: 1000, output: 100, cached: 400 } },
+      { text: "Done.", usage: { input: 3000, output: 50, cached: 1000 } },
+      { text: "Still done.", usage: { input: 4000, output: 10, cached: 3000 } },
+    ]);
+    let id = "";
+    try {
+      await withAgent(first, { args, env: priced }, async (agent, h) => {
+        id = (await agent.request("session/new", { cwd: work, mcpServers: [] })).sessionId;
+        assert.equal((await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: "Run true." }] })).stopReason, "end_turn", h.stderr());
+        let usage = usageOf(h);
+        assert.deepEqual(
+          usage.map((u) => [u.used, u.size, u.cost?.currency]),
+          [
+            [1100, 200000, "USD"],
+            [3050, 200000, "USD"],
+          ],
+          "after each request: its prompt and its reply, in a window of 200000",
+        );
+        near(usage[0]!.cost?.amount, 0.001, "the first request's cost");
+        near(usage[1]!.cost?.amount, 0.0036, "the session's cost so far");
+        assert.equal((await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: "Again." }] })).stopReason, "end_turn", h.stderr());
+        usage = usageOf(h);
+        assert.equal(usage.length, 3);
+        assert.equal(usage[2]!.used, 4010);
+        near(usage[2]!.cost?.amount, 0.00612, "the cost goes on across prompts");
+        if (first.errors.length) throw first.errors[0];
+      });
+    } finally {
+      await first.close();
+    }
+
+    const second = await startFakeModel("openai", [{ text: "Yes.", usage: { input: 5000, output: 20, cached: 4000 } }]);
+    try {
+      await withAgent(second, { args, env: priced }, async (agent, h) => {
+        await agent.request("session/load", { sessionId: id, cwd: work, mcpServers: [] });
+        let usage = usageOf(h);
+        assert.equal(usage.length, 1, "a loaded session tells its usage once, before the load's answer");
+        assert.equal(usage[0]!.used, 4010);
+        near(usage[0]!.cost?.amount, 0.00612, "the kept total");
+        assert.equal((await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: "Done?" }] })).stopReason, "end_turn", h.stderr());
+        usage = usageOf(h);
+        assert.equal(usage.length, 2);
+        assert.equal(usage[1]!.used, 5020);
+        near(usage[1]!.cost?.amount, 0.00916, "and goes on from it");
+        if (second.errors.length) throw second.errors[0];
+      });
+    } finally {
+      await second.close();
+    }
+
+    // A model whose price isn't known: the context's size alone.
+    const unpriced = await startFakeModel("openai", [{ text: "Hi.", usage: { input: 700, output: 30 } }]);
+    try {
+      await withAgent(unpriced, { args, env: { INVINCIBLE_AGENT_SESSIONS: sessions } }, async (agent, h) => {
+        const sessionId = (await agent.request("session/new", { cwd: work, mcpServers: [] })).sessionId;
+        assert.equal((await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Hi." }] })).stopReason, "end_turn", h.stderr());
+        const usage = updatesOf(h, "usage_update");
+        assert.equal(usage.length, 1);
+        assert.equal(usage[0]!.used, 730);
+        assert.equal(usage[0]!.size, 200000);
+        assert.equal("cost" in usage[0]!, false, "no cost when the price isn't known");
+        if (unpriced.errors.length) throw unpriced.errors[0];
+      });
+    } finally {
+      await unpriced.close();
     }
   });
 

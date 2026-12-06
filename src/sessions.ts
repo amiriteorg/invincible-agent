@@ -21,10 +21,27 @@ export interface StoredSession {
   updated: string;
   /** The first request, on one line, for session/list. A session without a prompt has none. */
   title?: string;
+  /** What usage_update last told the client. Files written before it was kept have none: their cost is unknown. */
+  usage?: SessionUsage;
   /** Everything above comes before this in the file, so a list reads only the head. */
   history: SessionSnapshot;
   /** What the client was sent, in order, with streamed text joined, and the user's prompts. */
   updates: SessionUpdate[];
+}
+
+/** A session's usage as usage_update gives it: the tokens in context after its last model request, and its cost so far. */
+export interface SessionUsage {
+  used: number;
+  /** In USD; null once a request's price wasn't known. */
+  costUsd: number | null;
+}
+
+/** A kept session's usage, if its file has a sound one. */
+export function keptUsage(session: StoredSession): SessionUsage | null {
+  const u = session.usage;
+  if (!u || typeof u !== "object" || !Number.isFinite(u.used) || u.used < 0) return null;
+  if (u.costUsd !== null && !(Number.isFinite(u.costUsd) && u.costUsd >= 0)) return null;
+  return { used: u.used, costUsd: u.costUsd };
 }
 
 /**
@@ -193,8 +210,8 @@ export class SessionStore {
     const path = join(this.dir, `${session.id}.json`);
     const temp = `${path}.${process.pid}.tmp`;
     // In this order, whatever the caller's: session/list reads what comes before the history.
-    const { version, id, cwd, mode, created, updated, title, history, updates } = session;
-    const ordered = { version, id, cwd, mode, created, updated, ...(title !== undefined ? { title } : {}), history, updates };
+    const { version, id, cwd, mode, created, updated, title, usage, history, updates } = session;
+    const ordered = { version, id, cwd, mode, created, updated, ...(title !== undefined ? { title } : {}), ...(usage !== undefined ? { usage } : {}), history, updates };
     const fd = openSync(temp, "w", 0o600);
     try {
       fchmodSync(fd, 0o600);
