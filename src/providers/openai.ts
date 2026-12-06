@@ -100,6 +100,8 @@ export class OpenAIProvider implements Provider {
   readonly name = "openai" as const;
   readonly model: string;
   readonly baseUrl: string;
+  /** Chat Completions sends no thinking blocks; the reasoning it sends back (reasoning_content) is never dropped. */
+  readonly bindsThinking = false;
   private readonly config: ProviderConfig;
   private readonly state: Adaptable;
   private ids = 0;

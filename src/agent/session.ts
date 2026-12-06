@@ -154,8 +154,8 @@ export class AgentSession {
   }
 
   /**
-   * Carries on from a snapshot, before the session's first run. Its thinking blocks are dropped, as for an edited
-   * history: the model reading it now may not be the one that wrote them.
+   * Carries on from a snapshot, before the session's first run. Its thinking blocks are treated as after an edited
+   * history (dropped where the endpoint binds them: the model reading them now may not be the one that wrote them).
    */
   restore(snapshot: SessionSnapshot): void {
     if (this.running || this.messages.length || this.requests.length) throw new Error("A session takes a snapshot only before its first run.");
@@ -687,10 +687,12 @@ export class AgentSession {
   }
 
   /**
-   * The history was edited (not only appended to): thinking blocks, which newer Claude models bind to everything
-   * before them, can't be sent back any more.
+   * The history was edited (not only appended to): where the endpoint binds thinking blocks to everything before them
+   * (newer Claude models), they can't be sent back any more. Where it doesn't (DeepSeek's Anthropic endpoint, which
+   * needs them back), they stay.
    */
   private historyEdited(): void {
+    if (!this.options.provider.bindsThinking) return;
     for (let i = 0; i < this.messages.length; i++) {
       const m = this.messages[i]!;
       if (m.role === "assistant" && m.thinking?.length) {
