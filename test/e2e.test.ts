@@ -459,6 +459,36 @@ describe("headless runs", () => {
     }
   });
 
+  it("asks once, before it finishes, for a check of the result as the task's checker would make it", async () => {
+    const work = join(dir.path, "final-check");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "bash", arguments: { command: "echo hi > out.txt" } }] },
+      { text: "Done." },
+      (req) => {
+        const last = openAIMessages(req).at(-1)!;
+        assert.equal(last.role, "user");
+        assert.match(String(last.content), /^Before you finish, check your result the way the task's checker will/);
+        return { toolCalls: [{ name: "bash", arguments: { command: "cat out.txt" } }] };
+      },
+      { text: "Checked: out.txt holds hi. Done." },
+    ]);
+    try {
+      const run = await runCli(["-p", "Write hi to out.txt.", "--cwd", work, "--json", ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_FINAL_CHECK: "on" }) });
+      expectExit(run, 0, model);
+      const f = final(run.events);
+      assert.equal(f.status, "done");
+      assert.equal(f.turns, 4);
+      assert.equal(f.summary, "Checked: out.txt holds hi. Done.");
+      assert.equal(ofType(run.events, "notice").filter((n) => n.kind === "final_check").length, 1);
+      const bad = await runCli(["-p", "x", "--cwd", work, ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_FINAL_CHECK: "maybe" }) });
+      assert.equal(bad.code, 2);
+      assert.match(bad.stderr, /INVINCIBLE_AGENT_FINAL_CHECK must be on or off, not "maybe"/);
+    } finally {
+      await model.close();
+    }
+  });
+
   it("ends at the time limit, stopping the command in flight", async () => {
     const work = join(dir.path, "timeout");
     await import("node:fs").then((fs) => fs.mkdirSync(work));

@@ -88,6 +88,19 @@ function serverNotes(notes: Record<string, string> | undefined): string {
   return `\n\n# MCP servers\nTools named mcp__<server>__<tool> come from these servers, which say:\n${entries.map(([name, text]) => `## ${name}\n${text.trim().slice(0, 2000)}`).join("\n")}`;
 }
 
+/**
+ * Sent once when a headless run that did something first means to finish. In TB2 runs, every task the agent wrongly
+ * thought done had been checked after its last change, by a check the task's own checker would not have accepted: the
+ * wording loosened, an output never parsed, one example input, a default changed, data retyped by hand.
+ */
+export const FINAL_CHECK = `Before you finish, check your result the way the task's checker will, one requirement at a time:
+- Exact wording: each name, path, command, value and format the task gives must match it character for character.
+- Outputs read back: open each file you produced and parse it as a program would (a JSON, CSV or Python-literal parser, say), checking it has the types and structure the task names.
+- Fresh inputs: if the checker may run your program on inputs of its own, run it on a few new ones you make, not only on the examples.
+- Defaults kept: don't silence a program's output or change options the task didn't ask you to change; a checker may rely on them.
+- Nothing copied by hand: rebuild or compare by code any data you typed in from earlier output (values, tables, lists).
+Fix whatever doesn't hold and check it again. When everything holds, give your final summary, saying how each requirement was checked.`;
+
 export const SUMMARY_SYSTEM =
   "You summarize the work of an AI coding agent so that it can continue with a fresh context. You are precise and factual, and you keep every detail the agent needs to continue: exact names, paths, commands, errors.";
 

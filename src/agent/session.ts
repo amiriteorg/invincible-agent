@@ -23,7 +23,7 @@ import { historyChars, isGarbled, keepFrom, pruneToolResults, renderTranscript, 
 import { newCounters, type Counters, type EventSink, type RunStatus, type UsageTotals } from "./events.ts";
 import { isUnifiedDiff, patchInCommand } from "../tools/patch-apply.ts";
 import { replayedReasoningChars } from "../providers/openai.ts";
-import { SUMMARY_SYSTEM, summaryRequest, systemPrompt } from "./prompt.ts";
+import { SUMMARY_SYSTEM, summaryRequest, systemPrompt, FINAL_CHECK } from "./prompt.ts";
 
 export interface SessionOptions {
   provider: Provider;
@@ -48,6 +48,8 @@ export interface SessionOptions {
   stream?: { onText?(delta: string): void; onReasoning?(delta: string): void };
   /** How many times a run may be asked not to stop yet (default 2). */
   maxNudges?: number;
+  /** Before a run that used tools finishes, ask once for a check of the result as the task's checker would make it. */
+  finalCheck?: boolean;
   /** The date the prompt gives (for reproducible tests). */
   date?: string;
   /** MCP servers' notes on their tools, for the system prompt. */
@@ -212,6 +214,7 @@ export class AgentSession {
     let overflows = 0;
     let nudges = 0;
     let workedSinceNudge = true;
+    let finalChecked = false;
     let lastText = "";
 
     const finish = (asked: RunStatus, given: { error?: string } = {}): RunResult => {
@@ -344,6 +347,16 @@ export class AgentSession {
         this.counters.stop_nudges++;
         this.notice("stop_nudge", preview(objection, 300));
         this.messages.push({ role: "user", content: objection });
+        continue;
+      }
+      // Once, before a run that did something ends: check the result as the task's checker will. Not when there is too
+      // little time or too few turns left to act on it.
+      const tight = (deadline !== undefined && deadline - Date.now() < 2 * 60_000) || maxTurns - this.turn < 3;
+      if (this.options.finalCheck && !finalChecked && this.counters.tool_calls > 0 && !tight) {
+        finalChecked = true;
+        workedSinceNudge = false;
+        this.notice("final_check", "Asking the model to check its result against the task, as the task's checker would, before it finishes.");
+        this.messages.push({ role: "user", content: FINAL_CHECK });
         continue;
       }
       return finish("done");

@@ -33,6 +33,8 @@ export interface AgentConfig {
   price: Price | null;
   priceSource: "table" | "env" | "none";
   bashTimeoutS: number;
+  /** Ask once, before a headless run that used tools finishes, for a check of the result as the task's checker will make it. */
+  finalCheck: boolean;
   retry: RetryPolicy;
   idleTimeoutMs: number;
   json: boolean;
@@ -173,6 +175,8 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
   const maxOutputTokens = positiveInt("--max-output-tokens", values["max-output-tokens"]) ?? info.maxOutputTokens;
   const thinking = (values.thinking ?? env.INVINCIBLE_AGENT_THINKING ?? "").trim().toLowerCase();
   if (thinking && thinking !== "on" && thinking !== "off") throw new UsageError(`--thinking must be on or off, not "${thinking}".`);
+  const finalCheck = env.INVINCIBLE_AGENT_FINAL_CHECK?.trim();
+  if (finalCheck && finalCheck !== "on" && finalCheck !== "off") throw new UsageError(`INVINCIBLE_AGENT_FINAL_CHECK must be on or off, not "${finalCheck}".`);
   const effort = (values.effort ?? env.INVINCIBLE_AGENT_EFFORT ?? "").trim().toLowerCase();
   if (effort && !(EFFORTS as readonly string[]).includes(effort)) throw new UsageError(`--effort must be one of ${EFFORTS.join(", ")}, not "${effort}".`);
   const budgetRaw = (values["thinking-budget"] ?? env.INVINCIBLE_AGENT_THINKING_BUDGET ?? "").trim();
@@ -237,6 +241,7 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     price: info.price,
     priceSource: info.priceSource,
     bashTimeoutS: Math.max(1, Math.round(seconds("INVINCIBLE_AGENT_BASH_TIMEOUT") ?? 120)),
+    finalCheck: finalCheck !== "off",
     retry,
     idleTimeoutMs: (seconds("INVINCIBLE_AGENT_STREAM_IDLE_TIMEOUT") ?? 300) * 1000,
     json: values.json === true,

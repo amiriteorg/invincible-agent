@@ -99,6 +99,7 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     interactive: false,
     defaultTimeoutS: config.bashTimeoutS,
     ...(config.timeoutS ? { timeLimitS: config.timeoutS } : {}),
+    finalCheck: config.finalCheck,
     ...(mcp.connections.length ? { serverInstructions } : {}),
     sink,
   });

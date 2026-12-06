@@ -136,6 +136,37 @@ describe("the budget note", () => {
   });
 });
 
+describe("the final check", () => {
+  // One command, then a summary; whatever follows is the answer to a check, then a summary again.
+  const work = () =>
+    stub((r) => {
+      const asked = r.messages.filter((m) => m.role === "user").length;
+      if (!r.messages.some((m) => m.role === "tool")) return { toolCalls: [{ id: "call", name: "bash", arguments: { command: "true" } }] };
+      return { text: asked > 1 ? "Checked each requirement: done." : "Done." };
+    });
+  const checks = (s: AgentSession) => s.messages.filter((m) => m.role === "user" && /check your result the way the task's checker will/.test(String(m.content)));
+
+  it("asks once, before a run that did something finishes, for a check of the result as the task's checker would make it", async () => {
+    const s = session(work(), 128_000, { finalCheck: true });
+    const result = await s.run("go");
+    assert.equal(result.status, "done");
+    assert.equal(result.turns, 3);
+    assert.equal(result.summary, "Checked each requirement: done.");
+    const [check, ...more] = checks(s);
+    assert.ok(check && !more.length, "asked once");
+    assert.match(String(check.content), /character for character/);
+    assert.match(String(check.content), /parse it as a program would/);
+    assert.match(String(check.content), /new ones you make/);
+  });
+
+  it("doesn't ask when it is off, when nothing was done, or when little time or few turns are left", async () => {
+    assert.equal((await session(work()).run("go")).turns, 2, "off by default");
+    assert.equal((await session(stub(() => ({ text: "4" })), 128_000, { finalCheck: true }).run("2+2?")).turns, 1, "a question answered without tools");
+    assert.equal((await session(work(), 128_000, { finalCheck: true }).run("go", { timeoutMs: 90_000 })).turns, 2, "under two minutes left");
+    assert.equal((await session(work(), 128_000, { finalCheck: true, maxTurns: 4 }).run("go")).turns, 2, "too few turns left");
+  });
+});
+
 describe("a session", () => {
   it("keeps the conversation across runs", async () => {
     const provider = stub((r) => ({ text: `answer ${r.messages.filter((m) => m.role === "user").length}` }));
