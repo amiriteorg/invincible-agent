@@ -70,6 +70,8 @@ export interface ToolResult {
   /** For ACP and the transcript. */
   exitCode?: number;
   diff?: { path: string; oldText: string | null; newText: string };
+  /** One diff for each file a call changed, when it changed several (apply_patch). */
+  diffs?: { path: string; oldText: string | null; newText: string }[];
   locations?: { path: string; line?: number }[];
 }
 

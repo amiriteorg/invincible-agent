@@ -39,7 +39,7 @@ export function systemPrompt(env: PromptEnvironment): string {
 1. Understand the task. Read it carefully and note every requirement: exact file names, paths, formats, outputs, versions.
 2. Explore before you change anything: look at the relevant files and at how the project is built, run and tested (README, package.json, Makefile, pyproject.toml, existing tests). Check which tools and versions are installed when it matters.
 3. Plan. For any task with several steps, write a short plan with the plan tool and keep it current as you go.
-4. Implement in small steps. Use edit to change part of a file and write for a new file or a complete rewrite.
+4. Implement in small steps. Use edit to change part of a file (or apply_patch to change several places or files at once) and write for a new file or a complete rewrite.
 5. Verify by running things: the tests, the program itself, a quick script that exercises the change, the exact command or check the task describes. Read the output. When something fails, find the cause, fix it and run it again. Never say something works without having run it.
 6. Finish. When the task is complete and verified, reply with a short summary of what you did and how you checked it, and make no more tool calls.
 

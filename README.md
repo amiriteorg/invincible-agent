@@ -25,7 +25,8 @@ over the Agent Client Protocol, like any other agent.
   - a persistent shell that survives long-running processes and timeouts;
   - an interactive terminal (a real pseudo-terminal) for REPLs, full-screen programs and anything that asks on its
     terminal;
-  - read, edit, write and search;
+  - read, edit (one place, or several places and files at once with `apply_patch`, in the Codex-style patch
+    format or as a unified diff), write and search;
   - a plan it keeps up to date.
 
 ## Install
@@ -137,7 +138,9 @@ an error the retries couldn't fix, a refusal, cancelled); `2` a usage error, fou
 `json_repaired`, `args_as_object`, `text_tool_calls`, `names_repaired`, `editor_translated`, `args_repaired`,
 `unknown_tools`, `bad_json`, `schema_errors`, `truncated_calls`, `retries`, `rate_limited`, `server_errors`,
 `network_errors`, `stream_errors`, `empty_replies`, `garbled_replies`, `length_continuations`, `max_tokens_reduced`,
-`stop_nudges`, `repeated_calls`, `compactions`, `context_overflows`.
+`stop_nudges`, `repeated_calls`, `compactions`, `context_overflows`. And the way the model chose to change files, by
+call: `edits_with_edit`, `edits_with_write`, `edits_with_patch` (`apply_patch`, `*** Begin Patch` format),
+`edits_with_diff` (`apply_patch` with a unified diff) and `edits_with_patch_in_bash` (`apply_patch` typed into `bash`).
 
 **The transcript** (`--transcript`) has every event above plus `system` (the prompt and tools), `model_request` and
 `model_response` (the model's text, reasoning and raw tool calls), each with `seq` and `t_ms`. Given the same model
@@ -205,9 +208,10 @@ offered.
 `session/list` gives the kept sessions, the latest first (by folder, when the client asks for one), titled with their
 first request, in pages of 100. `session/delete` removes one; an open one is closed first. When the agent starts it
 removes the sessions not written to in 30 days: `INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS` sets the days, and `0` keeps
-them forever. It also tightens an existing sessions folder to 0700 (creating one already does). It does that only
-when the folder is the agent's own: yours, not shared (a sticky folder like `/tmp`), and holding only session files.
-Otherwise it leaves the folder as it is, and says so on stderr.
+them forever. It also tightens an existing sessions folder to 0700 (creating one already does). It does both only in a
+folder that is the agent's own: yours, not shared (a sticky folder like `/tmp`), and holding only session files. A
+session file it removes must be yours too. Otherwise it leaves the folder and its files as they are, and says so on
+stderr.
 
 ## How it keeps going
 
@@ -216,8 +220,10 @@ What it does about the ways open models fail, each counted in `counters`:
 - **Tool calls repaired:** arguments that are invalid JSON (trailing commas, single quotes, unquoted keys, raw
   newlines, an unescaped quote, a missing closing brace), arguments sent as an object, a bare value, a command given
   as a list, a timeout in milliseconds; other agents' names for a tool or a parameter (`str_replace`, `file_path`,
-  `TodoWrite`), and the `str_replace_editor` tool. What can't be repaired gets a precise error (what was wrong, what
-  the tool takes) so the model corrects itself. A call cut off by the output limit is never run half-written.
+  `TodoWrite`), and the `str_replace_editor` tool. `apply_patch <<'EOF' … EOF` typed into `bash`, as models trained
+  on Codex-style edits run it, is applied by the agent (there is no such program). What can't be repaired gets a
+  precise error (what was wrong, what the tool takes) so the model corrects itself. A call cut off by the output limit
+  is never run half-written.
 - **Tool calls written as text** are read: `<tool_call>` (Hermes, Qwen), Qwen3-Coder's `<function=…>`, GLM's
   `<arg_key>`, `<invoke>` XML, Kimi's and DeepSeek's tool-call tokens, Mistral's `[TOOL_CALLS]`, JSON blocks.
 - **Retries** on 429, 5xx, dropped and stalled streams, with exponential backoff and jitter. `Retry-After` is honored

@@ -75,13 +75,15 @@ function withoutReadNumbers(content: string): string | null {
   return lines.map((l) => l.replace(READ_NUMBER, "")).join("\n");
 }
 
-function noteEdit(ctx: ToolContext, display: string): void {
+/** A file changed: noted for the stop check (changed since the last run) and the summary. */
+export function noteEdit(ctx: ToolContext, display: string): void {
   ctx.state.lastEditSeq = ctx.state.seq;
   ctx.state.editedSinceRun.add(display);
   ctx.state.edited.add(display);
 }
 
-async function readExisting(ctx: ToolContext, path: ResolvedPath): Promise<string | null> {
+/** A file's text, through the client's buffers when it offers them; null when there's none. */
+export async function readExisting(ctx: ToolContext, path: ResolvedPath): Promise<string | null> {
   if (!existsSync(path.abs) && !ctx.files.viaClient) return null;
   try {
     return await ctx.files.readText(path.abs);

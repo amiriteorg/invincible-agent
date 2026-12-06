@@ -1,4 +1,7 @@
+import { resolve } from "node:path";
 import { formatDuration, preview } from "../util/text.ts";
+import { applyPatch } from "./patch.ts";
+import { patchInCommand } from "./patch-apply.ts";
 import { MAX_COMMAND_OUTPUT, type CommandResult } from "./shell.ts";
 import { fail, ok, type Tool, type ToolContext, type WorkState } from "./types.ts";
 
@@ -177,6 +180,10 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
     async run(args, ctx) {
       const command = String(args.command);
       if (!command.trim()) return fail("The command is empty.");
+      // apply_patch typed as a command, as models trained on Codex-style edits run it: there's no such program, so the
+      // agent applies the patch itself, asking about each file as an edit.
+      const patch = patchInCommand(command);
+      if (patch) return applyPatch(patch.text, ctx, patch.cd ? resolve(ctx.shell.cwd, patch.cd) : ctx.shell.cwd);
       const allowed = await ctx.permissions.ask("command", { toolCallId: ctx.callId, title: `Run ${preview(command, 200)}`, toolKind: "execute", rawInput: args });
       if (!allowed) return fail("The user declined to run this command. Don't run it again; choose another approach or explain what you need.");
       if (args.run_in_background === true) {

@@ -419,6 +419,37 @@ describe("ACP", () => {
     }
   });
 
+  it("shows the client a diff for each file a patch changes", async () => {
+    const work = join(dir.path, "patched");
+    mkdirSync(work);
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "apply_patch", arguments: { input: "*** Begin Patch\n*** Add File: one.txt\n+1\n*** Add File: two.txt\n+2\n*** End Patch" } }] },
+      { toolCalls: [{ name: "bash", arguments: { command: "cat one.txt two.txt" } }] },
+      { text: "Added both." },
+    ]);
+    try {
+      await withAgent(model, {}, async (agent, h) => {
+        const session = await agent.request("session/new", { cwd: work, mcpServers: [] });
+        const result = await agent.request("session/prompt", { sessionId: session.sessionId, prompt: [{ type: "text", text: "Add one.txt and two.txt." }] });
+        assert.equal(result.stopReason, "end_turn", h.stderr());
+        if (model.errors.length) throw model.errors[0];
+        const call = updatesOf(h, "tool_call").find((u) => u.title === "Patch one.txt, two.txt")!;
+        assert.ok(call, updatesOf(h, "tool_call").map((u) => u.title).join(" | "));
+        const done = updatesOf(h, "tool_call_update").find((u) => u.toolCallId === call.toolCallId)!;
+        const diffs = (done.content as { type: string; path?: string; newText?: string }[]).filter((c) => c.type === "diff");
+        assert.deepEqual(
+          diffs.map((d) => [d.path, d.newText]),
+          [
+            [join(work, "one.txt"), "1\n"],
+            [join(work, "two.txt"), "2\n"],
+          ],
+        );
+      });
+    } finally {
+      await model.close();
+    }
+  });
+
   it("cancels a running prompt, killing its command", async () => {
     const work = join(dir.path, "cancel");
     await import("node:fs").then((fs) => fs.mkdirSync(work));
