@@ -10,7 +10,7 @@ import { defaultTools } from "../src/tools/index.ts";
 import { localFiles } from "../src/tools/paths.ts";
 import { ShellSession } from "../src/tools/shell.ts";
 import { ptyBackend } from "../src/tools/terminal/pty.ts";
-import { guardedKill, ownProcessGroup } from "../src/util/kill.ts";
+import { guardedKill, ownProcessGroup, sessionMembers, type ProcessProbe } from "../src/util/kill.ts";
 import { newWorkState, type ToolContext } from "../src/tools/types.ts";
 import { tempDir } from "./helpers/run.ts";
 
@@ -37,6 +37,56 @@ describe("the kill guard", () => {
     assert.equal(guardedKill(424242, "SIGTERM", stub), true);
     assert.equal(guardedKill(-424242, "SIGKILL", stub), true);
     assert.deepEqual(reached, [424242, -424242]);
+  });
+});
+
+describe("a terminal session's members", () => {
+  // Stubs for /proc (Linux) and ps (elsewhere): no real process is looked at, and nothing is signalled.
+  const linux = (sessions: Record<number, number>): ProcessProbe => ({
+    platform: "linux",
+    self: 100,
+    sessionOf: (pid) => sessions[pid] ?? null,
+    pids: () => Object.keys(sessions).map(Number),
+    ttyOf: () => null,
+    pidsOnTty: () => [],
+  });
+  const elsewhere = (ttys: Record<number, string>): ProcessProbe => ({
+    platform: "darwin",
+    self: 100,
+    sessionOf: () => null,
+    pids: () => [],
+    ttyOf: (pid) => ttys[pid] ?? null,
+    pidsOnTty: (tty) =>
+      Object.entries(ttys)
+        .filter(([, t]) => t === tty)
+        .map(([pid]) => Number(pid)),
+  });
+
+  it("on Linux, are the processes of the session the leader leads", () => {
+    const probe = linux({ 100: 50, 101: 50, 500: 500, 501: 500, 502: 500 });
+    assert.deepEqual(sessionMembers(500, probe)?.(), [500, 501, 502]);
+  });
+
+  it("on Linux, are nobody when the leader doesn't lead its own session (it shares ours)", () => {
+    // A backend that skipped setsid: the leader is in session 50, ours. Listing it would reach the harness.
+    assert.equal(sessionMembers(500, linux({ 100: 50, 101: 50, 500: 50 })), null);
+    assert.equal(sessionMembers(500, linux({ 100: 50 })), null, "a leader that is gone");
+  });
+
+  it("elsewhere, are the processes on the leader's terminal, when that isn't ours", () => {
+    assert.deepEqual(sessionMembers(500, elsewhere({ 100: "ttys001", 500: "ttys009", 501: "ttys009", 502: "ttys001" }))?.(), [500, 501]);
+    assert.deepEqual(sessionMembers(500, elsewhere({ 100: "??", 500: "ttys009" }))?.(), [500], "we may have no terminal at all");
+  });
+
+  it("elsewhere, are nobody when the leader's terminal is ours, or it has none", () => {
+    assert.equal(sessionMembers(500, elsewhere({ 100: "ttys001", 500: "ttys001", 501: "ttys001" })), null);
+    assert.equal(sessionMembers(500, elsewhere({ 100: "ttys001", 500: "??" })), null);
+    assert.equal(sessionMembers(500, elsewhere({ 100: "ttys001" })), null, "a leader that is gone");
+  });
+
+  it("never lists 0 or 1", () => {
+    assert.deepEqual(sessionMembers(500, linux({ 0: 500, 1: 500, 500: 500 }))?.(), [500]);
+    assert.equal(sessionMembers(1, linux({ 1: 1 })), null);
   });
 });
 

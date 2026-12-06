@@ -84,33 +84,67 @@ export function guardedKill(target: number, signal: NodeJS.Signals | number, kil
   }
 }
 
-/**
- * The processes of a terminal session, given its (verified) leader: those in its session (Linux, from /proc) or with
- * its terminal as their controlling terminal (elsewhere, from ps -t). Background jobs are among them, in process
- * groups of their own. A process outside can't join the session, so this names only what was started in it. Returns
- * a function that lists them now, or null if the leader's session can't be read.
- */
-export function sessionMembers(leader: number): (() => number[]) | null {
-  if (!Number.isInteger(leader) || leader <= 1) return null;
-  if (process.platform === "linux") {
-    const sid = Number(procStat(leader)?.[3]);
-    if (!Number.isInteger(sid) || sid <= 1) return null;
-    return () => {
-      let entries: string[] = [];
-      try {
-        entries = readdirSync("/proc").filter((e) => /^\d+$/.test(e));
-      } catch {
-        return [];
-      }
-      return entries.map(Number).filter((pid) => Number(procStat(pid)?.[3]) === sid);
-    };
-  }
-  const tty = spawnSync("ps", ["-o", "tty=", "-p", String(leader)], { encoding: "utf8", timeout: 3000 }).stdout?.trim();
-  if (!tty || tty.startsWith("?")) return null;
-  return () =>
-    (spawnSync("ps", ["-o", "pid=", "-t", tty], { encoding: "utf8", timeout: 3000 }).stdout ?? "")
+/** What sessionMembers reads of the system: /proc on Linux, ps elsewhere (a stub in tests). */
+export interface ProcessProbe {
+  platform: NodeJS.Platform;
+  /** Our own pid. */
+  self: number;
+  /** Linux: a process's session id, or null if it's gone. */
+  sessionOf(pid: number): number | null;
+  /** Linux: every process. */
+  pids(): number[];
+  /** Elsewhere: a process's controlling terminal as ps names it ("ttys002", or "??" for none), or null if it's gone. */
+  ttyOf(pid: number): string | null;
+  /** Elsewhere: the processes whose controlling terminal it is. */
+  pidsOnTty(tty: string): number[];
+}
+
+const systemProbe: ProcessProbe = {
+  platform: process.platform,
+  self: process.pid,
+  sessionOf(pid) {
+    const sid = Number(procStat(pid)?.[3]);
+    return Number.isInteger(sid) ? sid : null;
+  },
+  pids() {
+    try {
+      return readdirSync("/proc")
+        .filter((e) => /^\d+$/.test(e))
+        .map(Number);
+    } catch {
+      return [];
+    }
+  },
+  ttyOf(pid) {
+    const out = spawnSync("ps", ["-o", "tty=", "-p", String(pid)], { encoding: "utf8", timeout: 3000 });
+    const tty = out.stdout?.trim();
+    return out.status === 0 && tty ? tty : null;
+  },
+  pidsOnTty(tty) {
+    return (spawnSync("ps", ["-o", "pid=", "-t", tty], { encoding: "utf8", timeout: 3000 }).stdout ?? "")
       .split(/\s+/)
       .filter(Boolean)
       .map(Number)
-      .filter((pid) => Number.isInteger(pid) && pid > 1);
+      .filter((pid) => Number.isInteger(pid));
+  },
+};
+
+/**
+ * The processes of a terminal session, given its (verified) leader, background jobs in groups of their own included.
+ * It rests on one assumption, checked here: the PTY helper started the leader in a session of its own (setsid), with
+ * the PTY as its controlling terminal. On Linux the leader must lead its session (its session id is its pid); elsewhere
+ * its controlling terminal must not be ours. A backend that skipped setsid would leave the leader in our own session,
+ * on our own terminal, and listing that would reach the harness and everything beside it; then this returns null and
+ * the caller stops only the helper's own group. A process outside can't join the session, so what is listed was
+ * started in it. Returns a function that lists the members now (never 0 or 1), or null.
+ */
+export function sessionMembers(leader: number, probe: ProcessProbe = systemProbe): (() => number[]) | null {
+  if (!Number.isInteger(leader) || leader <= 1) return null;
+  if (probe.platform === "linux") {
+    if (probe.sessionOf(leader) !== leader) return null;
+    return () => probe.pids().filter((pid) => pid > 1 && probe.sessionOf(pid) === leader);
+  }
+  const tty = probe.ttyOf(leader);
+  if (!tty || tty.startsWith("?") || tty === probe.ttyOf(probe.self)) return null;
+  return () => probe.pidsOnTty(tty).filter((pid) => pid > 1);
 }

@@ -303,6 +303,9 @@ export class PtySession {
       // a hangup on to its jobs only sometimes), listed from the verified leader while it is there.
       const leader = inner();
       const members = leader ? sessionMembers(leader) : null;
+      if (leader && !members) {
+        this.closeNote ??= `${this.id}'s processes couldn't be confirmed as a session of their own, so only its program and the terminal's helper were stopped`;
+      }
       const signalAll = (signal: NodeJS.Signals): void => {
         kill(leader !== null ? inner() : null, signal);
         // Listed again each time: a process that ended (and whose pid went to another) is no longer among them.
