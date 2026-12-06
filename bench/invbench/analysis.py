@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import tomllib
 from collections import Counter
@@ -229,7 +230,10 @@ def never_started(job_dir: Path) -> list[dict[str, Any]]:
         if not _never_started(res):
             continue
         exc = res["exception_info"]
-        message = (exc.get("exception_message") or "").strip()
+        lines = [l.strip() for l in (exc.get("exception_message") or "").splitlines() if l.strip()]
+        # The cause, not the command: the last line that reads like an error (git's "fatal: ...",
+        # apt's "E: ..."), else the first line.
+        causes = [l for l in lines if re.search(r"(?i)^(fatal|error|e):|\bfailed to\b|\b404\b", l)]
         out.append(
             {
                 "task": res.get("task_name"),
@@ -238,7 +242,7 @@ def never_started(job_dir: Path) -> list[dict[str, Any]]:
                 if (res.get("agent_setup") or {}).get("started_at")
                 else "environment start",
                 "exception": exc.get("exception_type"),
-                "message": message.splitlines()[0][:160] if message else "",
+                "message": (causes[-1] if causes else lines[0] if lines else "")[:160],
                 "started_at": res.get("started_at"),
             }
         )
