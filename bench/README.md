@@ -277,6 +277,22 @@ download nothing from GitHub when they install (Terminus 2 only if the package m
 install tmux). Runs record the lock's hash (`install_cache` in `invbench-run.json`) and each trial
 records what it took from the cache.
 
+To check it, run each cached harness on one task with GitHub unreachable from the task container
+([`compose/no-github.yaml`](compose/no-github.yaml)) and the agent cut off after a few seconds:
+setup must pass with the cache and fail without it.
+
+```sh
+for h in opencode goose invincible-agent; do
+  for cache in 1 0; do
+    INVBENCH_INSTALL_CACHE=$cache INVBENCH_EXTRA_COMPOSE=bench/compose/no-github.yaml \
+      bench/run.sh $h deepseek/deepseek-flash --task fix-git --job-name cachecheck-$h-$cache \
+      -- --agent-timeout-multiplier 0.02
+  done
+done
+PYTHONPATH=bench python3 -m invbench.analysis infra /srv/invincible-bench/jobs/cachecheck-*
+                                       # expected: only the -0 jobs list a trial
+```
+
 ## Re-running infrastructure failures
 
 A trial whose agent never started (Harbor recorded an exception and no agent run, because the
@@ -284,9 +300,10 @@ environment or the harness install failed) says nothing about the agent. Such tr
 a separate job under the run's conditions, and the report gives the score both ways:
 
 ```sh
-python -m invbench.analysis infra $JOBS/<job> [--exclude qemu-startup,qemu-alpine-ssh]
+JOBS=/srv/invincible-bench/jobs; export PYTHONPATH=bench
+python3 -m invbench.analysis infra $JOBS/<job> [--exclude qemu-startup,qemu-alpine-ssh]
                                        # lists them and prints the run.sh line to re-run them
-python -m invbench.analysis replace $JOBS/<job> $JOBS/<re-run job>
+python3 -m invbench.analysis replace $JOBS/<job> $JOBS/<re-run job>
                                        # as measured, and with them replaced (raw and adjusted)
 ```
 

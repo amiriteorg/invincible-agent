@@ -1,0 +1,17 @@
+# For checking the install cache only, never for benchmark runs: GitHub's hostnames resolve to the
+# container itself, where nothing listens, so any request to GitHub fails at once. With
+# INVBENCH_INSTALL_CACHE=1 the cached harnesses (opencode, goose, invincible-agent) must still
+# install; without it their setup must fail. See "Install cache" in bench/README.md.
+services:
+  main:
+    extra_hosts:
+      - "github.com:127.0.0.1"
+      - "www.github.com:127.0.0.1"
+      - "api.github.com:127.0.0.1"
+      - "codeload.github.com:127.0.0.1"
+      - "uploads.github.com:127.0.0.1"
+      - "raw.githubusercontent.com:127.0.0.1"
+      - "objects.githubusercontent.com:127.0.0.1"
+      - "release-assets.githubusercontent.com:127.0.0.1"
+      - "github-releases.githubusercontent.com:127.0.0.1"
+      - "gist.githubusercontent.com:127.0.0.1"
