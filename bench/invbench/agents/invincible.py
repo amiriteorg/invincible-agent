@@ -16,7 +16,9 @@ Two choices beyond the bare contract, both supported by the CLI:
   pytorch-model-recovery instruction does;
 - ``--allow-outside``: headless runs otherwise keep the file tools inside the working directory,
   while every other harness here runs with full permissions in the throwaway task container, and
-  many tasks write outside ``/app``.
+  many tasks write outside ``/app``;
+- ``--timeout``: Harbor's agent limit for the trial less ``timeout_margin_sec`` (default 60), so
+  the agent knows its time budget (recorded in the trial's ``agent_result.metadata``).
 
 ``--json`` output goes to ``/logs/agent/invincible-agent.jsonl`` and ``--transcript`` writes the
 full run to ``invincible-agent.transcript.jsonl`` beside it. Token usage comes from the
@@ -26,6 +28,7 @@ lines summed.
 
 from __future__ import annotations
 
+import os
 import shlex
 from pathlib import Path
 from typing import Any, override
@@ -45,6 +48,7 @@ from invbench.agents._common import (
     resolve_endpoint,
     upload_text,
 )
+from invbench.timeouts import trial_agent_timeout_sec
 from invbench.usage import usage_from_events
 
 NODE_MAJOR = 22
@@ -65,12 +69,23 @@ class InvincibleAgent(BaseInstalledAgent):
         package: str | None = None,
         source_commit: str | None = None,
         allow_outside: bool | str = True,
+        timeout_margin_sec: float | str = 60,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self._package = Path(package) if package else None
         self._source_commit = source_commit
         self._allow_outside = str(allow_outside).lower() not in ("false", "0", "no")
+        self._timeout_margin = float(timeout_margin_sec)
+        self._timeout_passed: int | None = None
+
+    def _agent_timeout(self) -> int | None:
+        """Harbor's limit for this trial minus the margin, for --timeout (None if unknown)."""
+        tasks_dir = Path(os.environ.get("HOME", "/root")) / ".cache" / "harbor" / "tasks"
+        limit = trial_agent_timeout_sec(self.logs_dir.parent, tasks_dir)
+        if limit is None:
+            return None
+        return max(30, int(limit - self._timeout_margin))
 
     @staticmethod
     @override
@@ -120,13 +135,16 @@ class InvincibleAgent(BaseInstalledAgent):
         await upload_text(environment, instruction, INSTRUCTION_PATH, mode="0644")
         logs = self.environment_logs_dir.as_posix()
         outside = "--allow-outside " if self._allow_outside else ""
+        # Tell the agent its time limit (Harbor's, less a margin) so it can pace itself.
+        self._timeout_passed = self._agent_timeout()
+        timeout = f"--timeout {self._timeout_passed} " if self._timeout_passed else ""
         await self.exec_as_agent(
             environment,
             command=(
                 ". ~/.nvm/nvm.sh >/dev/null 2>&1; "
                 f"invincible-agent -p - --model {shlex.quote(endpoint.model_id)} "
                 f"--provider {provider} --base-url {shlex.quote(endpoint.base_url)} "
-                f"--api-key-env {KEY_ENV} {outside}--json "
+                f"--api-key-env {KEY_ENV} {outside}{timeout}--json "
                 f"--transcript {logs}/{TRANSCRIPT} "
                 f"< {INSTRUCTION_PATH} > {logs}/{OUTPUT} 2> {logs}/invincible-agent.stderr.txt; "
                 f"status=$?; rm -f {INSTRUCTION_PATH}; exit $status"
@@ -136,6 +154,12 @@ class InvincibleAgent(BaseInstalledAgent):
 
     @override
     def populate_context_post_run(self, context: AgentContext) -> None:
+        context.metadata = {
+            **(context.metadata or {}),
+            "timeout_sec_passed": self._timeout_passed,
+            "timeout_margin_sec": self._timeout_margin,
+            "allow_outside": self._allow_outside,
+        }
         total, cost = usage_from_events(list(iter_json_lines(self.logs_dir / OUTPUT)))
         if total.seen:
             context.n_input_tokens = total.input
