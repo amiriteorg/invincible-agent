@@ -522,13 +522,39 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       return {};
     });
 
+  /** Every session stopped: its prompt, commands, background jobs, terminals and MCP servers. */
+  const closeAll = async (): Promise<void> => {
+    const open = [...sessions.values()];
+    sessions.clear();
+    await Promise.all(
+      open.map(async (s) => {
+        s.controller?.abort();
+        await Promise.all([s.shell.dispose(), ...s.mcp.map((c) => c.close())]);
+      }),
+    );
+  };
+
+  // Told to stop (an editor closing it, Ctrl-C): the sessions are stopped as when the client goes, then the agent
+  // exits. What they started runs in process groups of their own, so it would outlive an agent that simply died. A
+  // second signal, or a stop taking more than 5 s, exits at once.
+  let stopping = false;
+  const onSignal = (): void => {
+    if (stopping) process.exit(1);
+    stopping = true;
+    setTimeout(() => process.exit(1), 5000).unref();
+    void closeAll().finally(() => {
+      transcript?.close();
+      process.exit(0);
+    });
+  };
+  const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
+  for (const signal of signals) process.on(signal, onSignal);
+
   const stream = ndJsonStream(Writable.toWeb(process.stdout) as WritableStream<Uint8Array>, Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>);
   const connection = app.connect(stream);
   await connection.closed;
-  for (const s of sessions.values()) {
-    s.controller?.abort();
-    await Promise.all([s.shell.dispose(), ...s.mcp.map((c) => c.close())]);
-  }
+  for (const signal of signals) process.off(signal, onSignal);
+  await closeAll();
   transcript?.close();
   return 0;
 }

@@ -13,7 +13,10 @@ import { createInterface } from "node:readline";
 const log = (line) => {
   if (process.env.MCP_FIXTURE_LOG) appendFileSync(process.env.MCP_FIXTURE_LOG, `${line}\n`);
 };
-if (process.env.MCP_FIXTURE_CHILD) log(`child ${spawn("sleep", ["60"], { stdio: "ignore" }).pid}`);
+if (process.env.MCP_FIXTURE_CHILD) {
+  log(`server ${process.pid}`);
+  log(`child ${spawn("sleep", ["60"], { stdio: "ignore" }).pid}`);
+}
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 const result = (id, text) => send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }] } });
 
