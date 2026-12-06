@@ -72,8 +72,10 @@ def _now() -> str:
 
 
 class BlockLog(BaseJobPlugin):
-    def __init__(self, **kwargs: Any):
+    def __init__(self, lookup_tries: int = 15, lookup_wait_sec: float = 2.0, **kwargs: Any):
         super().__init__(**kwargs)
+        self.lookup_tries = max(1, int(lookup_tries))
+        self.lookup_wait_sec = float(lookup_wait_sec)
         self._trials: dict[str, tuple[str, str]] = {}
         self._job_dir: Path | None = None
 
@@ -83,11 +85,20 @@ class BlockLog(BaseJobPlugin):
         job.on_trial_ended(self._trial_ended)
 
     async def _environment_started(self, event: "TrialHookEvent") -> None:
-        address = await asyncio.to_thread(container_address, event.trial_name)
+        since = _now()
+        # Compose can report the environment started a moment before Docker lists the container
+        # on the filter network (seen once in a blocked run): look again for up to ~30 s.
+        address = None
+        for attempt in range(self.lookup_tries):
+            address = await asyncio.to_thread(container_address, event.trial_name)
+            if address:
+                break
+            await asyncio.sleep(self.lookup_wait_sec)
         if address:
-            self._trials[event.trial_name] = (address, _now())
+            self._trials[event.trial_name] = (address, since)
         else:
-            print(f"[block-log] no filter address for {event.trial_name}", file=sys.stderr, flush=True)
+            print(f"[block-log] no filter address for {event.trial_name}; its refusals stay in the "
+                  "filter's access log (saved by bench/filter.sh down)", file=sys.stderr, flush=True)
 
     async def _trial_ended(self, event: "TrialHookEvent") -> None:
         if event.trial_name not in self._trials or self._job_dir is None:

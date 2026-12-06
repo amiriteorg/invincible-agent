@@ -99,6 +99,14 @@ up() {
 }
 
 down() {
+  # Keep the access log (time, client address, status, blocked flag, method, host, path) before the
+  # container goes: refusals the per-trial block log could not attribute stay findable by address.
+  if docker inspect "$NAME" >/dev/null 2>&1; then
+    local saved
+    saved="$BENCH_ROOT/logs/filter-access-$(date -u +%Y%m%dT%H%M%SZ).log"
+    install -d -m 0700 "$BENCH_ROOT/logs"
+    (umask 077; docker logs "$NAME" >"$saved" 2>&1) && log "saved the access log to $saved"
+  fi
   docker rm -f "$NAME" >/dev/null 2>&1 && log "removed $NAME" || true
   docker network rm "$NET" >/dev/null 2>&1 && log "removed $NET" || true
   wipe

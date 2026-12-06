@@ -58,6 +58,20 @@ class BlockLogTest(unittest.TestCase):
             record = json.loads((job_dir / "blocked-requests.jsonl").read_text())
             self.assertEqual(record["refused"], 2)
 
+    def test_address_looked_up_again_until_the_container_is_listed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            job_dir = Path(tmp) / "job"
+            (job_dir / "x__abc").mkdir(parents=True)
+            job = SimpleNamespace(job_dir=job_dir, hooks={})
+            job.on_environment_started = lambda cb: job.hooks.__setitem__("env", cb)
+            job.on_trial_ended = lambda cb: job.hooks.__setitem__("end", cb)
+            plugin = block_log.BlockLog(lookup_tries=5, lookup_wait_sec=0.01)
+            asyncio.run(plugin.on_job_start(job))
+            answers = iter([None, None, "172.31.240.5"])   # listed on the third look
+            with mock.patch.object(block_log, "container_address", side_effect=lambda name: next(answers)):
+                asyncio.run(job.hooks["env"](SimpleNamespace(trial_name="x__abc")))
+            self.assertEqual(plugin._trials["x__abc"][0], "172.31.240.5")
+
 
 if __name__ == "__main__":
     unittest.main()

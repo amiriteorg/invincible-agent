@@ -439,6 +439,10 @@ GPU sandbox account (Harbor supports Modal and Daytona with `-e`); the adapters 
   (off-peak at DeepSeek) are priced as peak. It is not the bill.
 - A trial held by the CI gate counts its wait in the job's wall time; the summary reports how
   long the gate was closed so it can be subtracted. Agent time is never affected.
+- Blocked runs point the filtered hostnames' IPv4 addresses at the filter (`extra_hosts`); their
+  IPv6 (AAAA) records still resolve, but the task networks have no IPv6 route, so connections go
+  through the filter (`filter.sh test` checks it from such a container). A network with IPv6
+  would need the overlay to cover it.
 - One sample per task (`-k 1`) by default. Pass rates on 89 tasks carry about ±10 points of
   95% interval; add samples (`-- -k 3`) before calling a close result.
 
