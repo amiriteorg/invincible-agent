@@ -437,18 +437,20 @@ export class AgentSession {
         let j = i;
         while (j < prepared.length && prepared[j]!.ok && (prepared[j] as Extract<PreparedCall, { ok: true }>).tool.readOnly) j++;
         const batch = prepared.slice(i, j);
-        const start = i;
-        await Promise.all(batch.map(async (call, k) => (outcomes[start + k] = await this.runOne(call, signal, deadline))));
+        // They run together; their results are told in the order of the calls, whatever order they finish in.
+        const done = await Promise.all(batch.map((call) => this.execute(call, signal, deadline)));
+        done.forEach((d, k) => (outcomes[i + k] = this.report(batch[k]!, d)));
         i = j;
       } else {
-        outcomes[i] = await this.runOne(p, signal, deadline);
+        outcomes[i] = this.report(p, await this.execute(p, signal, deadline));
         i++;
       }
     }
     return outcomes;
   }
 
-  private async runOne(p: PreparedCall, signal: AbortSignal, deadline: number | undefined): Promise<Outcome> {
+  /** Runs a call (or refuses it, as prepared), telling that it began. */
+  private async execute(p: PreparedCall, signal: AbortSignal, deadline: number | undefined): Promise<{ result: ToolResult; started: number }> {
     this.state.seq++;
     const c = this.counters;
     c.tool_calls++;
@@ -495,6 +497,13 @@ export class AgentSession {
         result = fail(`The ${name} tool failed: ${(error as Error).message ?? String(error)}`);
       }
     }
+    return { result, started };
+  }
+
+  /** Tells a call's result (to the record, and to the model as the outcome returned). */
+  private report(p: PreparedCall, { result, started }: { result: ToolResult; started: number }): Outcome {
+    const c = this.counters;
+    const name = p.ok ? p.tool.name : p.name || "unknown";
     if (result.isError) c.tool_errors++;
     let content = truncateMiddle(result.content, RESULT_CAP).text;
     // The same call with the same result, again and again: say so, so the model tries something else.
