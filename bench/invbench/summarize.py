@@ -248,6 +248,16 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
                 when = agent_start + timedelta(seconds=agent_sec / 2)
             priced = prices.price(model, when, n_in or 0, n_cache or 0, n_out or 0)
             off_peak = prices.price_at(model, "off_peak", n_in or 0, n_cache or 0, n_out or 0)
+        # Did the agent's run overlap DeepSeek's (or the model's) peak window at all? Peak hours
+        # mean double prices and possibly slower service; reports mark these trials.
+        in_peak = None
+        entry = prices.lookup(model)
+        if entry is not None and agent_start is not None:
+            end = agent_start + timedelta(seconds=agent_sec or 0)
+            in_peak = any(
+                prices.tier(entry, moment) == "peak"
+                for moment in (agent_start, agent_start + (end - agent_start) / 2, end)
+            )
         refused_log = trial_dir / "blocked-requests.log"
         refused = (
             len(refused_log.read_text(encoding="utf-8").splitlines()) if refused_log.is_file() else None
@@ -268,6 +278,7 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
                 "cost_usd_computed": None if priced is None else round(priced[0], 6),
                 "cost_usd_off_peak_basis": None if off_peak is None else round(off_peak, 6),
                 "price_tier": None if priced is None else priced[1],
+                "in_peak_window": in_peak,
                 "cost_usd_harness": agent_result.get("cost_usd"),
                 "harness_version": agent_info.get("version"),
             }
@@ -363,6 +374,7 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
         "errors": dict(errors.most_common()),
         "benchmark_block": meta.get("benchmark_block"),
         "install_cache": meta.get("install_cache"),
+        "peak_window_trials": sorted(t["task"] for t in trials if t.get("in_peak_window")),
         "noninteractive": meta.get("noninteractive"),
         "blocked_run_settings": meta.get("blocked_run_settings"),
         "blocked_requests": {
@@ -455,6 +467,11 @@ def render_markdown(s: dict[str, Any]) -> str:
             + (f" ({', '.join(b['trials_with_refusals'])})" if b.get("trials_with_refusals") else "")
             + ".\n"
         )
+    if s.get("peak_window_trials"):
+        out.append(
+            f"- {len(s['peak_window_trials'])} trials ran (at least partly) in the model provider's "
+            "peak window, at peak prices and possibly slower service; marked † in the table.\n"
+        )
     if s.get("blocked_run_settings"):
         out.append(f"- Blocked-run settings: {s['blocked_run_settings']}.\n")
     if s.get("noninteractive"):
@@ -487,7 +504,8 @@ def render_markdown(s: dict[str, Any]) -> str:
             f"| {t['task']} | {t['reward'] if t['reward'] is not None else 'n/a'} "
             f"| {t.get('benchmark_fetch') or ''} "
             f"| {'' if t.get('blocked_requests') is None else t['blocked_requests']} "
-            f"| {fmt_duration(t['agent_sec'])} | {fmt_int(t['n_input_tokens'])}{cached} "
+            f"| {fmt_duration(t['agent_sec'])}{' †' if t.get('in_peak_window') else ''} "
+            f"| {fmt_int(t['n_input_tokens'])}{cached} "
             f"| {fmt_int(t['n_output_tokens'])} | {fmt_usd(t['cost_usd_computed'])} "
             f"| {t['exception'] or ''} |\n"
         )

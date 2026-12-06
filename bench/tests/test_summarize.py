@@ -82,6 +82,11 @@ class SummarizeTest(unittest.TestCase):
         self.assertEqual(s["cost_usd"]["harness_reported"], 3.0)
         tiers = {t["task"]: t["price_tier"] for t in s["trials"]}
         self.assertEqual(tiers, {"a": "peak", "b": "off_peak", "c": None})
+        # a and c ran on Monday 08:00, inside 06-10 (c has no token counts, but its agent ran then)
+        self.assertEqual(s["peak_window_trials"], ["a", "c"])
+        md = summarize.render_markdown(s)
+        self.assertIn("2 trials ran (at least partly) in the model provider's peak window", md)
+        self.assertIn("4m 00s †", md)
         self.assertEqual(s["time"]["wall_sec"], 5400.0)
         self.assertEqual(s["time"]["ci_gate_closed_sec"], 600.0)  # 08:10-08:20, overlapping holds
         self.assertEqual(s["time"]["ci_gate_holds"], 2)
