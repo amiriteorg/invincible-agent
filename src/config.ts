@@ -2,8 +2,8 @@
  * Options from the command line and the environment, checked. Anything wrong here is a usage error (exit code 2),
  * found before a model is called.
  */
-import { realpathSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { modelInfo, type Price } from "./providers/models.ts";
 import { DEFAULT_RETRY, type RetryPolicy } from "./providers/retry.ts";
 
@@ -128,6 +128,11 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     if (!statSync(cwd).isDirectory()) throw new Error("not a folder");
   } catch {
     throw new UsageError(`--cwd must be an existing folder, not "${cwdRaw}".`);
+  }
+
+  if (values.transcript !== undefined) {
+    const folder = dirname(resolve(values.transcript));
+    if (!existsSync(folder) || !statSync(folder).isDirectory()) throw new UsageError(`--transcript: the folder ${folder} doesn't exist.`);
   }
 
   const info = modelInfo(model, env);

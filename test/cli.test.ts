@@ -34,6 +34,7 @@ describe("the command line", () => {
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--max-turns", "0"], /--max-turns must be a whole number above 0/],
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--cwd", "/no/such/dir"], /--cwd must be an existing folder/],
       [["-p", "   ", "--model", "m"], /The task is empty/],
+      [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--transcript", "/no/such/dir/t.jsonl"], /--transcript: the folder \/no\/such\/dir doesn't exist/],
       [["acp", "-p", "x"], /-p doesn't go with acp/],
       [["do", "it"], /Unexpected argument: do/],
     ] as const) {

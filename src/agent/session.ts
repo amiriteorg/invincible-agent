@@ -205,16 +205,17 @@ export class AgentSession {
         if (deadline !== undefined && Date.now() >= deadline) return finish("timeout", { error: `The time limit was reached during a model call: ${(error as Error).message}` });
         return finish("error", { error: (error as Error).message });
       }
-      overflows = 0;
       this.recordUsage(response.usage);
 
-      if (response.finishReason === "context_overflow" && !response.toolCalls.length && overflows < 3) {
-        overflows++;
+      if (response.finishReason === "context_overflow" && !response.toolCalls.length) {
+        // The model ran out of window mid-reply: compact and ask again, a few times at most.
+        if (++overflows > 3) return finish("error", { error: "The model's context window stayed full after compacting three times." });
         this.counters.context_overflows++;
         this.notice("context_overflow", "The model's context window is full: compacting.");
         await this.maybeCompact(signal, true);
         continue;
       }
+      overflows = 0;
 
       let text = response.text;
       let rawCalls: { id: string; name: string; arguments: string | Record<string, unknown> }[] = response.toolCalls;
