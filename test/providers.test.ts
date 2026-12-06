@@ -135,6 +135,49 @@ describe("OpenAI-compatible provider", () => {
     }
   });
 
+  it("reads a context overflow sent inside a 200 stream as one", async () => {
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end('data: {"error":{"code":400,"message":"This endpoint\'s maximum context length is 131072 tokens. Please reduce the length of the messages."}}\n\n');
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+      await assert.rejects(new OpenAIProvider(config(url)).complete(request()), (e: unknown) => e instanceof ProviderError && e.kind === "context_overflow");
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  it("keeps parallel calls apart when a server gives them all index 0", async () => {
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const chunk = (delta: unknown, finish: string | null = null) => `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+      res.end(
+        chunk({ tool_calls: [{ index: 0, id: "a", type: "function", function: { name: "read", arguments: '{"path":"x"}' } }] }) +
+          chunk({ tool_calls: [{ index: 0, id: "b", type: "function", function: { name: "read", arguments: '{"path":"y"}' } }] }) +
+          chunk({}, "tool_calls") +
+          "data: [DONE]\n\n",
+      );
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+      const r = await new OpenAIProvider(config(url)).complete(request());
+      assert.deepEqual(
+        r.toolCalls.map((c) => [c.id, c.arguments]),
+        [
+          ["a", '{"path":"x"}'],
+          ["b", '{"path":"y"}'],
+        ],
+      );
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
   it("never shows the key in an error", async () => {
     const model = await startFakeModel("openai", [{ status: 401, body: '{"error":{"message":"Incorrect API key provided: sk-provider-test-key-123456"}}' }]);
     try {
@@ -254,6 +297,21 @@ describe("Anthropic provider", () => {
       ["tool_result", "tool_result", "text"],
     );
     assert.equal(out[2]!.content[0]!.is_error, true);
+  });
+
+  it("reads a prompt too long, sent inside the stream, as a context overflow", async () => {
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end('event: error\ndata: {"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}\n\n');
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      await assert.rejects(new AnthropicProvider(config(url)).complete(request()), (e: unknown) => e instanceof ProviderError && e.kind === "context_overflow");
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
 
   it("retries an overloaded error sent inside the stream", async () => {

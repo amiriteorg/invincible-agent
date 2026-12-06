@@ -7,7 +7,7 @@
  */
 import type { ToolSpec } from "../tools/registry.ts";
 import { adaptiveCall, joinUrl, mapFinish, tokenCount, type Adaptable, type ProviderConfig } from "./common.ts";
-import { postStream, redact } from "./http.ts";
+import { isContextOverflow, postStream, redact } from "./http.ts";
 import { ProviderError, type ChatMessage, type ModelRequest, type ModelResponse, type Provider, type StreamHandlers, type Usage } from "./types.ts";
 
 type OpenAIMessage =
@@ -126,7 +126,8 @@ export class OpenAIProvider implements Provider {
     const slotFor = (part: { index?: unknown; id?: unknown }): CallSlot => {
       if (typeof part.index === "number") {
         let slot = byIndex.get(part.index);
-        if (!slot) {
+        // A new id at a known index is a new call (some servers give every call index 0).
+        if (!slot || (typeof part.id === "string" && part.id && slot.id && part.id !== slot.id)) {
           slot = { id: "", name: "", args: "", object: null };
           byIndex.set(part.index, slot);
           slots.push(slot);
@@ -174,6 +175,7 @@ export class OpenAIProvider implements Provider {
       const code = Number(e.code ?? e.status);
       const message = redact(String(e.message ?? JSON.stringify(raw)), secrets);
       if (code === 429 || /rate.?limit|too many requests/i.test(message)) return new ProviderError("rate_limit", `Stream error: ${message}`);
+      if (isContextOverflow(message)) return new ProviderError("context_overflow", `Stream error: ${message}`, { body: message, ...(code ? { status: code } : {}) });
       if (code >= 400 && code < 500 && code !== 408) return new ProviderError("bad_request", `Stream error: ${message}`, { status: code, body: message });
       return new ProviderError("server", `Stream error: ${message}`);
     };

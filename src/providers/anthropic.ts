@@ -5,7 +5,7 @@
  * go back exactly as they came (newer Claude models bind them to the conversation before them).
  */
 import { adaptiveCall, joinUrl, mapFinish, tokenCount, type Adaptable, type ProviderConfig } from "./common.ts";
-import { postStream, redact } from "./http.ts";
+import { isContextOverflow, postStream, redact } from "./http.ts";
 import { ProviderError, type ChatMessage, type ModelRequest, type ModelResponse, type Provider, type StreamHandlers, type ThinkingBlock, type Usage } from "./types.ts";
 
 type Block = Record<string, unknown> & { type: string };
@@ -199,7 +199,9 @@ export class AnthropicProvider implements Provider {
       if (type === "overloaded_error" || type === "api_error") return new ProviderError("server", `Stream error (${type}): ${message}`);
       if (type === "rate_limit_error") return new ProviderError("rate_limit", `Stream error (${type}): ${message}`);
       if (type === "authentication_error" || type === "permission_error") return new ProviderError("auth", `Stream error (${type}): ${message}`);
-      if (type === "invalid_request_error") return new ProviderError("bad_request", `Stream error (${type}): ${message}`, { body: message });
+      if (type === "invalid_request_error") {
+        return new ProviderError(isContextOverflow(message) ? "context_overflow" : "bad_request", `Stream error (${type}): ${message}`, { body: message });
+      }
       return new ProviderError("server", `Stream error: ${message}`);
     };
     const handle = (evt: Record<string, unknown>): void => {

@@ -41,6 +41,9 @@ export function retryAfterMs(headers: Headers): number | undefined {
 export const CONTEXT_OVERFLOW =
   /context[ _-]?(?:length|window|limit)|maximum context|too many (?:input )?tokens|prompt is too long|input is too long|reduce the length|context_length_exceeded|too long for the model|exceeds the model'?s (?:maximum|context)|input tokens exceed|request too large/i;
 
+/** A refusal that says the prompt is too long for the model (and not that max_tokens is too high). */
+export const isContextOverflow = (message: string): boolean => CONTEXT_OVERFLOW.test(message) && !/max_tokens|max_completion_tokens|max_output_tokens/i.test(message);
+
 function classify(status: number): ErrorKind {
   if (status === 429) return "rate_limit";
   if (status === 401 || status === 403) return "auth";
@@ -132,9 +135,7 @@ export async function postStream(url: string, options: PostOptions, onEvent: (ev
       const body = redact(text, options.secrets);
       const status = response.status;
       let kind = classify(status);
-      if ((kind === "bad_request" || kind === "context_overflow") && CONTEXT_OVERFLOW.test(body) && !/max_tokens|max_completion_tokens|max_output_tokens/i.test(body)) {
-        kind = "context_overflow";
-      }
+      if ((kind === "bad_request" || kind === "context_overflow") && isContextOverflow(body)) kind = "context_overflow";
       const shouldRetry = response.headers.get("x-should-retry");
       const retryAfter = retryAfterMs(response.headers);
       const retryable = shouldRetry === "true" ? true : shouldRetry === "false" ? false : undefined;
