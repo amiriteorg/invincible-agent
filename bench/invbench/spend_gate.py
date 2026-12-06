@@ -9,8 +9,9 @@ its agent ran) and appended to a ledger shared by all jobs of one comparison. Th
   them, until the cap is raised. The cap is read from ``cap_file`` (JSON ``{"total_cap_usd": N}``)
   on every check, so raising it there resumes the comparison without a restart.
 
-A trial without token counts (an agent cut off before it reported usage) is charged at the job's
-own cost per agent-second so far, or ``fallback_usd_per_agent_sec``, and marked as an estimate.
+A trial without token counts, or with only zeros (an agent cut off before it reported usage), is
+charged at the job's own cost per agent-second so far, or ``fallback_usd_per_agent_sec``, and
+marked as an estimate.
 Only finished trials are counted, so trials still running can overshoot a cap by their own cost.
 
 ``bench/run.sh`` attaches it with the ledger, caps and cap file from its environment.
@@ -70,7 +71,9 @@ def price_trial(result: Any, model: str | None, prices: PriceBook) -> tuple[floa
     seconds = (end - start).total_seconds() if start and end else None
     n_in = getattr(agent, "n_input_tokens", None) if agent else None
     n_out = getattr(agent, "n_output_tokens", None) if agent else None
-    if n_in is None and n_out is None:
+    if not n_in and not n_out:
+        # No counts, or zeros: a run cut off before the harness reported its usage (Goose prints
+        # it only at the end) reads as 0. Either way the caller estimates, never prices it at $0.
         return None, seconds
     when = start + timedelta(seconds=seconds / 2) if start and seconds else start
     priced = prices.price(

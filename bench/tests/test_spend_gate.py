@@ -109,9 +109,12 @@ class SpendGateTest(unittest.TestCase):
         _, job = self.gate()
         self.end_trial(job, "t1", trial_result(1_000_000, 0, 0))       # $0.15 over 600 s
         self.end_trial(job, "t2", trial_result(None, None, None))      # no counts, 600 s
+        self.end_trial(job, "t3", trial_result(0, 0, 0))               # cut off: zeros, 600 s
         entries = spend_gate.read_ledger(self.ledger)
         self.assertTrue(entries[1]["estimated"])
         self.assertAlmostEqual(entries[1]["cost_usd"], 0.15)
+        self.assertTrue(entries[2]["estimated"])
+        self.assertAlmostEqual(entries[2]["cost_usd"], 0.15)
 
 
 if __name__ == "__main__":
