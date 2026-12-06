@@ -236,6 +236,82 @@ describe("ACP", () => {
     }
   });
 
+  it("in auto, runs a destructive command in the folder with a line for the record, and asks before one that reaches past it", async () => {
+    // Every target here is inside this test's own temporary folder: a wrong decision can't reach anything else.
+    const base = join(dir.path, "destructive");
+    const work = join(base, "work");
+    mkdirSync(join(work, "build"), { recursive: true });
+    mkdirSync(join(work, "build2"));
+    mkdirSync(join(base, "x"));
+    mkdirSync(join(base, "y"));
+    writeFileSync(join(work, "build", "out.bin"), "x");
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "bash", arguments: { command: "rm -r build" } }] },
+      (req) => {
+        assert.match(lastToolResult(req), /\[exit code 0\]/, "in the folder: it ran, unasked");
+        return { toolCalls: [{ name: "bash", arguments: { command: "rm -r ../x" } }] };
+      },
+      (req) => {
+        assert.match(lastToolResult(req), /declined/);
+        return { toolCalls: [{ name: "bash", arguments: { command: "git push --force origin main" } }] };
+      },
+      (req) => {
+        assert.match(lastToolResult(req), /declined/);
+        return { toolCalls: [{ name: "bash", arguments: { command: "rm -r ../y" } }] };
+      },
+      (req) => {
+        assert.match(lastToolResult(req), /declined/, "the client couldn't answer: refused");
+        return { text: "Done." };
+      },
+      // The second session, in accept-edits: a destructive command in the folder asks there.
+      { toolCalls: [{ name: "bash", arguments: { command: "rm -r build2" } }] },
+      { text: "Left it." },
+    ]);
+    try {
+      const decisions: (string | Error)[] = ["reject_once", "reject_once", new Error("no one is there to answer"), "reject_once"];
+      const decide = (): string => {
+        const next = decisions.shift() ?? "reject_once";
+        if (next instanceof Error) throw next;
+        return next;
+      };
+      await withAgent(model, { decide }, async (agent, h) => {
+        const { sessionId, modes } = await agent.request("session/new", { cwd: work, mcpServers: [] });
+        assert.equal(modes?.currentModeId, "auto");
+        const result = await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Clean up." }] });
+        assert.equal(result.stopReason, "end_turn", h.stderr());
+        assert.equal(existsSync(join(work, "build")), false, "removed, unasked");
+        assert.match(
+          updatesOf(h, "agent_thought_chunk")
+            .map((u) => (u.content as { text: string }).text)
+            .join(""),
+          /\[Destructive \(rm -r, in the working folder\): rm -r build\]/,
+          "and the record says so",
+        );
+        assert.deepEqual(
+          h.permissions.map((p) => p.toolCall.title),
+          [
+            "Run rm -r ../x (destructive: rm -r, past the session's folder)",
+            "Run git push --force origin main (destructive: git push --force, past the session's folder)",
+            "Run rm -r ../y (destructive: rm -r, past the session's folder)",
+          ],
+        );
+        assert.ok(
+          h.permissions.every((p) => p.options.map((o) => o.kind).join() === "allow_once,reject_once"),
+          "no 'allow all' for these",
+        );
+        assert.ok(existsSync(join(base, "x")) && existsSync(join(base, "y")), "neither ran");
+
+        const strict = await agent.request("session/new", { cwd: work, mcpServers: [], _meta: { mode: "accept-edits" } });
+        assert.equal((await agent.request("session/prompt", { sessionId: strict.sessionId, prompt: [{ type: "text", text: "Clean up." }] })).stopReason, "end_turn", h.stderr());
+        assert.equal(h.permissions.at(-1)!.toolCall.title, "Run rm -r build2 (destructive: rm -r)", "accept-edits asks for the whole set");
+        assert.ok(existsSync(join(work, "build2")));
+        if (model.errors.length) throw model.errors[0];
+      });
+    } finally {
+      await model.close();
+    }
+  });
+
   it("connects the session's MCP servers and gives the model their tools, saying which it couldn't use", async () => {
     const http = await startHttpMcp();
     const model = await startFakeModel("openai", [

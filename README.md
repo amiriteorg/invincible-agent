@@ -100,7 +100,7 @@ invincible-agent acp --provider openai --base-url https://api.deepseek.com --mod
 | `--thinking on\|off` | `INVINCIBLE_AGENT_THINKING` | The model's thinking. Chat Completions: DeepSeek's `thinking: {type: "enabled"\|"disabled"}`. Messages API: `{type: "adaptive"}` for Claude (`enabled` elsewhere), and to turn it off `{type: "disabled"}` (Claude Sonnet 5.5: `between_tools`). Default: the endpoint's own. |
 | `--effort <level>` | `INVINCIBLE_AGENT_EFFORT` | `low`, `medium`, `high`, `xhigh` or `max`: `output_config.effort` on the Messages API, `reasoning_effort` on Chat Completions (DeepSeek maps them to low, high and max). Default: the endpoint's own. |
 | `--thinking-budget <tokens>` | `INVINCIBLE_AGENT_THINKING_BUDGET` | Messages API: think with this budget (`{type: "enabled", budget_tokens}`, at least 1024, below `max_tokens`), on the Claude models that take one: 4.6 (deprecated there) and the older ones, which think only with a budget. DeepSeek ignores a budget. |
-| `--mode auto\|accept-edits\|ask` | `INVINCIBLE_AGENT_MODE` | ACP only: which actions ask the client's permission (default `auto`: none). |
+| `--mode auto\|accept-edits\|ask` | `INVINCIBLE_AGENT_MODE` | ACP only: which actions ask the client's permission (default `auto`: none but destructive commands that reach past the folder; see [ACP](#acp)). |
 
 Reasoning settings are checked against the model before any call. A Claude model that would refuse one gets a usage
 error saying what to do instead: a thinking budget on Claude 4.7 and later (they take `--effort`), thinking off on a
@@ -147,7 +147,7 @@ model call.
 | `tool_result` | `turn`, `id`, `name`, `is_error`, `exit_code`? (bash), `content` (what the model was told), `ms` |
 | `usage` | `turn`, `input_tokens` (not cached), `cache_read_tokens`, `cache_write_tokens`, `output_tokens`, `reasoning_tokens`, `cost_usd` (null when the price isn't known) |
 | `retry` | `turn`, `attempt`, `wait_ms`, `kind` (`rate_limit`, `server`, `network`, `stream`, `timeout`), `status`?, `reason` |
-| `notice` | `turn`, `kind`, `message`: compaction, a nudge, half the time limit used (`half_time`), the final check (`final_check`), tool calls read from text, max_tokens lowered, background jobs left running, an MCP server left out (`mcp`) … |
+| `notice` | `turn`, `kind`, `message`: compaction, a nudge, half the time limit used (`half_time`), the final check (`final_check`), tool calls read from text, max_tokens lowered, background jobs left running, an MCP server left out (`mcp`), a destructive command run (`destructive`) … |
 | `plan` | `turn`, `items` (`text`, `status`: `pending`, `in_progress`, `completed`) |
 | `final` | `status` (`done`, `max_turns`, `max_budget`, `timeout`, `cancelled`, `error`, `refusal`), `exit_code`, `summary`, `error`?, `turns`, `usage`, `cost_usd`, `cost_source` (`table`, `env`, `provider` or `unknown`), `counters`, `elapsed_ms`, `reasoning` (as in `start`) |
 
@@ -245,14 +245,32 @@ was. `/init` asks the model to write an AGENTS.md at the repository's root from 
 one there), and `/review` to review the changes not committed yet (or the branch's commits, or what the input names)
 and report what it finds, changing nothing. The client is shown the prompt as typed; the model is given the request
 written out.
-Modes: `auto` (the default) asks nothing; `accept-edits` asks before commands, except those that only read inside the
-session's folder; `ask` asks before edits and commands, through `session/request_permission` (Allow, Allow all of that
-kind for the session, Reject). A command only reads when each of its programs is a known reader (`ls`, `cat`, `head`,
-`grep`, `rg`, `find`, `wc`, `diff`, `jq` and the like) with no option that writes or runs something (`find -exec`,
-`sort -o`, `rg --pre`), and the line has no substitution, variable, redirection to a file or background job; every
-path it names, links followed, must be inside the folder. Anything it can't judge asks. Git asks too: a repository's
-own config can make even `git status` run a command. A session's mode is set by `--mode`, by `_meta.mode` on
-`session/new`, or by `session/set_mode`. A file tool reaching
+Modes: `auto` (the default) asks only before a destructive command that reaches past the session's folder (below);
+`accept-edits` asks before commands, except those that only read inside the folder; `ask` asks before edits
+and commands, through `session/request_permission` (Allow, Allow all of that kind for the session, Reject). A command
+only reads when each of its programs is a known reader (`ls`, `cat`, `head`, `grep`, `rg`, `find`, `wc`, `diff`, `jq`
+and the like) with no option that writes or runs something (`find -exec`, `sort -o`, `rg --pre`), and the line has no
+substitution, variable, redirection to a file or background job; every path it names, links followed and from every
+folder a `cd` along the line may leave it in, must be inside the folder. Anything it can't judge asks. Git asks too: a
+repository's own config can make even `git status` run a command.
+
+Destructive commands ask each time, with Allow or Reject but no option to allow all of them, and don't run if the
+client can't be asked. `auto` asks only before those that reach past the session's folder:
+- a remote's history rewritten or deleted: `git push --force` (`-f`, `--force-with-lease`, `+ref`), `git push
+  --delete` (`:ref`);
+- `rm -r` or `find -delete` with a target outside the folder, or (`rm -r`) the folder itself, `~` or `/`, judged links
+  followed and from every folder a `cd` along the line may leave it in; a target with a variable or a substitution
+  counts as outside;
+- a disk written or wiped, or the machine stopped: `dd` to a device, `mkfs`, `shred`, `wipefs`, `fdisk`, `parted`,
+  `shutdown`, `reboot`.
+
+In the folder, `auto` runs them without asking: `rm -r` and `find -delete` inside it, `git reset --hard`,
+`git clean -f`, `git checkout --` or `.`, `git restore` of the files, `git stash drop` or `clear`, `git branch -D`.
+`accept-edits` and `ask` ask before all of them. They are found inside `sudo`, `xargs`, `sh -c`, `eval` and
+`find -exec` too. Each one run, asked about or not, leaves a line in the record: a `notice` of kind `destructive`,
+shown in ACP as a thought ("Destructive (rm -r, in the working folder): rm -rf build"). Headless runs have nobody to
+ask, so they run all of them, each with its notice; a block rule (below) can refuse them there. A session's mode is
+set by `--mode`, by `_meta.mode` on `session/new`, or by `session/set_mode`. A file tool reaching
 outside the session's folder always asks, unless `--allow-outside`. Images attached to a prompt (`promptCapabilities.image`, offered where the model is shown images) reach the model
 before the prompt's text, within the read tool's formats and limits (PNG, JPEG, GIF or WebP; 3.75 MB; 2576 pixels a
 side); one it can't be shown is a note in the text saying why. When the client offers `fs.readTextFile` and

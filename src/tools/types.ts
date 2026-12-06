@@ -43,11 +43,21 @@ export interface PermissionGate {
   /**
    * `title` names the action for a person; `detail` is the call's input. Resolves true to go ahead. `extra` is
    * what the client may show (a diff). `readOnly`: a command that can only read, inside the working directory
-   * (accept-edits mode runs it without asking).
+   * (accept-edits mode runs it without asking). `destructive`: what a command destroys ("rm -r", "git push --force"),
+   * and whether it reaches past the session's own folder (a remote, a path outside it, a disk, the machine): ACP asks
+   * before one in every mode but auto, and in auto before one that reaches past the folder.
    */
   ask(
     kind: Permission,
-    request: { toolCallId: string; title: string; toolKind: ToolKind; rawInput: unknown; diff?: { path: string; oldText: string | null; newText: string }; readOnly?: boolean },
+    request: {
+      toolCallId: string;
+      title: string;
+      toolKind: ToolKind;
+      rawInput: unknown;
+      diff?: { path: string; oldText: string | null; newText: string };
+      readOnly?: boolean;
+      destructive?: { what: string; beyond: boolean };
+    },
   ): Promise<boolean>;
 }
 
@@ -68,6 +78,8 @@ export interface ToolContext {
   images?: boolean;
   /** Commands refused whatever the mode (INVINCIBLE_AGENT_BLOCK): each rule the words a command starts with. */
   blockRules?: readonly (readonly string[])[];
+  /** A line for the run's record (a `notice` event; a thought in ACP): a destructive command run, say. */
+  onNotice?(kind: string, message: string): void;
   /** The plan changed (ACP shows it). */
   onPlan?(items: PlanItem[]): void;
 }

@@ -332,6 +332,25 @@ describe("headless runs", () => {
     }
   });
 
+  it("runs a destructive command as before, with a notice for the record", async () => {
+    const work = join(dir.path, "destroyed");
+    await import("node:fs").then((fs) => fs.mkdirSync(join(work, "junk", "a"), { recursive: true }));
+    const model = await startFakeModel("openai", [{ toolCalls: [{ name: "bash", arguments: { command: "rm -r junk" } }] }, { text: "Removed." }]);
+    try {
+      const run = await runCli(["-p", "Remove junk.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      assert.equal(run.code, 0, run.stderr);
+      assert.equal(existsSync(join(work, "junk")), false);
+      assert.deepEqual(
+        ofType(run.events, "notice")
+          .filter((e) => e.kind === "destructive")
+          .map((e) => e.message),
+        ["Destructive (rm -r, in the working folder): rm -r junk"],
+      );
+    } finally {
+      await model.close();
+    }
+  });
+
   it("refuses a command a block rule names, run with bash, in a terminal or typed into one, and the run goes on", async () => {
     const work = join(dir.path, "blocked");
     await import("node:fs").then((fs) => fs.mkdirSync(work));

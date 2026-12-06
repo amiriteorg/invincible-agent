@@ -22,6 +22,8 @@ export interface ShellLine {
   commands: string[][];
   /** The same words with their quoted characters as "_" (see ShellWord.bare). */
   bare: string[][];
+  /** For each command: a substitution cut it, so its words, and what it acts on, aren't all known. */
+  dynamic: boolean[];
   /** Files read with `<`. */
   inputs: ShellWord[];
   /** The bodies of its heredocs. */
@@ -78,8 +80,10 @@ function closing(command: string, open: number): number {
 
 /** Splits a command line into its simple commands, noting what a reader can't do. */
 export function readLine(command: string): ShellLine {
-  const line: ShellLine = { commands: [], bare: [], inputs: [], heredocs: [], scripts: [], writes: false, substitutes: false, expands: false, background: false, unclosed: false };
+  const line: ShellLine = { commands: [], bare: [], dynamic: [], inputs: [], heredocs: [], scripts: [], writes: false, substitutes: false, expands: false, background: false, unclosed: false };
   let words: ShellWord[] = [];
+  /** A substitution cut the command being read. */
+  let cut = false;
   // Set in the closures below, so declared without narrowing to its first value.
   let word = null as ShellWord | null;
   /** What the next word is the target of: output to a file, a descriptor to duplicate, a file to read, or a string. */
@@ -104,8 +108,16 @@ export function readLine(command: string): ShellLine {
     if (words.length) {
       line.commands.push(words.map((w) => w.text));
       line.bare.push(words.map((w) => w.bare));
+      line.dynamic.push(cut);
     }
     words = [];
+    cut = false;
+  };
+  /** A substitution starts: the command so far ends there, cut. */
+  const substitution = (): void => {
+    line.substitutes = true;
+    if (words.length || word !== null) cut = true;
+    endCommand();
   };
   /** Past the newline at `i`: the bodies of the heredocs started on that line, to their delimiters. */
   const skipHeredocs = (i: number): number => {
@@ -183,18 +195,15 @@ export function readLine(command: string): ShellLine {
       const end = command.indexOf("\n", i);
       i = (end < 0 ? command.length : end) - 1;
     } else if (c === "$" && next === "(") {
-      line.substitutes = true;
-      endCommand();
+      substitution();
       i++;
     } else if (c === "$") {
       line.expands = true;
       add(c, false);
     } else if (c === "`") {
-      line.substitutes = true;
-      endCommand();
+      substitution();
     } else if ((c === "<" || c === ">") && next === "(") {
-      line.substitutes = true;
-      endCommand();
+      substitution();
       i++;
     } else if (c === "(" || c === ")" || c === ";") {
       endCommand();
@@ -318,33 +327,41 @@ export function readsOnly(command: string): boolean {
   });
 }
 
-/** Whether a path, from `cwd`, resolves inside `root` (real), links followed as far as it exists. */
-function pathInside({ text, bare }: ShellWord, cwd: string, root: string): boolean {
+/**
+ * Where a path, from `cwd`, resolves, links followed as far as it exists: inside `root` (real), `root` itself, or
+ * outside it, as also when it can't be judged. A glob is judged by the folder it lists: what it matches is inside it.
+ */
+function placeOf({ text, bare }: ShellWord, cwd: string, root: string): "inside" | "root" | "outside" {
   // A ".." segment, a brace the shell would expand ({..,x}, {a..b}), a variable or a substitution: not judged.
-  if (text.split("/").includes("..") || /\{[^}]*(,|\.\.)/.test(bare) || /[$`]/.test(bare)) return false;
+  if (text.split("/").includes("..") || /\{[^}]*(,|\.\.)/.test(bare) || /[$`]/.test(bare)) return "outside";
   let path = text;
   if (bare.startsWith("~")) {
-    if (text !== "~" && !text.startsWith("~/")) return false;
+    if (text !== "~" && !text.startsWith("~/")) return "outside";
     path = homedir() + text.slice(1);
   }
   // A glob in a segment that starts with "." or "[" may match "..".
-  if (/(^|\/)[.[][^/]*[*?[]/.test(bare)) return false;
+  if (/(^|\/)[.[][^/]*[*?[]/.test(bare)) return "outside";
   // A glob: the folder it lists, the part before it up to a "/" (in `path`, ~ may have grown into the home folder).
   const glob = bare.search(/[*?[]/);
   if (glob >= 0) {
     const before = path.slice(0, glob + path.length - text.length);
     path = before.slice(0, before.lastIndexOf("/") + 1) || ".";
   }
-  let existing = resolve(cwd, path);
+  const abs = resolve(cwd, path);
+  let existing = abs;
   while (!existsSync(existing) && dirname(existing) !== existing) existing = dirname(existing);
   let real: string;
   try {
     real = realpathSync(existing);
   } catch {
-    return false;
+    return "outside";
   }
-  return real === root || real.startsWith(root + sep);
+  if (real !== root && !real.startsWith(root + sep)) return "outside";
+  return glob < 0 && existing === abs && real === root ? "root" : "inside";
 }
+
+/** Whether a path, from `cwd`, resolves inside `root` (real) or to it, links followed as far as it exists. */
+const pathInside = (word: ShellWord, cwd: string, root: string): boolean => placeOf(word, cwd, root) !== "outside";
 
 /** Whether an argument names only paths inside `root` from `cwd`: itself, or an option's value (--file=…, -f/…). */
 function argInside(word: ShellWord, cwd: string, root: string): boolean {
@@ -412,24 +429,27 @@ const RESERVED = new Set(["if", "then", "else", "elif", "fi", "do", "done", "whi
 const GIT_VALUES = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish"]);
 
+/** A word with nothing quoted. */
+const plain = (text: string): ShellWord => ({ text, bare: text });
+
 /** The command words run: assignments, reserved words and wrappers taken off, the program's folder too, git's own options. */
-function unwrap(words: readonly string[]): string[] {
+function unwrap(words: readonly ShellWord[]): ShellWord[] {
   let w = [...words];
   for (let guard = 0; guard < 20 && w.length; guard++) {
-    const first = w[0]!;
+    const first = w[0]!.text;
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(first) || RESERVED.has(first)) {
       w = w.slice(1);
       continue;
     }
     const name = first.slice(first.lastIndexOf("/") + 1);
     if (!Object.hasOwn(WRAPPERS, name)) {
-      w = [name, ...w.slice(1)];
+      w = [plain(name), ...w.slice(1)];
       break;
     }
     const values = WRAPPERS[name]!;
     let i = 1;
     for (; i < w.length; i++) {
-      const arg = w[i]!;
+      const arg = w[i]!.text;
       if (arg === "--") {
         i++;
         break;
@@ -442,25 +462,33 @@ function unwrap(words: readonly string[]): string[] {
     if (name === "timeout") i++;
     w = w.slice(i);
   }
-  if (w[0] !== "git") return w;
+  if (w[0]?.text !== "git") return w;
   let i = 1;
-  while (i < w.length && w[i]!.startsWith("-")) i += GIT_VALUES.has(w[i]!) ? 2 : 1;
-  return ["git", ...w.slice(i)];
+  while (i < w.length && w[i]!.text.startsWith("-")) i += GIT_VALUES.has(w[i]!.text) ? 2 : 1;
+  return [w[0], ...w.slice(i)];
+}
+
+/** A command a command line runs (commandsIn): its words, unwrapped, and whether a substitution cut it. */
+export interface RunCommand {
+  words: ShellWord[];
+  /** A substitution cut it: its words, and what it acts on, aren't all known. */
+  dynamic: boolean;
 }
 
 /**
- * Every command a command line runs, as words (unwrap): those it runs itself, and, three levels deep at most, those
- * of a script given to a shell (sh -c '…', a heredoc fed to one), to eval, or to find -exec.
+ * Every command a command line runs, unwrapped: those it runs itself, those of its substitutions (in double quotes
+ * too), and, three levels deep at most, those of a script given to a shell (sh -c '…', a heredoc fed to one), to
+ * eval, or to find -exec. In the order the line runs them.
  */
-export function commandsIn(command: string, depth = 0): string[][] {
+export function commandsIn(command: string, depth = 0): RunCommand[] {
   const line = readLine(command);
-  const found: string[][] = [];
-  const visit = (words: readonly string[]): void => {
+  const found: RunCommand[] = [];
+  const visit = (words: readonly ShellWord[], dynamic: boolean): void => {
     const w = unwrap(words);
     if (!w.length) return;
-    found.push(w);
+    found.push({ words: w, dynamic });
     if (depth >= 3) return;
-    const [name, ...args] = w;
+    const [name, ...args] = w.map((x) => x.text);
     if (SHELLS.has(name!)) {
       const c = args.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a));
       if (c >= 0 && args[c + 1] !== undefined) found.push(...commandsIn(args[c + 1]!, depth + 1));
@@ -470,14 +498,14 @@ export function commandsIn(command: string, depth = 0): string[][] {
       args.forEach((arg, i) => {
         if (!/^-(exec|execdir|ok|okdir)$/.test(arg)) return;
         const end = args.findIndex((a, j) => j > i && (a === ";" || a === "+"));
-        visit(args.slice(i + 1, end < 0 ? undefined : end));
+        visit(w.slice(i + 2, end < 0 ? undefined : end + 1), dynamic);
       });
     }
   };
-  for (const words of line.commands) visit(words);
+  line.commands.forEach((texts, k) => visit(texts.map((text, n) => ({ text, bare: line.bare[k]![n]! })), line.dynamic[k]!));
   if (depth < 3) {
     for (const script of line.scripts) found.push(...commandsIn(script, depth + 1));
-    if (line.commands.some((words) => SHELLS.has(unwrap(words)[0] ?? ""))) {
+    if (line.commands.some((texts) => SHELLS.has(unwrap(texts.map(plain))[0]?.text ?? ""))) {
       for (const body of line.heredocs) found.push(...commandsIn(body, depth + 1));
     }
   }
@@ -491,11 +519,138 @@ export function commandsIn(command: string, depth = 0): string[][] {
  */
 export function blockedBy(command: string, rules: readonly (readonly string[])[]): string | null {
   if (!rules.length) return null;
-  for (const words of commandsIn(command)) {
-    for (const rule of rules) if (rule.length <= words.length && rule.every((word, i) => words[i] === word)) return rule.join(" ");
+  for (const { words } of commandsIn(command)) {
+    for (const rule of rules) if (rule.length <= words.length && rule.every((word, i) => words[i]!.text === word)) return rule.join(" ");
   }
   return null;
 }
+
+/** A short option cluster (-xdf) or a long option (--force) among `args`. */
+const hasFlag = (args: readonly string[], short: string, long?: string): boolean =>
+  args.some((a) => (a.startsWith("-") && !a.startsWith("--") && a.slice(1).includes(short)) || (long !== undefined && a === long));
+
+/** What a destructive command destroys, and whether it reaches past the session's own tree. */
+export interface Destruction {
+  /** In a few words: "rm -r", "git push --force". */
+  what: string;
+  /** Past the session's folder: a remote's history, a path outside the folder (or the folder itself), a disk, the machine. */
+  beyond: boolean;
+}
+
+/** What a git command destroys that can't be got back, or null: in the session's own tree, but for a remote's history. */
+function gitDanger([sub, ...args]: readonly string[]): Destruction | null {
+  const tree = (what: string): Destruction => ({ what, beyond: false });
+  switch (sub) {
+    case "reset":
+      return args.includes("--hard") ? tree("git reset --hard") : null;
+    case "clean":
+      return hasFlag(args, "f", "--force") ? tree("git clean -f") : null;
+    case "checkout":
+      if (args.includes("--")) return tree("git checkout --");
+      if (args.includes(".")) return tree("git checkout .");
+      return hasFlag(args, "f", "--force") ? tree("git checkout --force") : null;
+    case "restore": {
+      // Only the index (--staged): the files are left as they are.
+      const staged = hasFlag(args, "S", "--staged");
+      const worktree = hasFlag(args, "W", "--worktree");
+      return !staged || worktree ? tree("git restore") : null;
+    }
+    case "stash":
+      return args[0] === "drop" || args[0] === "clear" ? tree(`git stash ${args[0]}`) : null;
+    case "branch":
+      return hasFlag(args, "D") || ((hasFlag(args, "d") || args.includes("--delete")) && hasFlag(args, "f", "--force")) ? tree("git branch -D") : null;
+    case "push":
+      if (hasFlag(args, "d", "--delete") || args.some((a) => a.startsWith(":"))) return { what: "git push --delete", beyond: true };
+      return hasFlag(args, "f") || args.some((a) => /^--(force|mirror)/.test(a) || a.startsWith("+")) ? { what: "git push --force", beyond: true } : null;
+    default:
+      return null;
+  }
+}
+
+/** Programs that wipe a disk or stop the machine: past the session's tree whatever their arguments. */
+const MACHINE = new Set(["shred", "wipefs", "fdisk", "sfdisk", "parted", "shutdown", "reboot", "halt", "poweroff"]);
+
+/** A device dd may write to: not /dev/null, a terminal or a standard stream. */
+const device = (path: string): boolean => path.startsWith("/dev/") && !/^\/dev\/(null|zero|tty\w*|std(in|out|err)|fd\/\d+)$/.test(path);
+
+/** The operands among a command's arguments: what isn't an option, and all after "--". */
+function operands(words: readonly ShellWord[]): ShellWord[] {
+  const found: ShellWord[] = [];
+  let options = true;
+  for (const w of words) {
+    if (options && w.text === "--") options = false;
+    else if (!options || !w.text.startsWith("-") || w.text === "-") found.push(w);
+  }
+  return found;
+}
+
+/** find's starting points: after its own options (-H, -L, -P, -O3, -D x), before its expression; none, ".". */
+function findStarts(words: readonly ShellWord[]): ShellWord[] {
+  let i = 0;
+  while (i < words.length && /^-([HLP]|O\d*|D)$/.test(words[i]!.text)) i += words[i]!.text === "-D" ? 2 : 1;
+  const starts: ShellWord[] = [];
+  for (; i < words.length && !/^[-(!),]/.test(words[i]!.text); i++) starts.push(words[i]!);
+  return starts.length ? starts : [plain(".")];
+}
+
+/**
+ * What a command line destroys that can't be got back, as commandsIn finds its commands, or null; the first that
+ * reaches past the session's folder if any does:
+ * - a folder tree deleted (rm -r, find -delete): past the folder when a target may be outside it, or is the folder
+ *   itself (rm -r), judged from every folder the line may be in by then (a `cd` along it is followed; one it can't
+ *   judge, and a target with a variable or a substitution, count as outside);
+ * - uncommitted work discarded (git reset --hard, clean -f, checkout --, restore, stash drop) or a branch deleted:
+ *   in the tree;
+ * - a remote's history rewritten or deleted (push --force, push --delete), a disk written or wiped (dd to a device,
+ *   mkfs, shred, …), the machine stopped: past it.
+ */
+export function destructive(command: string, cwd: string, rootPath: string): Destruction | null {
+  let root: string;
+  try {
+    root = realpathSync(rootPath);
+  } catch {
+    root = rootPath;
+  }
+  /** The folders the line may be in by now: `cwd`, and each a `cd` before names; null for one it can't judge. */
+  let dirs: (string | null)[] = [cwd];
+  /** Whether a target is inside the folder (or, with `asRoot`, the folder itself) from every folder the line may be in. */
+  const inTree = (target: ShellWord, asRoot: boolean): boolean =>
+    dirs.every((dir) => {
+      if (dir === null && !target.text.startsWith("/") && !target.bare.startsWith("~")) return false;
+      const place = placeOf(target, dir ?? "/", root);
+      return place === "inside" || (asRoot && place === "root");
+    });
+  let found: Destruction | null = null;
+  for (const { words, dynamic } of commandsIn(command)) {
+    const [name, ...args] = words.map((w) => w.text);
+    const operandWords = operands(words.slice(1));
+    let danger: Destruction | null = null;
+    if (name === "cd" || name === "pushd" || name === "popd") {
+      const target = name === "popd" ? undefined : (operandWords[0] ?? plain("~"));
+      const known = target !== undefined && target.text !== "-" && !/[$`*?[]/.test(target.bare) && !/^~[^/]/.test(target.bare);
+      const path = known ? (target.bare.startsWith("~") ? homedir() + target.text.slice(1) : target.text) : null;
+      dirs = [...new Set([...dirs, ...dirs.map((dir) => (path === null || dir === null ? null : resolve(dir, path)))])];
+      if (dirs.length > 64) dirs = [null];
+    } else if (name === "rm" && (hasFlag(args, "r") || hasFlag(args, "R", "--recursive"))) {
+      danger = { what: "rm -r", beyond: dynamic || !operandWords.every((t) => inTree(t, false)) };
+    } else if (name === "find" && args.includes("-delete")) {
+      danger = { what: "find -delete", beyond: dynamic || !findStarts(words.slice(1)).every((s) => inTree(s, true)) };
+    } else if (name === "dd") {
+      danger = args.some((a) => a.startsWith("of=") && device(a.slice(3))) ? { what: "dd to a device", beyond: true } : null;
+    } else if (name!.startsWith("mkfs") || MACHINE.has(name!)) {
+      danger = { what: name!, beyond: true };
+    } else if (name === "git") {
+      danger = gitDanger(args);
+    }
+    if (danger?.beyond) return danger;
+    found ??= danger;
+  }
+  return found;
+}
+
+/** The record's line for a destructive command run: what it destroys, where, and the command. */
+export const destroyedNote = (danger: Destruction, command: string): string =>
+  `Destructive (${danger.what}${danger.beyond ? ", past the working folder" : ", in the working folder"}): ${command.length > 200 ? `${command.slice(0, 200)}…` : command}`;
 
 /** What the model is told of a command a rule blocks. */
 export const blockedNote = (rule: string): string =>

@@ -698,6 +698,7 @@ export class AgentSession {
         ...(deadline !== undefined ? { deadline } : {}),
         ...(this.options.images ? { images: true } : {}),
         ...(this.options.blockRules?.length ? { blockRules: this.options.blockRules } : {}),
+        onNotice: (kind, message) => this.notice(kind, message),
         onPlan: (items) => this.options.sink.emit({ type: "plan", turn: this.turn, items }),
       };
       try {

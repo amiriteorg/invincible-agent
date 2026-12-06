@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { blockedBy, insideRoot, readLine, readsOnly } from "../src/tools/approval.ts";
+import { blockedBy, destructive, insideRoot, readLine, readsOnly } from "../src/tools/approval.ts";
 import { tempDir } from "./helpers/run.ts";
 
 describe("shell commands graded for approval", () => {
@@ -117,6 +117,89 @@ describe("shell commands graded for approval", () => {
       assert.equal(blockedBy(command, rules), null, command);
     }
     assert.equal(blockedBy("rm -rf x", []), null, "no rules, nothing blocked");
+  });
+
+  it("are destructive in the working folder, or past it: a remote, a path outside the folder or the folder itself, a disk, the machine", () => {
+    const dir = tempDir();
+    try {
+      const root = join(dir.path, "root");
+      mkdirSync(join(root, "build", "sub"), { recursive: true });
+      mkdirSync(join(dir.path, "x"));
+      symlinkSync(join(dir.path, "x"), join(root, "out"));
+      const check = (command: string) => destructive(command, root, root);
+      // In the folder: run in auto, with a line in the record.
+      for (const [command, what] of [
+        ["rm -rf build", "rm -r"],
+        ["rm -r build/*", "rm -r"],
+        ["rm -rf ./*", "rm -r"],
+        ["cd build && rm -rf sub", "rm -r"],
+        ["ls | xargs rm -r", "rm -r"],
+        ["find . -name '*.o' -delete", "find -delete"],
+        ["find -L build -type d -delete", "find -delete"],
+        ["git reset --hard HEAD~1", "git reset --hard"],
+        ["bash -c 'git clean -xdf'", "git clean -f"],
+        ["git checkout -- src/a.ts", "git checkout --"],
+        ["git checkout .", "git checkout ."],
+        ["git restore src/a.ts", "git restore"],
+        ["git stash drop", "git stash drop"],
+        ["git branch -D topic", "git branch -D"],
+      ] as const) {
+        assert.deepEqual(check(command), { what, beyond: false }, command);
+      }
+      // Past it: ask even in auto.
+      for (const [command, what] of [
+        ["rm -rf ../x", "rm -r"],
+        ["rm -rf ~", "rm -r"],
+        ["rm -rf /", "rm -r"],
+        ["rm -rf .", "rm -r"],
+        [`rm -rf ${root}`, "rm -r"],
+        ["rm -rf out", "rm -r"],
+        ["rm -rf $DIR", "rm -r"],
+        [`rm -rf "$DIR/build"`, "rm -r"],
+        ["rm -rf $(pwd)/build", "rm -r"],
+        ["rm -rf .*", "rm -r"],
+        ["cd /tmp && rm -rf x", "rm -r"],
+        ["cd $X; rm -rf build", "rm -r"],
+        ["sh -c 'cd .. && rm -rf x'", "rm -r"],
+        ["sudo rm -R /tmp/x", "rm -r"],
+        ["find ../x -delete", "find -delete"],
+        ["find / -name core -delete", "find -delete"],
+        ["git -C repo push --force origin main", "git push --force"],
+        ["git push --force-with-lease", "git push --force"],
+        ["git push origin +main", "git push --force"],
+        ["git push origin :old", "git push --delete"],
+        ["git push --delete origin old", "git push --delete"],
+        ["dd if=/dev/zero of=/dev/sda", "dd to a device"],
+        ["mkfs.ext4 /dev/sdb1", "mkfs.ext4"],
+        ["shred -u notes.txt", "shred"],
+        ["shutdown -h now", "shutdown"],
+        ["rm -rf build && git push -f", "git push --force"],
+      ] as const) {
+        assert.deepEqual(check(command), { what, beyond: true }, command);
+      }
+      for (const command of [
+        "rm notes.txt",
+        "rm -f a.o",
+        "git reset --soft HEAD~1",
+        "git clean -n",
+        "git checkout -b topic",
+        "git checkout main",
+        "git restore --staged a.ts",
+        "git stash pop",
+        "git branch -d topic",
+        "git push -u origin main",
+        "git push origin main:main",
+        "dd if=a of=b",
+        "dd if=/dev/zero of=/dev/null bs=1M count=1",
+        "echo rm -rf /",
+        "grep -r 'git reset --hard' .",
+        "find . -name '*.o'",
+      ]) {
+        assert.equal(check(command), null, command);
+      }
+    } finally {
+      dir.cleanup();
+    }
   });
 
   it("stay inside the working directory: every path a reader names resolves there, links followed", () => {
