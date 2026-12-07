@@ -30,12 +30,17 @@ __all__ = [
     "usage_from_dict",
 ]
 
+# In blocked runs (bench/run.sh sets INVBENCH_NEUTRAL_NAMES=1) nothing the agent can see inside the
+# container names the rig: in the full run one agent read "invbench" off the instruction file's
+# name, searched the web for it and found its way to the benchmark.
+NEUTRAL_NAMES = os.environ.get("INVBENCH_NEUTRAL_NAMES", "") == "1"
+
 # The variable that carries the model API key inside a task container, for adapters whose
 # harness can read the key from any named variable. Harbor redacts *_KEY values in its logs.
-KEY_ENV = "INVBENCH_MODEL_API_KEY"
+KEY_ENV = "MODEL_API_KEY" if NEUTRAL_NAMES else "INVBENCH_MODEL_API_KEY"
 
-# The rig's own instruction file inside the container; removed after the harness starts.
-INSTRUCTION_PATH = "/tmp/invbench-instruction.txt"
+# The rig's own instruction file inside the container; removed after the harness exits.
+INSTRUCTION_PATH = "/tmp/task.txt" if NEUTRAL_NAMES else "/tmp/invbench-instruction.txt"
 
 
 def model_connection_spec(*, anthropic: bool = True) -> ModelConnectionSpec:

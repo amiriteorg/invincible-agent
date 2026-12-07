@@ -1,8 +1,15 @@
 # Compose overlay that bench/run.sh adds to every task container (harbor --extra-docker-compose).
 # The labels mark containers the rig created, so they can be told apart from everything else
 # on the host:  docker ps --filter label=cc.invincible-bench.rig
+# The weights put task containers behind everything else when the CPU or disk is contended (CI
+# on Ultra runs at CPUWeight=50); they change nothing on an idle host. dockerd starts the
+# containers, so Harbor's own nice/ionice does not reach them. (Docker's default is 1024 and 500;
+# the IO weight only bites under an IO scheduler that enforces weights, e.g. BFQ.)
 services:
   main:
     labels:
       cc.invincible-bench.rig: "amiriteorg/invincible-agent bench"
       cc.invincible-bench.job: "${INVBENCH_JOB:-unset}"
+    cpu_shares: 64
+    blkio_config:
+      weight: 10

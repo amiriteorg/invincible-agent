@@ -29,6 +29,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from invbench.contamination import scan_job
+from invbench.usage import dsh_usage, goose_session_usage
+
 SCHEMA = "invincible-bench/run-summary@1"
 DEFAULT_PRICES = Path(__file__).resolve().parent.parent / "prices.json"
 
@@ -130,6 +133,21 @@ class PriceBook:
                 return "peak"
         return "off_peak"
 
+    def price_at(
+        self, model: str | None, tier: str, n_input: int, n_cache: int, n_output: int
+    ) -> float | None:
+        """The cost at one price tier ("peak" or "off_peak"), whatever the time."""
+        entry = self.lookup(model)
+        if entry is None:
+            return None
+        rates = entry[tier]
+        uncached = max(0, n_input - n_cache)
+        return (
+            uncached * rates["input_cache_miss"]
+            + n_cache * rates["input_cache_hit"]
+            + n_output * rates["output"]
+        ) / 1_000_000
+
     def price(
         self, model: str | None, when: datetime | None, n_input: int, n_cache: int, n_output: int
     ) -> tuple[float, str] | None:
@@ -159,8 +177,9 @@ def _trial_dirs(job_dir: Path) -> list[Path]:
     return dirs
 
 
-def _gate_closed_sec(log_path: Path) -> tuple[float, int]:
-    """Wall-clock seconds during which at least one trial was held by the CI gate."""
+def _gate_closed_sec(log_path: Path, start: str = "hold", end: str = "release") -> tuple[float, int]:
+    """Wall-clock seconds during which at least one trial was held by a gate (the CI gate's
+    hold/release, or the slot gate's wait/take), and how many holds."""
     if not log_path.is_file():
         return 0.0, 0
     opened: dict[str, datetime] = {}
@@ -174,10 +193,10 @@ def _gate_closed_sec(log_path: Path) -> tuple[float, int]:
         at = parse_ts(rec.get("at"))
         if at is None:
             continue
-        if rec.get("event") == "hold":
+        if rec.get("event") == start:
             holds += 1
             opened[rec.get("trial", "")] = at
-        elif rec.get("event") == "release" and rec.get("trial", "") in opened:
+        elif rec.get("event") == end and rec.get("trial", "") in opened:
             intervals.append((opened.pop(rec.get("trial", "")), at))
     total = 0.0
     current: tuple[datetime, datetime] | None = None
@@ -219,18 +238,58 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
         n_in = agent_result.get("n_input_tokens")
         n_cache = agent_result.get("n_cache_tokens")
         n_out = agent_result.get("n_output_tokens")
+        usage_source = None
+        if agent_info.get("name") == "dsh":
+            # One usage per model response: the adapter before this fix counted each response's
+            # usage twice (the message's and its stream's last chunk), and a run killed before the
+            # driver wrote its event log had none; dsh's own logs give the right count for both.
+            recount = dsh_usage(trial_dir / "agent")
+            if recount is not None and (n_in, n_cache, n_out) != (recount.input, recount.cache_read, recount.output):
+                n_in, n_cache, n_out = recount.input, recount.cache_read, recount.output
+                usage_source = "dsh-recount"
+        if not n_in and not n_out:
+            # A Goose run cut off by its time limit or an error leaves Harbor no usage line, but
+            # Goose's own session store has the totals.
+            stored = goose_session_usage(trial_dir)
+            if stored is not None:
+                n_in, n_cache, n_out = stored.input, stored.cache_read, stored.output
+                usage_source = "goose-session-store"
         exec_block = res.get("agent_execution") or {}
         agent_start = parse_ts(exec_block.get("started_at"))
         agent_sec = _span_sec(exec_block)
         priced = None
+        off_peak = None
         if n_in is not None or n_out is not None:
             when = agent_start
             if agent_start is not None and agent_sec:
                 when = agent_start + timedelta(seconds=agent_sec / 2)
             priced = prices.price(model, when, n_in or 0, n_cache or 0, n_out or 0)
+            off_peak = prices.price_at(model, "off_peak", n_in or 0, n_cache or 0, n_out or 0)
+        # Did the agent's run overlap DeepSeek's (or the model's) peak window at all? Peak hours
+        # mean double prices and possibly slower service; reports mark these trials.
+        in_peak = None
+        entry = prices.lookup(model)
+        if entry is not None and agent_start is not None:
+            end = agent_start + timedelta(seconds=agent_sec or 0)
+            in_peak = any(
+                prices.tier(entry, moment) == "peak"
+                for moment in (agent_start, agent_start + (end - agent_start) / 2, end)
+            )
+        refused_log = trial_dir / "blocked-requests.log"
+        refused = (
+            len(refused_log.read_text(encoding="utf-8").splitlines()) if refused_log.is_file() else None
+        )
+        # The verifier's own refused requests (invbench.block_log): a gap in the filter's allow
+        # list, not the agent's doing, so they are kept apart.
+        verifier_log = trial_dir / "verifier-blocked-requests.log"
+        verifier_refused = (
+            len(verifier_log.read_text(encoding="utf-8").splitlines()) if verifier_log.is_file() else 0
+        )
         trials.append(
             {
                 "task": res.get("task_name"),
+                "blocked_requests": refused,
+                "verifier_blocked_requests": verifier_refused,
                 "trial": res.get("trial_name"),
                 "reward": reward,
                 "passed": reward is not None and float(reward) >= 1.0,
@@ -240,8 +299,11 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
                 "n_input_tokens": n_in,
                 "n_cache_tokens": n_cache,
                 "n_output_tokens": n_out,
+                "usage_source": usage_source,
                 "cost_usd_computed": None if priced is None else round(priced[0], 6),
+                "cost_usd_off_peak_basis": None if off_peak is None else round(off_peak, 6),
                 "price_tier": None if priced is None else priced[1],
+                "in_peak_window": in_peak,
                 "cost_usd_harness": agent_result.get("cost_usd"),
                 "harness_version": agent_info.get("version"),
             }
@@ -258,6 +320,11 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
     finished = parse_ts(job_result.get("finished_at"))
     wall = (finished - started).total_seconds() if started and finished else None
     gate_sec, gate_holds = _gate_closed_sec(job_dir / "ci-gate.jsonl")
+    slot_sec, slot_waits = _gate_closed_sec(job_dir / "slot-gate.jsonl", "wait", "take")
+    scan = scan_job(job_dir)
+    fetched = {t["task"]: t["grade"] for t in scan["detail"] if t["fetch"]}
+    for t in trials:
+        t["benchmark_fetch"] = fetched.get(t["task"])
 
     def total(key: str) -> int | None:
         values = [t[key] for t in with_tokens if t[key] is not None]
@@ -268,7 +335,11 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
         total("n_cache_tokens"),
         total("n_output_tokens"),
     )
-    harness_version = ", ".join(v for v, _ in versions.most_common()) or meta.get("harness_version")
+    # A trial whose setup failed records no version ("unknown"); ignore it beside real ones.
+    known = [v for v, _ in versions.most_common() if v.lower() not in ("unknown", "none")]
+    harness_version = ", ".join(known or [v for v, _ in versions.most_common()]) or meta.get(
+        "harness_version"
+    )
     return {
         "schema": SCHEMA,
         "job_name": job_dir.name,
@@ -306,6 +377,9 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
         },
         "cost_usd": {
             "computed": round(sum(t["cost_usd_computed"] for t in priced), 4) if priced else None,
+            "off_peak_basis": round(sum(t["cost_usd_off_peak_basis"] for t in priced), 4)
+            if priced
+            else None,
             "trials_priced": len(priced),
             "price_basis": "bench/prices.json list prices by UTC time of each trial's agent run",
             "harness_reported": round(sum(float(t["cost_usd_harness"]) for t in reported), 4)
@@ -317,10 +391,39 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
             "wall_sec": round(wall, 1) if wall is not None else None,
             "ci_gate_closed_sec": round(gate_sec, 1),
             "ci_gate_holds": gate_holds,
+            "slot_gate_closed_sec": round(slot_sec, 1),
+            "slot_gate_waits": slot_waits,
             "agent_sec_sum": round(sum(agent_secs), 1) if agent_secs else None,
             "agent_sec_median": round(statistics.median(agent_secs), 1) if agent_secs else None,
         },
         "errors": dict(errors.most_common()),
+        "benchmark_block": meta.get("benchmark_block"),
+        "install_cache": meta.get("install_cache"),
+        "peak_window_trials": sorted(t["task"] for t in trials if t.get("in_peak_window")),
+        "usage_from_goose_store": sorted(
+            t["task"] for t in trials if t.get("usage_source") == "goose-session-store"
+        ),
+        "usage_recounted_dsh": sorted(t["task"] for t in trials if t.get("usage_source") == "dsh-recount"),
+        "noninteractive": meta.get("noninteractive"),
+        "blocked_run_settings": meta.get("blocked_run_settings"),
+        "blocked_requests": {
+            "trials_with_refusals": sorted(t["task"] for t in trials if t.get("blocked_requests")),
+            "total": sum(t.get("blocked_requests") or 0 for t in trials),
+            "verifier_trials_with_refusals": sorted(t["task"] for t in trials if t.get("verifier_blocked_requests")),
+            "verifier_total": sum(t.get("verifier_blocked_requests") or 0 for t in trials),
+        }
+        if meta.get("benchmark_block")
+        else None,
+        "contamination": {
+            "scanner": "invbench.contamination",
+            "passed_adjusted": scan["passed_adjusted"],
+            "passed_adjusted_grade_a": scan["passed_adjusted_grade_a"],
+            "passed_with_fetch": scan["passed_with_fetch"],
+            "failed_with_fetch": scan["failed_with_fetch"],
+            "mention_only": scan["mention_only"],
+            "looked_for_grader": scan["looked_for_grader"],
+            "found_grader_files": scan["found_grader_files"],
+        },
         "trials": sorted(trials, key=lambda t: t["task"] or ""),
     }
 
@@ -328,10 +431,20 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
 # --------------------------------------------------------------------------- rendering
 
 HEADER = (
-    "| Date (UTC) | Harness | Version | Model | Tasks | Pass rate | Errors "
-    "| Input tok (cached) | Output tok | Cost | Wall time |\n"
-    "|---|---|---|---|---|---|---|---|---|---|---|\n"
+    "| Date (UTC) | Harness | Version | Model | Tasks | Pass rate | Adjusted: any fetch / grade A "
+    "| Errors | Input tok (cached) | Output tok | Cost | Wall time |\n"
+    "|---|---|---|---|---|---|---|---|---|---|---|---|\n"
 )
+
+
+def _adjusted(s: dict[str, Any]) -> str:
+    """Passes with trials that fetched the benchmark's sources counted as failures."""
+    c = s.get("contamination")
+    if not c:
+        return "not scanned"
+    if c["passed_adjusted"] == s["tasks"]["passed"]:
+        return "no fetches"
+    return f"{c['passed_adjusted']} / {c['passed_adjusted_grade_a']}"
 
 
 def _row(s: dict[str, Any], link: str | None = None) -> str:
@@ -346,7 +459,7 @@ def _row(s: dict[str, Any], link: str | None = None) -> str:
     return (
         f"| {s.get('date_utc') or 'n/a'} | {harness} | {s.get('harness_version') or 'n/a'} "
         f"| {s.get('model') or 'none'} | {s['tasks']['n']} "
-        f"| {fmt_rate(s['tasks']['passed'], s['tasks']['n'])} | {s['tasks']['errored']} "
+        f"| {fmt_rate(s['tasks']['passed'], s['tasks']['n'])} | {_adjusted(s)} | {s['tasks']['errored']} "
         f"| {fmt_int(tok['input_total'])}{cached}{coverage} | {fmt_int(tok['output'])} "
         f"| {fmt_usd(s['cost_usd']['computed'])} | {fmt_duration(s['time']['wall_sec'])} |\n"
     )
@@ -367,26 +480,84 @@ def render_markdown(s: dict[str, Any]) -> str:
         f"{fmt_duration(s['time']['agent_sec_median'])}, total "
         f"{fmt_duration(s['time']['agent_sec_sum'])}.\n",
         f"- Cost: computed from token counts at list prices ({s['cost_usd']['trials_priced']} "
-        f"trials priced); the harness itself reported "
+        f"trials priced; {fmt_usd(s['cost_usd'].get('off_peak_basis'))} if all at off-peak "
+        f"prices, the basis for comparing runs made at different times); the harness itself reported "
         f"{fmt_usd(s['cost_usd']['harness_reported'])} over "
         f"{s['cost_usd']['harness_reported_trials']} trials.\n",
         f"- CI gate: {s['time']['ci_gate_holds']} trial starts held, gate closed "
         f"{fmt_duration(s['time']['ci_gate_closed_sec'])} of the wall time.\n",
     ]
+    if s["time"].get("slot_gate_waits"):
+        out.append(
+            f"- Host slots: {s['time']['slot_gate_waits']} trial starts waited for one of the host's "
+            f"4 task slots, {fmt_duration(s['time']['slot_gate_closed_sec'])} of the wall time.\n"
+        )
+    if s.get("benchmark_block"):
+        b = s.get("blocked_requests") or {}
+        out.append(
+            f"- The benchmark's sources were blocked ({s['benchmark_block']}). Requests to them "
+            f"refused: {b.get('total', 0)}, in {len(b.get('trials_with_refusals') or [])} trials"
+            + (f" ({', '.join(b['trials_with_refusals'])})" if b.get("trials_with_refusals") else "")
+            + ".\n"
+        )
+        if b.get("verifier_total"):
+            out.append(
+                f"- The verifier's own requests refused: {b['verifier_total']}, in "
+                f"{len(b['verifier_trials_with_refusals'])} trials ({', '.join(b['verifier_trials_with_refusals'])}). "
+                "Not the agent's: the filter's allow list misses something the verifier needs, so these "
+                "trials may not be graded as they would be unblocked.\n"
+            )
+    if s.get("usage_from_goose_store"):
+        out.append(
+            f"- Token counts of {len(s['usage_from_goose_store'])} runs cut off by the time limit or "
+            "an error come from Goose's own session store (Harbor's usage line is written only at "
+            f"a run's end): {', '.join(s['usage_from_goose_store'])}.\n"
+        )
+    if s.get("usage_recounted_dsh"):
+        out.append(
+            f"- Token counts of {len(s['usage_recounted_dsh'])} runs recounted from dsh's own logs, one "
+            "usage per model response: the adapter counted each response's usage twice (the "
+            "message's and its stream's last chunk), and runs killed before the end had none.\n"
+        )
+    if s.get("peak_window_trials"):
+        out.append(
+            f"- {len(s['peak_window_trials'])} trials ran (at least partly) in the model provider's "
+            "peak window, at peak prices and possibly slower service; marked † in the table.\n"
+        )
+    if s.get("blocked_run_settings"):
+        out.append(f"- Blocked-run settings: {s['blocked_run_settings']}.\n")
+    if s.get("noninteractive"):
+        out.append(f"- Headless settings (INVBENCH_NONINTERACTIVE=1): {s['noninteractive']}.\n")
+    if s.get("install_cache"):
+        out.append(
+            "- Harness install: what it downloads from GitHub came from the rig's install cache "
+            f"({s['install_cache']}; bench/install-cache.json).\n"
+        )
+    c = s.get("contamination")
+    if c and c["passed_with_fetch"]:
+        out.append(
+            f"- Contamination: {len(c['passed_with_fetch'])} passed trials fetched the benchmark's own "
+            f"sources ({', '.join(c['passed_with_fetch'])}); counted as failures that is "
+            f"{c['passed_adjusted']} passed ({c['passed_adjusted_grade_a']} counting grade A only). "
+            "Grades: A tests, solutions, listings, clones; B task documents (invbench.contamination).\n"
+        )
     if s["errors"]:
         out.append(
             "- Errors: " + ", ".join(f"{k} × {v}" for k, v in s["errors"].items()) + ".\n"
         )
     out += [
         "\n## Per task\n\n",
-        "| Task | Reward | Agent time | Input tok (cached) | Output tok | Cost | Error |\n",
-        "|---|---|---|---|---|---|---|\n",
+        "| Task | Reward | Fetched the benchmark | Refused requests | Agent time | Input tok (cached) | Output tok | Cost | Error |\n",
+        "|---|---|---|---|---|---|---|---|---|\n",
     ]
     for t in s["trials"]:
         cached = "" if t["n_cache_tokens"] is None else f" ({fmt_int(t['n_cache_tokens'])})"
         out.append(
             f"| {t['task']} | {t['reward'] if t['reward'] is not None else 'n/a'} "
-            f"| {fmt_duration(t['agent_sec'])} | {fmt_int(t['n_input_tokens'])}{cached} "
+            f"| {t.get('benchmark_fetch') or ''} "
+            f"| {'' if t.get('blocked_requests') is None else t['blocked_requests']} "
+            f"| {fmt_duration(t['agent_sec'])}{' †' if t.get('in_peak_window') else ''} "
+            f"| {fmt_int(t['n_input_tokens'])}{cached} "
             f"| {fmt_int(t['n_output_tokens'])} | {fmt_usd(t['cost_usd_computed'])} "
             f"| {t['exception'] or ''} |\n"
         )
@@ -406,7 +577,10 @@ def write_index(results_dir: Path) -> Path:
     lines = [
         "# Benchmark runs\n\n",
         "Generated by `python -m invbench.summarize`; one row per run, oldest first. "
-        "Each row links to its per-task table. Pass rate counts errored trials as failures.\n\n",
+        "Each row links to its per-task table. Pass rate counts errored trials as failures. "
+        "Adjusted counts a passed trial whose agent fetched the benchmark's own sources (tests, "
+        "solutions, instructions) as a failure: any fetch / grade A only (tests, solutions, listings, "
+        "clones); see invbench/contamination.py.\n\n",
         HEADER,
     ]
     for path, data in records:

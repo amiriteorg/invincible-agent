@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -14,12 +15,30 @@ sys.path.insert(0, str(BENCH))
 
 from invbench.redact import scrub  # noqa: E402
 from invbench.usage import (  # noqa: E402
+    GOOSE_SESSIONS,
     Usage,
+    dsh_usage,
     find_usage_blocks,
+    goose_session_usage,
     iter_json_lines,
     usage_from_dict,
     usage_from_events,
 )
+
+
+def make_goose_store(trial_dir: Path, rows: list[tuple]) -> Path:
+    """A Goose session store with the columns the reader uses (Goose's own has more)."""
+    import sqlite3
+
+    d = trial_dir / GOOSE_SESSIONS
+    d.mkdir(parents=True)
+    con = sqlite3.connect(d / "sessions.db")
+    con.execute("CREATE TABLE sessions (id TEXT, accumulated_input_tokens INTEGER, "
+                "accumulated_cache_read_tokens INTEGER, accumulated_output_tokens INTEGER)")
+    con.executemany("INSERT INTO sessions VALUES (?, ?, ?, ?)", rows)
+    con.commit()
+    con.close()
+    return d / "sessions.db"
 
 
 class UsageTest(unittest.TestCase):
@@ -83,6 +102,54 @@ class InvincibleUsageTest(unittest.TestCase):
         total, cost = usage_from_events([self.CALL, call])
         self.assertEqual(total.output, 100)
         self.assertIsNone(cost)
+
+
+class GooseStoreTest(unittest.TestCase):
+    def test_totals_from_session_store(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = make_goose_store(Path(tmp), [("s1", 13_635_345, 13_553_664, 251_470)])
+            before = db.read_bytes()
+            u = goose_session_usage(Path(tmp))
+            self.assertEqual((u.input, u.cache_read, u.output), (13_635_345, 13_553_664, 251_470))
+            self.assertEqual(db.read_bytes(), before)   # read from a copy
+
+    def test_no_store_or_no_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(goose_session_usage(Path(tmp)))
+            make_goose_store(Path(tmp), [("s1", None, None, None)])
+            self.assertIsNone(goose_session_usage(Path(tmp)))
+
+
+def dsh_message(n_in, n_cache, n_out):
+    usage = {"inputTokens": n_in, "outputTokens": n_out, "cacheReadTokens": n_cache, "cacheWriteTokens": 0}
+    # As dsh writes it: the message's usage, and the same block again in its stream's last chunk.
+    return {"type": "assistant/message", "usage": usage,
+            "stream": [{"chunk": {"type": "text"}}, {"chunk": {"type": "finish", "usage": dict(usage)}}]}
+
+
+class DshUsageTest(unittest.TestCase):
+    def test_one_usage_per_response(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            agent = Path(tmp)
+            lines = [{"kind": "event", "data": dsh_message(595, 384, 141)},
+                     {"kind": "notification", "data": {"payload": {"event": dsh_message(595, 384, 141)}}},
+                     {"kind": "event", "data": dsh_message(196, 1024, 93)},
+                     {"kind": "event", "data": {"type": "tool/call", "callId": "k1"}}]
+            (agent / "dsh-events.jsonl").write_text("\n".join(json.dumps(l) for l in lines) + "\n")
+            u = dsh_usage(agent)
+            self.assertEqual((u.input, u.cache_read, u.output), (595 + 384 + 196 + 1024, 384 + 1024, 141 + 93))
+
+    def test_killed_run_read_from_the_session_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            agent = Path(tmp)
+            self.assertIsNone(dsh_usage(agent))
+            log = agent / "dsh-home" / "sessions" / "--app--" / "task"
+            log.mkdir(parents=True)
+            lines = [{"type": "session", "version": 4},
+                     {"type": "assistant/message", "seq": 3, "data": dsh_message(416, 384, 197)}]
+            (log / "session.v4.jsonl").write_text("\n".join(json.dumps(l) for l in lines) + "\n")
+            u = dsh_usage(agent)
+            self.assertEqual((u.input, u.cache_read, u.output), (800, 384, 197))
 
 
 class RedactTest(unittest.TestCase):

@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Run several harnesses head to head: same model, same tasks, side by side in time.
 #
-#   bench/compare.sh <model> [--tasks N] [--label NAME] <harness>...
+#   bench/compare.sh <model> [--tasks N | --task NAME...] [--per-job C] [--label NAME] <harness>...
 #
-# Each harness runs as its own bench/run.sh job with --concurrency 1, and at most 4 jobs run at
-# once, so the host never has more than 4 tasks running (the rig's limit) and the harnesses meet
-# the same API load and the same peak/off-peak prices. When a job ends, the next harness starts.
-# At the end it prints one table of this comparison's runs; each run is also in results/index.md.
+# Each harness runs as its own bench/run.sh job with --concurrency C (--per-job, default 1: 1, 2
+# or 4), and 4/C jobs run at once, so the host never has more than 4 tasks running (the rig's
+# limit). Harnesses start in the order given; when a job ends, the next one starts. With C=1 they
+# all meet the same API load and prices; a larger C gets the first harnesses' results sooner.
+# All jobs share one spend ledger (state/spend-<label>.jsonl) and cap file
+# (state/spend-<label>-cap.json): see run.sh for the caps. At the end it prints one table of this
+# comparison's runs; each run is also in results/index.md.
 #
 #   bench/compare.sh deepseek/deepseek-flash --tasks 5 terminus-2 claude-code opencode goose droid dsh
 set -euo pipefail
@@ -22,11 +25,13 @@ if [[ $# -ge 1 && ( $1 == -h || $1 == --help ) ]]; then usage; exit 0; fi
 [[ $# -ge 2 ]] || { usage >&2; exit 2; }
 MODEL=$1
 shift
-TASK_ARGS=() LABEL="$(date -u +%Y%m%dT%H%MZ)" SCOPE=all
+TASK_ARGS=() NAMED=() LABEL="$(date -u +%Y%m%dT%H%MZ)" SCOPE=all PER_JOB=1
 while [[ $# -gt 0 ]]; do
   case $1 in
     --tasks) TASK_ARGS=(--tasks "${2:?--tasks needs a value}"); SCOPE="t$2"; shift 2 ;;
+    --task) NAMED+=(--task "${2:?--task needs a value}"); shift 2 ;;
     --label) LABEL=${2:?--label needs a value}; shift 2 ;;
+    --per-job) PER_JOB=${2:?--per-job needs a value}; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     -*) die "unknown option: $1" ;;
     *) break ;;
@@ -34,12 +39,29 @@ while [[ $# -gt 0 ]]; do
 done
 (( $# )) || die "name at least one harness"
 [[ $LABEL =~ ^[A-Za-z0-9._-]+$ ]] || die "label may use only letters, digits, '.', '_' and '-'"
+[[ $PER_JOB =~ ^(1|2|4)$ ]] || die "--per-job must be 1, 2 or 4"
+if (( ${#NAMED[@]} )); then TASK_ARGS=("${NAMED[@]}") SCOPE="named$(( ${#NAMED[@]} / 2 ))"; fi
 HARNESSES=("$@")
+JOBS_AT_ONCE=$((SLOTS / PER_JOB))
+export INVBENCH_SPEND_LEDGER="${INVBENCH_SPEND_LEDGER:-$BENCH_ROOT/state/spend-$LABEL.jsonl}"
+export INVBENCH_SPEND_CAP_FILE="${INVBENCH_SPEND_CAP_FILE:-$BENCH_ROOT/state/spend-$LABEL-cap.json}"
 
-echo "[compare] $LABEL: ${HARNESSES[*]} on $MODEL ($SCOPE), up to $SLOTS at once" >&2
+if [[ ${INVBENCH_BLOCK_BENCHMARK:-0} == 1 ]]; then
+  # One filter for the whole comparison: a fresh CA, proven before any job starts, removed with
+  # its keys when the comparison ends. The jobs leave it alone.
+  "$RIG_DIR/filter.sh" up >&2 || die "could not start the filter"
+  trap '"$RIG_DIR/filter.sh" down >&2' EXIT
+  install -d -m 0700 "$BENCH_ROOT/logs"
+  if ! "$RIG_DIR/filter.sh" test 2>&1 | tee "$BENCH_ROOT/logs/$LABEL-filter-test.log" >&2; then
+    die "the filter failed its tests (logs/$LABEL-filter-test.log); not running"
+  fi
+  export INVBENCH_FILTER_OWNED=1
+fi
+echo "[compare] $LABEL: ${HARNESSES[*]} on $MODEL ($SCOPE), $JOBS_AT_ONCE jobs of $PER_JOB tasks at once" >&2
+echo "[compare] spend ledger $INVBENCH_SPEND_LEDGER, cap file $INVBENCH_SPEND_CAP_FILE" >&2
 status=0
-printf '%s\n' "${HARNESSES[@]}" | xargs -P "$SLOTS" -I{} \
-  "$RIG_DIR/run.sh" {} "$MODEL" "${TASK_ARGS[@]}" --concurrency 1 \
+printf '%s\n' "${HARNESSES[@]}" | xargs -P "$JOBS_AT_ONCE" -I{} \
+  "$RIG_DIR/run.sh" {} "$MODEL" "${TASK_ARGS[@]}" --concurrency "$PER_JOB" \
   --job-name "${LABEL}__{}__${MODEL//\//-}__${SCOPE}" || status=$?
 
 jobs=()

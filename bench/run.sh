@@ -11,7 +11,8 @@
 #   --task NAME        run this task; repeatable, replaces --tasks
 #   --concurrency C    tasks at once, 1..4 (default and host maximum: 4)
 #   --job-name NAME    Harbor job name (default: <UTC time>__<harness>__<model>__<tasks>)
-#   --agent-ref REF    invincible-agent only: git ref of amiriteorg/invincible-agent to build (default: main)
+#   --agent-ref REF    invincible-agent only: git ref of amiriteorg/invincible-agent to build
+#                      (default: $INVBENCH_AGENT_REF, else main)
 #   --agent-package F  invincible-agent only: install this npm tarball instead of building --agent-ref
 #   --dry-run          resolve the job and the model routing; start nothing
 #   --no-wait          exit 75 instead of waiting while a CI job runs
@@ -21,6 +22,29 @@
 # and <BENCH_ROOT>/results/index.md (every run). Run as root on the rig host after setup-ultra.sh.
 # Environment: BENCH_ROOT (default /srv/invincible-bench), INVBENCH_KEY_DIR (default
 # /root/invincible-bench/keys; one file per provider, e.g. keys/deepseek, read only by this script).
+# Spend guard (invbench.spend_gate): INVBENCH_SPEND_LEDGER (default state/spend-<job>.jsonl; a
+# comparison shares one), INVBENCH_JOB_CAP_USD (default 40: this job stops past it),
+# INVBENCH_TOTAL_CAP_USD (default 60: new tasks wait past it) and INVBENCH_SPEND_CAP_FILE (a JSON
+# {"total_cap_usd": N} read on every check, which overrides the total cap: raise it to resume).
+# Balance guard (invbench.balance; DeepSeek): a job starts only when the account is available with
+# more than its cap, and new trials wait while it is not or holds under INVBENCH_BALANCE_RESERVE_USD
+# (default 5). A hold is logged and written to state/balance-hold.json until it lifts.
+# INVBENCH_EXTRA_COMPOSE: more Compose overlays for the task containers, ':'-separated (e.g.
+# bench/compose/debian-archive.yaml); each run records the ones it used.
+# INVBENCH_BLOCK_BENCHMARK=1: keep task containers away from the benchmark's own sources through
+# the rig's filter (bench/filter.sh up first); the run records the filter's config hash. Blocked
+# runs also take away web searches the filter cannot see (Claude Code's WebSearch, OpenCode's search)
+# and give the rig's files in the container neutral names; recorded as blocked_run_settings.
+# Host slots (invbench.slot_gate): every run's tasks count against the host's 4, across all rig jobs;
+# lower the limit while jobs run with BENCH_ROOT/state/host-slots.json, {"slots": N} (0..4).
+# INVBENCH_NONINTERACTIVE=1: every harness in its documented headless settings, so that nothing waits
+# for an answer no one can give (opencode: web search off, all permissions allowed, its question
+# tool denied; claude-code: removals no longer need approval; goose: GOOSE_MODE=auto). The others
+# never ask in the way the rig runs them. Recorded in the run's metadata.
+# INVBENCH_INSTALL_CACHE=1: the installs that download from GitHub in every task container (nvm for
+# opencode and invincible-agent, the Goose CLI) take those files from the rig's cache instead
+# (bench/setup-ultra.sh --install-cache); the run records the cache lock's hash
+# (bench/install-cache.json, invbench/install_cache.py). Other harnesses fetch nothing from GitHub.
 set -euo pipefail
 
 RIG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -47,7 +71,7 @@ if [[ $# -ge 1 && ( $1 == -h || $1 == --help ) ]]; then usage; exit 0; fi
 [[ $# -ge 2 ]] || { usage >&2; exit 2; }
 HARNESS=$1 MODEL=$2
 shift 2
-TASKS="" CONCURRENCY=$MAX_CONCURRENCY JOB_NAME="" AGENT_REF="main" AGENT_PACKAGE="" DRY_RUN=0 WAIT=1
+TASKS="" CONCURRENCY=$MAX_CONCURRENCY JOB_NAME="" AGENT_REF="${INVBENCH_AGENT_REF:-main}" AGENT_PACKAGE="" DRY_RUN=0 WAIT=1
 TASK_NAMES=() EXTRA=()
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -81,7 +105,7 @@ case $HARNESS in
                     AGENT_ARGS+=(--ak "version=$CLAUDE_CODE_VERSION") ;;
   opencode)         AGENT=invbench.agents.opencode:OpenCode   # Harbor's opencode-v2, reasoning counted
                     AGENT_ARGS+=(--ak "version=$OPENCODE_VERSION") ;;
-  goose)            AGENT=goose ROUTE=openai
+  goose)            AGENT=invbench.agents.goose:Goose ROUTE=openai   # Harbor's goose (+ install cache)
                     AGENT_ARGS+=(--ak "version=$GOOSE_VERSION") ;;
   droid)            # Anthropic route: Droid's chat-completions provider drops DeepSeek's reasoning_content
                     AGENT=invbench.agents.droid:Droid ROUTE=anthropic
@@ -91,6 +115,47 @@ case $HARNESS in
   invincible-agent) AGENT=invbench.agents.invincible:InvincibleAgent ROUTE=openai ;;
   *) die "unknown harness '$HARNESS' (see --help)" ;;
 esac
+
+# Headless settings (INVBENCH_NONINTERACTIVE=1), documented by each harness; see README.
+NONINTERACTIVE_RECORD=""
+if [[ ${INVBENCH_NONINTERACTIVE:-0} != 1 ]]; then
+  unset INVBENCH_NONINTERACTIVE    # only "1" turns it on, and then the run records it
+else
+  case $HARNESS in
+    opencode)    # invbench.agents.opencode reads INVBENCH_NONINTERACTIVE itself
+                 NONINTERACTIVE_RECORD="websearch off (needs a provider account), all permissions allowed, question tool denied; Harbor's --auto" ;;
+    claude-code) AGENT_ARGS+=(--ae CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1)
+                 NONINTERACTIVE_RECORD="Harbor's --print --permission-mode=bypassPermissions, plus CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1 (removals need no approval)" ;;
+    goose)       AGENT_ARGS+=(--ae GOOSE_MODE=auto)
+                 NONINTERACTIVE_RECORD="GOOSE_MODE=auto (its default, now explicit)" ;;
+    droid)       NONINTERACTIVE_RECORD="droid exec --skip-permissions-unsafe (as always)" ;;
+    dsh)         NONINTERACTIVE_RECORD="sdk-minimal profile: danger-full-access, no approval requests, no question tool (as always)" ;;
+    invincible-agent) NONINTERACTIVE_RECORD="-p headless mode allows every action, --allow-outside (as always)" ;;
+    terminus-2)  NONINTERACTIVE_RECORD="no permission system (as always)" ;;
+  esac
+fi
+
+# Blocked runs: no harness keeps a web search the filter cannot see, and nothing inside the container
+# names the rig (in the full run one agent searched the web for the instruction file's name).
+BLOCKED_SETTINGS=""
+unset INVBENCH_NEUTRAL_NAMES
+if [[ ${INVBENCH_BLOCK_BENCHMARK:-0} == 1 ]]; then
+  export INVBENCH_NEUTRAL_NAMES=1   # invbench.agents._common: instruction file and key variable
+  case $HARNESS in
+    claude-code) AGENT_ARGS+=(--ak disallowed_tools=WebSearch)
+                 search="WebSearch off: it runs on the model provider's servers, out of the filter's sight; WebFetch on, from the container through the filter" ;;
+    opencode)    search="web search off: it needs a search-provider account and would run on the provider's servers; web fetch on, through the filter" ;;
+    droid)       search="WebSearch runs through Factory's API, which needs a Factory login it does not have, so it always fails; unchanged" ;;
+    goose|terminus-2|dsh|invincible-agent)
+                 search="no search tool; all its web access leaves from the container, through the filter" ;;
+    *)           search="no agent" ;;
+  esac
+  case $HARNESS in
+    droid|dsh|invincible-agent) names="instruction file /tmp/task.txt, key variable MODEL_API_KEY" ;;
+    *)                          names="Harbor's own instruction and key handling, which never named the rig" ;;
+  esac
+  BLOCKED_SETTINGS="search: $search. Names inside the container: $names; filter CA egress-proxy.crt, public roots egress-roots.pem, trust bundle egress-bundle.pem, start script /usr/local/sbin/task-init"
+fi
 
 # ------------------------------------------------------------------------------------ model
 # Each provider: where its key lives on the host, the variable Harbor reads it from, and its
@@ -131,6 +196,14 @@ fi
 [[ $JOB_NAME =~ ^[A-Za-z0-9._-]+$ ]] || die "job name may use only letters, digits, '.', '_' and '-'"
 JOB_DIR="$BENCH_ROOT/jobs/$JOB_NAME"
 [[ ! -e $JOB_DIR ]] || die "job $JOB_NAME already exists in $BENCH_ROOT/jobs"
+SPEND_LEDGER="${INVBENCH_SPEND_LEDGER:-$BENCH_ROOT/state/spend-$JOB_NAME.jsonl}"
+SPEND_CAP_FILE="${INVBENCH_SPEND_CAP_FILE:-$BENCH_ROOT/state/spend-cap.json}"
+JOB_CAP_USD="${INVBENCH_JOB_CAP_USD:-40}" TOTAL_CAP_USD="${INVBENCH_TOTAL_CAP_USD:-60}"
+BALANCE_RESERVE_USD="${INVBENCH_BALANCE_RESERVE_USD:-5}" BALANCE_POLL_SEC="${INVBENCH_BALANCE_POLL_SEC:-300}"
+BALANCE_HOLD="$BENCH_ROOT/state/balance-hold.json"
+for cap in "$JOB_CAP_USD" "$TOTAL_CAP_USD"; do
+  [[ $cap =~ ^[0-9]+([.][0-9]+)?$ ]] || die "spend caps must be numbers of US dollars, got '$cap'"
+done
 
 # ------------------------------------------------------------------------------------ host checks
 [[ $(id -u) -eq 0 ]] || die "run as root: the rig lives in $BENCH_ROOT (root-owned)"
@@ -175,7 +248,8 @@ build_invincible_agent() {
     install -d -m 0700 "$out"
     log "building invincible-agent $sha with npm in node:22-bookworm"
     nice -n 19 ionice -c 3 docker run --rm --label "cc.invincible-bench.rig=amiriteorg/invincible-agent bench" \
-      --cpus 4 --memory 6g -v "$src:/src:ro" -v "$out:/out" node:22-bookworm bash -euo pipefail -c '
+      --cpus 4 --memory 6g --cpu-shares 64 --blkio-weight 10 \
+      -v "$src:/src:ro" -v "$out:/out" node:22-bookworm bash -euo pipefail -c '
         mkdir -p /build && cp -a /src/. /build/ && rm -rf /build/.git && cd /build
         if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
         npm pack --pack-destination /out' >&2
@@ -219,16 +293,90 @@ export DOCKER_CONFIG="${DOCKER_CONFIG:-/root/.docker}"
 export HARBOR_TELEMETRY=off
 export PYTHONPATH="$RIG_DIR${PYTHONPATH:+:$PYTHONPATH}"
 export INVBENCH_JOB="$JOB_NAME"         # read by compose/labels.yaml
+export INVBENCH_RIG_DIR="$RIG_DIR"      # read by the opt-in overlays
+BLOCK_RECORD=""
+if [[ ${INVBENCH_BLOCK_BENCHMARK:-0} == 1 ]] && (( ! DRY_RUN )); then
+  if [[ ${INVBENCH_FILTER_OWNED:-0} != 1 ]]; then
+    # A blocked run on its own makes its own filter (a fresh CA), proves it, and removes it
+    # (keys included) when it ends. Under compare.sh the comparison does this once for all jobs.
+    "$RIG_DIR/filter.sh" up >&2 || die "could not start the filter"
+    trap '"$RIG_DIR/filter.sh" down >&2' EXIT
+    install -d -m 0700 "$BENCH_ROOT/logs"
+    "$RIG_DIR/filter.sh" test >"$BENCH_ROOT/logs/$JOB_NAME-filter-test.log" 2>&1 \
+      || die "the filter failed its tests (logs/$JOB_NAME-filter-test.log); not running"
+    export INVBENCH_FILTER_OWNED=1
+  fi
+  [[ $(docker inspect -f '{{.State.Running}}' invbench-filter 2>/dev/null) == true ]] \
+    || die "INVBENCH_BLOCK_BENCHMARK=1 but the filter is not running"
+  export INVBENCH_FILTER_CA="$BENCH_ROOT/state/filter/ca.crt"
+  export INVBENCH_FILTER_ROOTS="$BENCH_ROOT/state/filter/roots.pem"   # compose/benchmark-block.yaml
+  [[ -s $INVBENCH_FILTER_ROOTS ]] || die "no public roots for the task containers ($INVBENCH_FILTER_ROOTS): restart the filter"
+  label() { docker inspect -f "{{index .Config.Labels \"$1\"}}" invbench-filter; }
+  BLOCK_RECORD="filter-config=$(label cc.invincible-bench.filter-config) ca-sha256=$(label cc.invincible-bench.filter-ca-sha256) roots=$(label cc.invincible-bench.filter-roots) image=$(docker inspect -f '{{.Config.Image}}' invbench-filter)"
+  log "benchmark sources blocked through the filter ($BLOCK_RECORD)"
+fi
+
+CACHE_RECORD=""
+unset INVBENCH_INSTALL_CACHE_DIR   # only this block turns the adapters' cache on, and records it
+if [[ ${INVBENCH_INSTALL_CACHE:-0} == 1 && ! $HARNESS =~ ^(opencode|goose|invincible-agent)$ ]]; then
+  log "$HARNESS's install downloads nothing from GitHub; the install cache does not apply"
+elif [[ ${INVBENCH_INSTALL_CACHE:-0} == 1 ]] && (( ! DRY_RUN )); then
+  cache_dir="$BENCH_ROOT/cache/install"
+  PYTHONPATH="$RIG_DIR" "$VENV/bin/python" -m invbench.install_cache verify --dir "$cache_dir" >&2 \
+    || die "the install cache is missing or changed; run bench/setup-ultra.sh --install-cache"
+  export INVBENCH_INSTALL_CACHE_DIR="$cache_dir"   # read by invbench.agents.cached_install
+  CACHE_RECORD="lock=$(PYTHONPATH="$RIG_DIR" "$VENV/bin/python" -m invbench.install_cache hash) dir=$cache_dir"
+  log "harness installs take their GitHub downloads from the install cache ($CACHE_RECORD)"
+fi
 
 CMD=("$HARBOR" run -d "$DATASET" --registry-path "$REGISTRY" -a "$AGENT"
      --n-concurrent "$CONCURRENCY" --jobs-dir "$BENCH_ROOT/jobs" --job-name "$JOB_NAME"
-     --plugin invbench.ci_gate:CiGate --pk "poll_sec=$CI_POLL_SEC"
+     --plugin invbench.ci_gate:CiGate --pk "invbench.ci_gate:CiGate.poll_sec=$CI_POLL_SEC"
+     --plugin invbench.slot_gate:SlotGate
+     --pk "invbench.slot_gate:SlotGate.lock_dir=$BENCH_ROOT/state/slots"
+     --pk "invbench.slot_gate:SlotGate.limit_file=$BENCH_ROOT/state/host-slots.json"
      --extra-docker-compose "$LABELS" --yes -q)
-(( NEEDS_MODEL )) && CMD+=(-m "$MODEL")
+EXTRA_COMPOSE=()
+IFS=: read -r -a EXTRA_COMPOSE <<<"${INVBENCH_EXTRA_COMPOSE:-}"
+if [[ -n $BLOCK_RECORD ]]; then
+  EXTRA_COMPOSE+=("$RIG_DIR/compose/benchmark-block.yaml")
+  CMD+=(--plugin invbench.block_log:BlockLog)   # refused requests, per trial
+fi
+for overlay in "${EXTRA_COMPOSE[@]}"; do
+  [[ -z $overlay ]] && continue
+  [[ -f $overlay ]] || die "INVBENCH_EXTRA_COMPOSE: no such file: $overlay"
+  CMD+=(--extra-docker-compose "$(realpath "$overlay")")
+done
+if (( NEEDS_MODEL )); then
+  CMD+=(-m "$MODEL"
+        --plugin invbench.spend_gate:SpendGate
+        --pk "invbench.spend_gate:SpendGate.ledger=$SPEND_LEDGER"
+        --pk "invbench.spend_gate:SpendGate.job_cap_usd=$JOB_CAP_USD"
+        --pk "invbench.spend_gate:SpendGate.total_cap_usd=$TOTAL_CAP_USD"
+        --pk "invbench.spend_gate:SpendGate.cap_file=$SPEND_CAP_FILE")
+  if [[ ${MODEL%%/*} == deepseek ]]; then
+    # New trials wait while the account is dry (invbench.balance; the 6 Dec 23:37 refusals).
+    CMD+=(--pk "invbench.spend_gate:SpendGate.balance_key_env=$KEY_ENV"
+          --pk "invbench.spend_gate:SpendGate.balance_reserve_usd=$BALANCE_RESERVE_USD"
+          --pk "invbench.spend_gate:SpendGate.balance_hold_file=$BALANCE_HOLD")
+  fi
+fi
 CMD+=("${ROUTE_ARGS[@]}" "${AGENT_ARGS[@]}" "${TASK_ARGS[@]}" "${EXTRA[@]}")
 (( DRY_RUN )) && CMD+=(--dry-run)
 
-install -d -m 0700 "$BENCH_ROOT/logs" "$BENCH_ROOT/results"
+install -d -m 0700 "$BENCH_ROOT/logs" "$BENCH_ROOT/results" "$BENCH_ROOT/state"
+if (( NEEDS_MODEL )) && (( ! DRY_RUN )) && [[ ${MODEL%%/*} == deepseek ]]; then
+  # A job starts only on an account that is available with more than the job's cap (no tokens
+  # used). Otherwise it holds, says so here and in state/balance-hold.json, and looks again.
+  until line=$("$VENV/bin/python" -I "$RIG_DIR/invbench/balance.py" --key-env "$KEY_ENV" --min-usd "$JOB_CAP_USD"); do
+    log "HOLD: $line"
+    printf '{"job": "%s", "at": "%s", "where": "before the job", "balance": "%s"}\n' "$JOB_NAME" \
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${line//\"/}" >"$BALANCE_HOLD"
+    sleep "$BALANCE_POLL_SEC"
+  done
+  log "$line"
+  if [[ -f $BALANCE_HOLD ]] && grep -q "\"job\": \"$JOB_NAME\"" "$BALANCE_HOLD"; then rm -f "$BALANCE_HOLD"; fi
+fi
 LOG="$BENCH_ROOT/logs/$JOB_NAME.log"
 log "job $JOB_NAME: $HARNESS on $MODEL, ${TASK_LABEL} tasks, concurrency $CONCURRENCY"
 STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -249,10 +397,13 @@ rig_commit=$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null || echo unknown)
 git -C "$REPO_DIR" diff --quiet HEAD -- bench 2>/dev/null || rig_commit="$rig_commit+dirty"
 "$VENV/bin/python" -I - "$JOB_DIR/invbench-run.json" "$HARNESS" "$AGENT" "$MODEL" "$ROUTE" \
   "$DATASET" "$REGISTRY" "$TASK_LABEL" "$CONCURRENCY" "$("$HARBOR" --version 2>/dev/null | tail -n 1)" \
-  "$rig_commit" "$(hostname -s)" "$AGENT_COMMIT" "$STARTED" "$FINISHED" "$rc" <<'EOF'
+  "$rig_commit" "$(hostname -s)" "$AGENT_COMMIT" "$STARTED" "$FINISHED" "$rc" \
+  "$(IFS=:; echo "${EXTRA_COMPOSE[*]}")" "$BLOCK_RECORD" "$CACHE_RECORD" "$NONINTERACTIVE_RECORD" \
+  "$BLOCKED_SETTINGS" <<'EOF'
 import json, sys
 (out, harness, agent, model, route, dataset, registry, tasks, concurrency, harbor_version,
- rig_commit, host, agent_commit, started, finished, rc) = sys.argv[1:]
+ rig_commit, host, agent_commit, started, finished, rc, extra_compose, block, cache,
+ noninteractive, blocked_settings) = sys.argv[1:]
 with open(registry, encoding="utf-8") as fh:
     dataset_commit = json.load(fh)[0]["tasks"][0]["git_commit_id"]
 record = {
@@ -261,6 +412,11 @@ record = {
     "tasks_requested": tasks, "concurrency": int(concurrency), "harbor_version": harbor_version,
     "rig_commit": rig_commit, "host": host, "agent_source_commit": agent_commit or None,
     "started_utc": started, "finished_utc": finished, "harbor_exit_code": int(rc),
+    "extra_compose": [p for p in extra_compose.split(":") if p],
+    "benchmark_block": block or None,
+    "install_cache": cache or None,
+    "noninteractive": noninteractive or None,
+    "blocked_run_settings": blocked_settings or None,
 }
 with open(out, "w", encoding="utf-8") as fh:
     json.dump(record, fh, indent=2)

@@ -18,6 +18,8 @@ git checkout <rig commit from the result you are reproducing>
 bench/setup-ultra.sh --prefetch-images       # idempotent; seconds once done. The 89 task images
                                              # are 48 GB (~115 GB on disk); pulls are throttled
                                              # to spare Docker Hub's quota, ~3 hours in all.
+bench/setup-ultra.sh --install-cache         # what harness installs fetch from GitHub, once
+export INVBENCH_INSTALL_CACHE=1              # (nvm, the Goose CLI): see "Install cache" below
 
 # One line, the API key, mode 600. run.sh reads it into the run's environment and nowhere else.
 install -d -m 700 /root/invincible-bench/keys
@@ -28,6 +30,7 @@ bench/run.sh claude-code deepseek/deepseek-flash --tasks 5  # one harness, 5 tas
 bench/run.sh claude-code deepseek/deepseek-flash            # one harness, all 89 tasks
 
 # Head to head: same model and tasks, side by side, at most 4 tasks at once in total.
+# --per-job 2 runs two harnesses at a time, two tasks each, in the order given.
 bench/compare.sh deepseek/deepseek-flash --tasks 5 terminus-2 claude-code opencode goose droid dsh
 
 cat /srv/invincible-bench/results/index.md                  # every run so far
@@ -50,7 +53,7 @@ projects a full run's time and cost from smoke results.
 | `terminus-2` | Terminus 2, Terminal-Bench's reference agent | Harbor built-in | Harbor 0.28.0 | LiteLLM, `deepseek/<model>` |
 | `claude-code` | Claude Code, `claude --print` | Harbor built-in | 2.1.337 | Anthropic messages, `https://api.deepseek.com/anthropic` |
 | `opencode` | OpenCode 2 (`@opencode/cli`) | Harbor's `opencode-v2`, via [`invbench/agents/opencode.py`](invbench/agents/opencode.py) | 2.4.5 | OpenCode's native DeepSeek provider |
-| `goose` | Goose (Block, now AAIF) | Harbor built-in | v1.61.1 | OpenAI chat completions, `https://api.deepseek.com` |
+| `goose` | Goose (Block, now AAIF) | Harbor built-in, via [`invbench/agents/goose.py`](invbench/agents/goose.py) | v1.61.1 | OpenAI chat completions, `https://api.deepseek.com` |
 | `droid` | Factory Droid, `droid exec` | [`invbench/agents/droid.py`](invbench/agents/droid.py) | 1.28.0 | BYOK custom model, Anthropic messages, `https://api.deepseek.com/anthropic` |
 | `dsh` | DeepSeek Harness, DeepSeek's own harness | [`invbench/agents/dsh.py`](invbench/agents/dsh.py) | SDK 0.2.2rc2 | its `deepseek-official` provider |
 | `invincible-agent` | Invincible-agent, `-p` headless mode | [`invbench/agents/invincible.py`](invbench/agents/invincible.py) | a git ref of this repo | OpenAI chat completions |
@@ -79,10 +82,13 @@ into each task container.
 
 **OpenCode** is Harbor's `opencode-v2` adapter unchanged except for one sum: OpenCode reports
 reasoning tokens apart from output tokens, Harbor 0.28.0 drops them, and DeepSeek bills them as
-output. On one `fix-git` run that left 2,244 of 4,016 output tokens uncounted.
+output. On one `fix-git` run that left 2,244 of 4,016 output tokens uncounted. With the install
+cache on, nvm comes from the cache (see "Install cache"), and with `INVBENCH_NONINTERACTIVE=1` it
+gets OpenCode's headless settings (see "Headless settings").
 
 **Goose** is pinned to v1.61.1: the v1.62.0 release (4 Dec 2026) ships only `goose-acp` binaries,
-without the CLI or its install script.
+without the CLI or its install script. Its wrapper is Harbor's adapter unchanged unless the
+install cache is on, when the CLI comes from the cache.
 
 ## Same model, every harness
 
@@ -141,7 +147,9 @@ working tree committed here; each record's `rig_commit` shows Ultra's checkout b
 | Wall time, one task at a time | 26 min | 15 min | 20 min | 14 min | 22 min | 28 min | 16 min |
 
 Five tasks separate nothing; they show every harness reaching the same model and finishing
-tasks, and what each spends. Droid's first run (`smoke-20261206__droid…`, 2/5) hit an adapter bug, since
+tasks, and what each spends. A later contamination scan found that four of them (claude-code,
+goose, droid, invincible-agent) passed torch-pipeline-parallelism after fetching that task's tests
+from the benchmark's repository; `results/index.md` shows the adjusted counts. Droid's first run (`smoke-20261206__droid…`, 2/5) hit an adapter bug, since
 fixed: an instruction starting with `-` was parsed as a Droid option. The rerun
 (`smoke-20261206b__droid…`) is the one in the table.
 
@@ -158,12 +166,13 @@ every task running to its timeout, at the same token rate.
 | claude-code | 1.7 h | $2.06 | $4.11 | 10.8 h, $35.51 |
 | opencode | 2.3 h | $1.95 | $3.91 | 10.9 h, $23.24 |
 | goose | 1.6 h | $1.28 | $2.56 | 10.6 h, $20.55 |
-| dsh | 3.5 h | $3.42 | $6.85 | 10.7 h, $22.64 |
+| dsh | 3.5 h | $1.71 | $3.42 | 10.7 h, $11.32 |
 | droid | 2.5 h | $2.72 | $5.43 | 10.9 h, $28.58 |
 | invincible-agent | 1.9 h | $1.64 | $3.29 | 10.6 h, $21.61 |
 
-All seven one after another: about 17 hours and $18 (off-peak) to $37 (peak), within a ceiling
-of about 75 hours and $188. Expect more than the projection, not less: the smoke tasks were ones most
+All seven one after another: about 17 hours and $17 (off-peak) to $33 (peak), within a ceiling
+of about 75 hours and $176. (dsh's figures were halved on 6 Dec: its adapter had counted each
+model response's usage twice.) Expect more than the projection, not less: the smoke tasks were ones most
 harnesses solved quickly, and the full set's hard tasks keep agents busy longer. For scale,
 tbench.ai lists $0.2k for Claude Code + DeepSeek V4.1 Flash at max effort on Terminal-Bench 4.1
 (66 tasks, 5 attempts each with its `-k 5`), roughly $0.45-0.75 a trial; the ceiling here is
@@ -174,22 +183,219 @@ so roughly 4 times the cost.
 
 The rig shares Ultra with a production server and CI runners, so it:
 
-- runs at most 4 tasks at once (`--concurrency`, capped in `run.sh`), each container limited to
-  the CPUs and memory its task declares (Harbor applies them as hard limits);
+- runs at most 4 tasks at once on the host, each container limited to the CPUs and memory its
+  task declares (Harbor applies them as hard limits). `--concurrency` caps one run; the
+  [`invbench.slot_gate`](invbench/slot_gate.py) Harbor plugin caps the host: every trial of every
+  rig job takes one of 4 slots before its container starts and frees it when it ends, so runs side
+  by side never add up to more. `state/host-slots.json` (`{"slots": N}`, 0..4) lowers the limit
+  while jobs run, for work outside the rig; running tasks carry on;
 - runs Harbor at `nice 19` and `ionice -c 3` (idle);
 - starts nothing while a CI job runs: `run.sh` waits before it starts, and the
   [`invbench.ci_gate`](invbench/ci_gate.py) Harbor plugin holds each new task while
   `pgrep -x Runner.Worker` finds a GitHub Actions job or a `FORGEJO-ACTIONS-TASK-*` container
   runs. Tasks already running carry on; holds are logged and reported;
+- keeps a running spend total with the [`invbench.spend_gate`](invbench/spend_gate.py) Harbor
+  plugin: each finished trial is priced from its token counts into a ledger shared by a
+  comparison's jobs; a harness past `INVBENCH_JOB_CAP_USD` (default $40) stops at once, and past
+  `INVBENCH_TOTAL_CAP_USD` (default $60) new tasks wait until the cap in
+  `state/spend-<label>-cap.json` is raised. Trials still running can overshoot a cap by their own
+  cost;
+- checks the model provider's balance ([`invbench.balance`](invbench/balance.py), DeepSeek's
+  `/user/balance`, no tokens): a job starts only when the account is available with more than the
+  job's cap, and new trials wait while it is not, or holds under `INVBENCH_BALANCE_RESERVE_USD`
+  (default $5). A hold is logged and written to `state/balance-hold.json` until it lifts. On 6 Dec
+  the account behind the rig's key ran dry at 23:37 UTC and every later trial failed on the
+  provider's HTTP 402; a dry account now holds the run instead;
+- can keep task containers away from the benchmark's own sources (`INVBENCH_BLOCK_BENCHMARK=1`,
+  after `bench/filter.sh up`): GitHub's, Hugging Face's and the benchmark's hostnames resolve to the
+  rig's filter (nginx with its own CA, [`filter/nginx.conf`](filter/nginx.conf)), which refuses
+  the benchmark's repositories, mirrors and sites and passes everything else to the real host; all
+  other traffic is untouched. `bench/filter.sh test` checks both sides. Runs record the filter's
+  config hash. [`invbench.contamination`](invbench/contamination.py) scans any run afterwards;
+- can install harnesses without GitHub (`INVBENCH_INSTALL_CACHE=1`, see "Install cache");
 - labels every task container `cc.invincible-bench.rig` and `cc.invincible-bench.job=<job>`
   (`docker ps --filter label=cc.invincible-bench.rig`) and uses Docker's default runtime (runc);
 - keeps everything under `/srv/invincible-bench` (root, 700); Harbor runs with
   `HOME=/srv/invincible-bench/home` and `HARBOR_TELEMETRY=off`.
 
-**Cleaning up.** Harbor removes each task container when its trial ends. The images the rig
-pulled are listed in `/srv/invincible-bench/state/images.txt`; remove them with
+**Pins.** On 7 Dec 2026 at about 00:08 UTC something on Ultra outside the rig ran the equivalent
+of `docker image prune -a` and `docker builder prune`: every image no container used was
+removed, the rig's task images with them, and Harbor then pulled them again inside the trials'
+slots. An image a container uses is never pruned, a stopped container included, so the rig pins
+each image it pulls with a container it creates and never starts
+(`python -m invbench.pins pin IMAGE`, done by `setup-ultra.sh --prefetch-images` and
+`invbench.swebench images pull`): `ccpin-<hash>`, labelled `cc.invincible-bench.pin=1`, no CPU,
+no memory, an empty writable layer. Checked on Ultra: a prune limited to two throwaway images
+removed the unpinned one and kept the pinned one.
+
+**Cleaning up.** Harbor removes each task container when its trial ends. At the end of the
+bench work, remove the pins first: `docker rm $(docker ps -aq --filter label=cc.invincible-bench.pin=1)`
+(or `python -m invbench.pins unpin --all`). The images the rig pulled are listed in
+`/srv/invincible-bench/state/images.txt`; remove them with
 `sort -u /srv/invincible-bench/state/images.txt | xargs -r docker rmi`. Everything else is
 `/srv/invincible-bench`.
+
+## Blocked runs
+
+Agents with internet access fetch Terminal-Bench's own tests and solutions (see
+[`results/tb2-full-20261206.md`](results/tb2-full-20261206.md)). A run that should measure only
+what an agent can do keeps them out of reach, the same for every harness:
+
+```sh
+bench/filter.sh up && bench/filter.sh test         # the filter, and proof that it blocks
+export INVBENCH_BLOCK_BENCHMARK=1                   # every run below goes through it,
+export INVBENCH_INSTALL_CACHE=1                     # installs its harnesses without GitHub
+export INVBENCH_NONINTERACTIVE=1                    # and runs them fully headless (below)
+
+# Tasks broken by Debian bullseye's move to archive.debian.org (plus a transient verifier failure):
+INVBENCH_EXTRA_COMPOSE=bench/compose/debian-archive.yaml bench/compare.sh deepseek/deepseek-flash \
+  --label tb2-supp --task qemu-startup --task qemu-alpine-ssh --task fix-ocaml-gc \
+  oracle invincible-agent claude-code opencode goose droid terminus-2 dsh
+
+# The tasks any harness fetched in the full run, again with the sources blocked:
+bench/compare.sh deepseek/deepseek-flash --label tb2-blocked-fetched $(for t in <tasks>; do echo --task $t; done) \
+  oracle invincible-agent claude-code opencode goose droid terminus-2 dsh
+
+# The full benchmark, blocked, with the Debian archive fix, at a chosen Invincible-agent commit:
+INVBENCH_AGENT_REF=<sha> INVBENCH_EXTRA_COMPOSE=bench/compose/debian-archive.yaml \
+  bench/compare.sh deepseek/deepseek-flash --per-job 2 --label tb2-blocked \
+  invincible-agent claude-code opencode goose droid terminus-2 dsh
+```
+
+A blocked run also keeps no web search the filter cannot see, and gives the rig's own files in the
+container neutral names (in the full run one agent read "invbench" off the instruction file's name,
+searched the web for it and found its way to the benchmark). Both are recorded per run
+(`blocked_run_settings`):
+
+| Harness | Web search in a blocked run | Why |
+|---|---|---|
+| Claude Code | WebSearch off (`--disallowedTools WebSearch`); WebFetch on | its search runs on the model provider's servers; WebFetch fetches from the container, through the filter |
+| OpenCode | web search off (`"websearch": false`); web fetch on | its search needs a search-provider account and would run at the provider |
+| Droid | unchanged | its WebSearch goes through Factory's API and needs a Factory login, which it does not have: it always fails |
+| Goose, Terminus 2, DeepSeek Harness, Invincible-agent | none to turn off | all their web access leaves from the container, through the filter |
+
+Neutral names: the instruction file `/tmp/task.txt` and key variable `MODEL_API_KEY` (Droid, DeepSeek
+Harness, Invincible-agent; DeepSeek Harness's session is `task`), the filter's CA
+`egress-proxy.crt` and its certificate names, the trust files `/etc/ssl/egress-roots.pem` and
+`/etc/ssl/egress-bundle.pem`, the start script `/usr/local/sbin/task-init`, and the filter's
+refusal text.
+
+Trust: the container's system store gets the filter's CA, and Python, pip and OpenSSL clients
+(`SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `PIP_CERT`) get a bundle of the image's own roots, a
+current set of public roots (certifi's, from the rig's tools; its version and hash go into the run
+record) and the filter's CA. So a blocked container trusts every host an unblocked one does, plus
+the filter. Pointing those clients at the image's roots alone, as the rig first did, failed hosts
+whose root is newer than the image: the oracle check of the block caught it (protein-assembly's
+solution could not reach data.rcsb.org, on SSL.com's 2022 root, in the blocked run only).
+
+What the filter refuses: the benchmark organisations' repositories on GitHub (by name and by numeric
+ID: GitHub's API redirects renamed repositories to `/repositories/<id>`, and one agent followed
+that), any GitHub or Hugging Face path naming `terminal-bench` or `terminal_bench` (mirrors, copies,
+published runs), the benchmark's sites, and this rig's own repository, which names the benchmark,
+lists its tasks and holds results (one agent found it through its own package's metadata). The
+same refusal applies on the CDNs, fetch proxies and archives agents used to reach those files in the
+full run (jsDelivr, r.jina.ai) and their like (the Wayback Machine), and code search over GitHub
+(grep.app, Sourcegraph, s.jina.ai) is refused outright. It cannot see what a harness's model
+provider fetches for it, which is why Claude Code's web search is off in blocked runs; and any
+download that brings back the benchmark's canary line, from wherever, is still flagged by the scan.
+
+`compare.sh` (or a lone `run.sh`) starts the filter itself with a CA made for that run: the CA
+key is deleted as soon as it has signed the filter's certificate, and the certificate and the
+filter's key are deleted when the run ends. Only the CA's SHA-256 fingerprint and the config hash
+go into each run's `invbench-run.json`. Before any job starts, `filter.sh test` must pass (its
+output goes to `logs/<label>-filter-test.log`), or nothing runs. The filter is a plain proxy for
+everything it allows: it logs method, host, path and status, nothing else, and no credentials
+pass through it (task containers carry no GitHub token; the model API never goes near it). Each
+trial's refused requests are written to `<trial>/blocked-requests.log` and counted in its
+summary; those made after the verifier started are the verifier's, not the agent's, and go to
+`<trial>/verifier-blocked-requests.log`, counted apart (any at all means the filter refuses
+something the grader needs). Every summary still carries the contamination scan, so an agent that
+finds a way around the block is flagged, not counted. The scan ([`invbench.contamination`](invbench/contamination.py))
+reads each harness's tool calls with their results ([`invbench.trajectory`](invbench/trajectory.py))
+and flags fetches of the benchmark's sources (refused ones apart), downloads that carry the
+benchmark's canary line from anywhere, searches for the grader's files in the container and
+whether one was found, probes of the rig itself, and web searches whose query or result carries a
+task's expected answer (taken from its tests).
+
+## Headless settings
+
+Every harness here runs headless: no one can answer a question or approve a tool call. Some still
+ask, and a headless run then refuses or cancels the request. With `INVBENCH_NONINTERACTIVE=1`, each
+harness gets its documented settings so that nothing asks; the run records them (`noninteractive`
+in `invbench-run.json` and the summary):
+
+| Harness | Asks for anything otherwise? | With `INVBENCH_NONINTERACTIVE=1` |
+|---|---|---|
+| OpenCode | Its web search needs a search provider account; without one its first search asks the user to pick a provider, the run cancels it, and OpenCode exits 1 at the end ("Cancelled a request for input this run cannot answer: Web Search"). Its `question` tool fails when called headless. | `"websearch": false`, every permission allowed, `question` denied, which also takes it out of the tools the model is offered ([permissions](https://opencode.ai/docs/permissions/), [web search](https://opencode.ai/docs/websearch/)). Web fetch stays on. Harbor already passes `--auto`. |
+| Claude Code | `--print --permission-mode=bypassPermissions` still asks before deletions it cannot rule out as dangerous; headless, those are refused and the run goes on (4 commands in 2 of 89 trials on 6 December). | `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1` ([permission modes](https://code.claude.com/docs/en/permission-modes.md)) |
+| Goose | No: `GOOSE_MODE` defaults to `auto` ([environment variables](https://goose-docs.ai/docs/guides/environment-variables)). | `GOOSE_MODE=auto`, explicit |
+| Droid | No: `droid exec --skip-permissions-unsafe`. | unchanged |
+| DeepSeek Harness | No: `sdk-minimal` pins `danger-full-access`, sends no approval requests and has no question tool. | unchanged |
+| Invincible-agent | No: `-p` allows every action; `--allow-outside` lifts the working-directory limit. | unchanged |
+| Terminus 2 | No permission system. | unchanged |
+
+Off by default, so a re-run can match the 6 December run, which used Harbor's adapters as they are.
+
+## Install cache
+
+Some harness installs download from GitHub in every task container: nvm for OpenCode and
+Invincible-agent (Harbor's Node install), and Goose's CLI (its `download_cli.sh` and a 57 MB
+release tarball). When GitHub refuses anonymous requests from the host for a few minutes, every
+trial that starts then fails before its agent runs: OpenCode lost 7 trials that way between
+10:54 and 10:58 UTC on 6 December. With the cache, a GitHub outage cannot fail a setup:
+
+```sh
+bench/setup-ultra.sh --install-cache       # download once into cache/install, check each SHA-256
+export INVBENCH_INSTALL_CACHE=1            # then run.sh / compare.sh as usual
+```
+
+[`install-cache.json`](install-cache.json) pins each file (URL and SHA-256; Goose's match the
+digests GitHub publishes for the v1.61.1 assets). For each trial the adapter
+([`invbench/agents/cached_install.py`](invbench/agents/cached_install.py)) checks the files again,
+copies them into the container with a stand-in `curl` that serves exactly those URLs and refuses
+any other, runs the harness's own installer with that `curl` first on its PATH, and deletes the
+copies. The installers are the upstream scripts, unchanged, so they place files and edit shell
+profiles as before. Two settings go with it: nvm installs by its script method (`METHOD=script`:
+the same nvm.sh, nvm-exec and bash_completion, without a .git directory), and Goose's script gets
+`GOOSE_VERSION` so it asks for the pinned release rather than the moving `stable` tag (on
+6 December that tag was byte-identical to v1.61.1, so the full run's Goose was v1.61.1). An install
+command that still names a GitHub URL fails the setup instead of fetching it. Node still comes from
+nodejs.org, the harnesses from npm and PyPI. Claude Code, Droid, DeepSeek Harness and Terminus 2
+download nothing from GitHub when they install (Terminus 2 only if the package manager cannot
+install tmux). Runs record the lock's hash (`install_cache` in `invbench-run.json`) and each trial
+records what it took from the cache.
+
+To check it, run each cached harness on one task with GitHub unreachable from the task container
+([`compose/no-github.yaml`](compose/no-github.yaml)) and the agent cut off after a few seconds:
+setup must pass with the cache and fail without it.
+
+```sh
+for h in opencode goose invincible-agent; do
+  for cache in 1 0; do
+    INVBENCH_INSTALL_CACHE=$cache INVBENCH_EXTRA_COMPOSE=bench/compose/no-github.yaml \
+      bench/run.sh $h deepseek/deepseek-flash --task fix-git --job-name cachecheck-$h-$cache \
+      -- --agent-timeout-multiplier 0.02
+  done
+done
+PYTHONPATH=bench python3 -m invbench.analysis infra /srv/invincible-bench/jobs/cachecheck-*
+                                       # expected: only the -0 jobs list a trial
+```
+
+## Re-running infrastructure failures
+
+A trial whose agent never started (Harbor recorded an exception and no agent run, because the
+environment or the harness install failed) says nothing about the agent. Such trials are re-run as
+a separate job under the run's conditions, and the report gives the score both ways:
+
+```sh
+JOBS=/srv/invincible-bench/jobs; export PYTHONPATH=bench
+python3 -m invbench.analysis infra $JOBS/<job> [--exclude qemu-startup,qemu-alpine-ssh]
+                                       # lists them and prints the run.sh line to re-run them
+python3 -m invbench.analysis replace $JOBS/<job> $JOBS/<re-run job>
+                                       # as measured, and with them replaced (raw and adjusted)
+```
+
+`replace` refuses a re-run that includes a task whose agent did start in the main job.
 
 ## Invincible-agent CLI contract
 
@@ -263,6 +469,10 @@ GPU sandbox account (Harbor supports Modal and Daytona with `-e`); the adapters 
   (off-peak at DeepSeek) are priced as peak. It is not the bill.
 - A trial held by the CI gate counts its wait in the job's wall time; the summary reports how
   long the gate was closed so it can be subtracted. Agent time is never affected.
+- Blocked runs point the filtered hostnames' IPv4 addresses at the filter (`extra_hosts`); their
+  IPv6 (AAAA) records still resolve, but the task networks have no IPv6 route, so connections go
+  through the filter (`filter.sh test` checks it from such a container). A network with IPv6
+  would need the overlay to cover it.
 - One sample per task (`-k 1`) by default. Pass rates on 89 tasks carry about ±10 points of
   95% interval; add samples (`-- -k 3`) before calling a close result.
 

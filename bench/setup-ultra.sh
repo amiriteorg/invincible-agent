@@ -2,15 +2,21 @@
 # Set up (or check) the benchmark rig on Ultra, or any Linux host with Docker. Idempotent: run it
 # again after pulling a new rig commit; it only changes what is missing or out of date.
 #
-#   bench/setup-ultra.sh [--prefetch-images] [--relock]
+#   bench/setup-ultra.sh [--install-cache] [--prefetch-images] [--relock]
 #
+#   --install-cache    download, once, what harness installs would fetch from GitHub in every task
+#                      container (nvm, the Goose CLI; bench/install-cache.json) into cache/install,
+#                      each file checked against its pinned SHA-256; runs use it with
+#                      INVBENCH_INSTALL_CACHE=1
 #   --prefetch-images  pull every Terminal-Bench 2.0 task image now (48 GB, ~115 GB on disk), one
 #                      every 2 minutes, never while CI runs or Docker Hub's hourly anonymous pull
-#                      quota (shared with the host's CI) is low; ~3 hours for all 89
+#                      quota (shared with the host's CI) is low; ~3 hours for all 89. Each image is
+#                      pinned by a stopped container so a host-wide image prune keeps it
 #   --relock           re-resolve bench/requirements.lock from bench/requirements.in (maintainers)
 #
 # Everything lives under BENCH_ROOT (default /srv/invincible-bench, root-owned, mode 700):
-#   tools/   uv-managed Python 3.13 and the Harbor venv      cache/  uv cache, harness downloads
+#   tools/   uv-managed Python 3.13 and the Harbor venv      cache/  uv cache, harness downloads,
+#                                                            install/ (the install cache)
 #   home/    HOME for Harbor (task cache, config)            jobs/   Harbor job output
 #   results/ run summaries (JSON, Markdown, index.md)        logs/   run logs
 #   src/     invincible-agent checkout used for its builds   state/  setup state, pulled-image list
@@ -22,7 +28,7 @@ BENCH_ROOT="${BENCH_ROOT:-/srv/invincible-bench}"
 PYTHON_VERSION=3.13
 VENV="$BENCH_ROOT/tools/venv"
 DATASET="terminal-bench@2.0"
-PREFETCH=0 RELOCK=0
+PREFETCH=0 RELOCK=0 INSTALL_CACHE=0
 
 log() { printf '[setup %s] %s\n' "$(date -u +%H:%M:%SZ)" "$*"; }
 die() { printf '[setup] error: %s\n' "$*" >&2; exit 1; }
@@ -30,6 +36,7 @@ die() { printf '[setup] error: %s\n' "$*" >&2; exit 1; }
 for arg in "$@"; do
   case $arg in
     --prefetch-images) PREFETCH=1 ;;
+    --install-cache) INSTALL_CACHE=1 ;;
     --relock) RELOCK=1 ;;
     -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) die "unknown option: $arg" ;;
@@ -75,8 +82,9 @@ log "Harbor $HARBOR_VERSION in $VENV"
 # The rig's own package must import inside Harbor's Python.
 PYTHONPATH="$RIG_DIR" "$VENV/bin/python" -c '
 import invbench.ci_gate, invbench.summarize, invbench.redact, invbench.estimate
+import invbench.spend_gate, invbench.block_log, invbench.install_cache, invbench.slot_gate
 import invbench.agents.droid, invbench.agents.dsh, invbench.agents.invincible
-import invbench.agents.opencode' \
+import invbench.agents.opencode, invbench.agents.goose' \
   || die "the rig's Harbor adapters do not import; see the error above"
 
 # Dataset -------------------------------------------------------------------------------------
@@ -86,6 +94,13 @@ log "caching $DATASET task definitions (pinned in bench/datasets/registry.json)"
   --registry-path "$RIG_DIR/datasets/registry.json" >/dev/null
 n_tasks=$(find "$HOME/.cache/harbor/tasks" -mindepth 2 -maxdepth 2 -type d | wc -l)
 log "$n_tasks task definitions cached under $HOME/.cache/harbor/tasks"
+
+# Install cache (optional) --------------------------------------------------------------------
+if (( INSTALL_CACHE )); then
+  log "install cache: fetching what harness installs take from GitHub (bench/install-cache.json)"
+  PYTHONPATH="$RIG_DIR" "${LOWPRI[@]}" "$VENV/bin/python" -m invbench.install_cache build \
+    --dir "$BENCH_ROOT/cache/install" || die "the install cache could not be built"
+fi
 
 # Task images (optional) -----------------------------------------------------------------------
 # Docker Hub allows 100 anonymous pulls an hour per IP, and the host's CI pulls from the same IP. So
@@ -121,6 +136,9 @@ if (( PREFETCH )); then
     done
     "${LOWPRI[@]}" docker pull --quiet "$image" >/dev/null
     grep -qxF "$image" "$BENCH_ROOT/state/images.txt" 2>/dev/null || echo "$image" >>"$BENCH_ROOT/state/images.txt"
+    # A stopped container keeps the image through a host-wide `docker image prune -a` (invbench.pins).
+    "$VENV/bin/python" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from invbench.pins import main; sys.exit(main(["pin", sys.argv[2]]))' \
+      "$RIG_DIR" "$image" >/dev/null || log "could not pin $image"
     pulled=$((pulled + 1))
     log "pulled $image ($pulled of ${#missing[@]})"
     if (( pulled < ${#missing[@]} )); then sleep "$interval"; fi

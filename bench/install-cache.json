@@ -1,0 +1,36 @@
+{
+  "schema": "invincible-bench/install-cache@1",
+  "about": "Files the harness installers would fetch from GitHub in every task container. bench/setup-ultra.sh --install-cache downloads them once into BENCH_ROOT/cache/install and checks these SHA-256s; with INVBENCH_INSTALL_CACHE=1 the adapters copy them into each container and the installers read them from there (bench/invbench/install_cache.py). url is the address the installer asks for.",
+  "files": [
+    {
+      "path": "nvm/v0.40.2/install.sh",
+      "url": "https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.2/install.sh",
+      "sha256": "a909fdd01765379ebc5983674adafb8bc9de6d928bfa188761309d4a0c36be0f"
+    },
+    {
+      "path": "nvm/v0.40.2/nvm.sh",
+      "url": "https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.2/nvm.sh",
+      "sha256": "9290aec6cc2efc89273e16a77214eb37303caaff8c943102de5116fdef47ba86"
+    },
+    {
+      "path": "nvm/v0.40.2/nvm-exec",
+      "url": "https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.2/nvm-exec",
+      "sha256": "e6b7a2bafac6994e1ba14282cff82c75476fba0788f68a9ecf558dfdf3331621"
+    },
+    {
+      "path": "nvm/v0.40.2/bash_completion",
+      "url": "https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.2/bash_completion",
+      "sha256": "b7eb3bf03d59b61e451957b020640aa55fe8bf47fb39d85d244e259f445d2fbe"
+    },
+    {
+      "path": "goose/v1.61.1/download_cli.sh",
+      "url": "https://github.com/block/goose/releases/download/v1.61.1/download_cli.sh",
+      "sha256": "710f208cf0225ac330f71cc1540d36b10a6be7a850334b5ec4770fe96fbc57c4"
+    },
+    {
+      "path": "goose/v1.61.1/goose-x86_64-unknown-linux-gnu.tar.bz2",
+      "url": "https://github.com/aaif-goose/goose/releases/download/v1.61.1/goose-x86_64-unknown-linux-gnu.tar.bz2",
+      "sha256": "34cd9a484a15564d3f462843359d24e4964ae328be3625024003d29f318e586c"
+    }
+  ]
+}

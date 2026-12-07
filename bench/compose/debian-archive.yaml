@@ -1,0 +1,14 @@
+# Compose overlay for task images on Debian bullseye (Terminal-Bench 2.0's qemu-startup and
+# qemu-alpine-ssh). In September 2026 Debian moved bullseye's security packages to
+# archive.debian.org: deb.debian.org still serves the index but answers 404 for the packages, so
+# any `apt-get install` in those images fails, a harness's setup included. At container start,
+# before any harness setup, compose/task-init.sh points bullseye-security at archive.debian.org and
+# lets apt accept that archive's expired Release file. Other images are left as they are.
+# Not part of the standard run: add it with INVBENCH_EXTRA_COMPOSE=<this file> (bench/run.sh).
+services:
+  main:
+    environment:
+      APT_ARCHIVE_FIX: "1"
+    volumes:
+      - ${INVBENCH_RIG_DIR:?run through bench/run.sh}/compose/task-init.sh:/usr/local/sbin/task-init:ro
+    command: ["/bin/sh", "/usr/local/sbin/task-init"]

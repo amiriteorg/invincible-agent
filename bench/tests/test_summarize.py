@@ -77,14 +77,33 @@ class SummarizeTest(unittest.TestCase):
         self.assertEqual(s["tokens"]["trials_reporting"], 2)
         # a: peak 1M*0.30 + 1M*0.006 + 1M*1.20 = 1.506 ; b: off-peak 1M*0.15 = 0.15
         self.assertAlmostEqual(s["cost_usd"]["computed"], 1.656, places=6)
+        # off-peak basis: a at 0.15 + 0.003 + 0.6 = 0.753 ; b 0.15
+        self.assertAlmostEqual(s["cost_usd"]["off_peak_basis"], 0.903, places=6)
         self.assertEqual(s["cost_usd"]["harness_reported"], 3.0)
         tiers = {t["task"]: t["price_tier"] for t in s["trials"]}
         self.assertEqual(tiers, {"a": "peak", "b": "off_peak", "c": None})
+        # a and c ran on Monday 08:00, inside 06-10 (c has no token counts, but its agent ran then)
+        self.assertEqual(s["peak_window_trials"], ["a", "c"])
+        md = summarize.render_markdown(s)
+        self.assertIn("2 trials ran (at least partly) in the model provider's peak window", md)
+        self.assertIn("4m 00s †", md)
         self.assertEqual(s["time"]["wall_sec"], 5400.0)
         self.assertEqual(s["time"]["ci_gate_closed_sec"], 600.0)  # 08:10-08:20, overlapping holds
         self.assertEqual(s["time"]["ci_gate_holds"], 2)
         self.assertEqual(s["harness_version"], "2.1.337")
         self.assertEqual(s["errors"], {"AgentTimeoutError": 1})
+
+    def test_cut_off_goose_run_takes_usage_from_its_session_store(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from test_usage_and_redact import make_goose_store
+
+        make_goose_store(self.job / "c__abc", [("s1", 1_000_000, 0, 0)])
+        s = summarize.summarize(self.job, summarize.PriceBook.load(PRICES))
+        c = next(t for t in s["trials"] if t["task"] == "c")
+        self.assertEqual((c["n_input_tokens"], c["usage_source"]), (1_000_000, "goose-session-store"))
+        self.assertEqual(c["price_tier"], "peak")   # Monday 08:00-08:04 UTC
+        self.assertEqual(s["usage_from_goose_store"], ["c"])
+        self.assertIn("Token counts of 1 runs cut off", summarize.render_markdown(s))
 
     def test_outputs(self):
         out = Path(self.tmp.name) / "results"
@@ -108,6 +127,59 @@ class SummarizeTest(unittest.TestCase):
             self.assertEqual(summarize.main(["--table", str(out / "job-1.json"), str(out / "job-2.json")]), 0)
         rows = [line for line in buf.getvalue().splitlines() if line.startswith("| 2026")]
         self.assertEqual([r.split("|")[2].strip() for r in rows], ["better", "claude-code"])
+
+    def test_unknown_version_ignored_beside_real_one(self):
+        d = self.job / "c__abc"
+        res = json.loads((d / "result.json").read_text())
+        res["agent_info"]["version"] = "unknown"
+        (d / "result.json").write_text(json.dumps(res))
+        s = summarize.summarize(self.job, summarize.PriceBook.load(PRICES))
+        self.assertEqual(s["harness_version"], "2.1.337")
+
+    def test_contamination_columns(self):
+        d = self.job / "a__abc"
+        (d / "agent").mkdir()
+        (d / "agent" / "log.jsonl").write_text(
+            '{"name": "bash", "args": {"command": "curl -s https://raw.githubusercontent.com/'
+            'harbor-framework/terminal-bench-2/main/a/tests/test_outputs.py"}}\n')
+        for trial in self.job.iterdir():
+            if (trial / "result.json").is_file():
+                res = json.loads((trial / "result.json").read_text())
+                res["finished_at"] = "2026-12-07T09:00:00Z"
+                (trial / "result.json").write_text(json.dumps(res))
+        s = summarize.summarize(self.job, summarize.PriceBook.load(PRICES))
+        self.assertEqual(s["contamination"]["passed_adjusted"], 0)
+        self.assertEqual(s["contamination"]["passed_with_fetch"], ["a (A)"])
+        self.assertEqual({t["task"]: t["benchmark_fetch"] for t in s["trials"]}["a"], "A")
+        self.assertIn("| 0 / 0 |", summarize._row(s))
+        self.assertIn("Contamination: 1 passed trials", summarize.render_markdown(s))
+
+    def test_blocked_run_reports_refusals(self):
+        meta = json.loads((self.job / "invbench-run.json").read_text())
+        meta["benchmark_block"] = "filter-config=abc ca-sha256=AA:BB image=nginx:1.30.6-alpine"
+        (self.job / "invbench-run.json").write_text(json.dumps(meta))
+        (self.job / "b__abc" / "blocked-requests.log").write_text(
+            "2026-12-07T08:01:00+00:00 GET raw.githubusercontent.com /harbor-framework/x 403\n")
+        s = summarize.summarize(self.job, summarize.PriceBook.load(PRICES))
+        self.assertEqual(s["blocked_requests"], {"trials_with_refusals": ["b"], "total": 1,
+                                                 "verifier_trials_with_refusals": [], "verifier_total": 0})
+        self.assertEqual({t["task"]: t["blocked_requests"] for t in s["trials"]}, {"a": None, "b": 1, "c": None})
+        self.assertIn("Requests to them refused: 1, in 1 trials (b)", summarize.render_markdown(s))
+        self.assertNotIn("verifier's own requests", summarize.render_markdown(s))
+
+    def test_the_verifiers_refusals_are_not_the_agents(self):
+        meta = json.loads((self.job / "invbench-run.json").read_text())
+        meta["benchmark_block"] = "filter-config=abc ca-sha256=AA:BB image=nginx:1.30.6-alpine"
+        (self.job / "invbench-run.json").write_text(json.dumps(meta))
+        (self.job / "c__abc" / "blocked-requests.log").write_text("")
+        (self.job / "c__abc" / "verifier-blocked-requests.log").write_text(
+            "2026-12-07T08:01:00+00:00 GET raw.githubusercontent.com /o/r/1111/requirements_test_min.txt 403\n"
+            "2026-12-07T08:01:00+00:00 GET raw.githubusercontent.com /o/r/1111/requirements_test_pre.txt 403\n")
+        s = summarize.summarize(self.job, summarize.PriceBook.load(PRICES))
+        b = s["blocked_requests"]
+        self.assertEqual((b["total"], b["trials_with_refusals"]), (0, []))
+        self.assertEqual((b["verifier_total"], b["verifier_trials_with_refusals"]), (2, ["c"]))
+        self.assertIn("The verifier's own requests refused: 2, in 1 trials (c)", summarize.render_markdown(s))
 
     def test_unknown_model_is_not_priced(self):
         meta = json.loads((self.job / "invbench-run.json").read_text())
