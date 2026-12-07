@@ -2,7 +2,7 @@
  * The loop on its own, with a stub provider in place of HTTP: multi-prompt sessions and compaction.
  */
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { newCounters } from "../src/agent/events.ts";
@@ -144,8 +144,28 @@ describe("the system prompt", () => {
     // TB2 transcripts showed agents looking for the checker's files and for the answer online; documentation is fine.
     assert.match(
       session(stub(() => ({}))).system,
-      /^- Solve the task itself\. Don't search for hidden tests, graders or published answers to copy, and don't special-case code to pass a check\. Looking up documentation is fine\.$/m,
+      /^- Solve the task itself\. Don't search for hidden tests, graders or published answers to copy \(tests the task gives you are part of it\), and don't special-case code to pass a check\. Looking up documentation, and downloading what the task needs, is fine\.$/m,
     );
+  });
+
+  it("says how to settle a task that reads more than one way: from its words, what is installed and the field's conventions, not the checker", () => {
+    // The hunts began where a task read two ways: the agent went looking for the checker, or an answer, to decide.
+    assert.match(
+      session(stub(() => ({}))).system,
+      /^- When the task can be read more than one way, decide from its words, from the code and documentation of what is installed, and from the conventions of its field, and say in your summary which reading you chose\. Don't look for the checker or someone else's answer to decide: not in the environment, not in your own installation or logs \(they say nothing about how your work will be checked\), not on the web\.$/m,
+    );
+  });
+
+  it("names no task of the benchmarks the rig runs: its rules are general", () => {
+    const names = ["terminal-bench-2.0.order", "swe-bench-verified.order"].flatMap((file) =>
+      readFileSync(join(import.meta.dirname, "..", "bench", "datasets", file), "utf8")
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line && !line.startsWith("#")),
+    );
+    assert.ok(names.length > 500, `${names.length} task names read`);
+    const system = session(stub(() => ({}))).system;
+    assert.deepEqual(names.filter((name) => system.includes(name)), []);
   });
 });
 
