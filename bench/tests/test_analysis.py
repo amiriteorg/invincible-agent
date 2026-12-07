@@ -187,6 +187,19 @@ class InfraTest(unittest.TestCase):
         self.assertEqual(r["with_reruns"], {"passed": 3, "passed_adjusted": 1, "passed_adjusted_grade_a": 1})
         self.assertEqual(r["measured"], {"passed": 2, "passed_adjusted": 1, "passed_adjusted_grade_a": 1})
 
+    def test_a_terminal_bench_test_failure_is_not_ungraded(self):
+        """A Terminal-Bench verifier never prints SWE-bench's marker; a failing test that names a
+        refused connection is the agent's failure, not infrastructure."""
+        d = next(self.main.glob("b__*"))
+        (d / "verifier").mkdir(exist_ok=True)
+        (d / "verifier" / "test-stdout.txt").write_text("E   ConnectionRefusedError: [Errno 111] Connection refused\n")
+        res = json.loads((d / "result.json").read_text())
+        res["verifier"] = {"started_at": "2026-12-06T08:00:00Z"}
+        (d / "result.json").write_text(json.dumps(res))
+        self.assertEqual(analysis.ungraded(self.main), [])
+        trial(self.rerun, "c", passed=True)
+        self.assertNotIn("b", analysis.replace(self.main, self.rerun)["not_rerun"])
+
     def test_replace_refuses_a_task_whose_agent_ran(self):
         trial(self.rerun, "b", passed=True)
         with self.assertRaisesRegex(ValueError, "agent started in the main job.*: b"):

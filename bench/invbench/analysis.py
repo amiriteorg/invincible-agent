@@ -342,7 +342,15 @@ def ungraded(job_dir: Path) -> list[dict[str, Any]]:
     """SWE-bench trials whose agent ran but whose verifier never graded them: test.sh stopped
     before its grader (it installs the repository, then ``uv run`` fetches a Python and the grader's
     packages, all from the network). A network cause is infrastructure, to re-run; anything else
-    (the agent broke the install) is the agent's failure. The cause line says which."""
+    (the agent broke the install) is the agent's failure. The cause line says which.
+
+    Only SWE-bench jobs have that grader: a Terminal-Bench verifier never prints its marker, and a
+    failing test there often names a refused connection (the agent's own service on localhost), so
+    any other job gives nothing here."""
+    meta_path = job_dir / "invbench-run.json"
+    meta = json.loads(meta_path.read_text()) if meta_path.is_file() else {}
+    if meta.get("benchmark") != "swe-bench-verified":
+        return []
     out = []
     for trial_dir, res in _finished_trials(job_dir):
         if _never_started(res) or not res.get("verifier"):
