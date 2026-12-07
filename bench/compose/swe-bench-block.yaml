@@ -4,8 +4,10 @@
 # SWE-bench's own data and its derivatives (filter/nginx-swe-bench-verified.conf). These hosts
 # resolve to the rig's SWE-bench filter (bench/filter.sh with INVBENCH_BENCHMARK=swe-bench-verified:
 # nginx on invbench-filter-swebv-net, 172.31.241.2), which refuses those requests and passes every
-# other one to the real host; the container trusts the filter's CA. All other traffic, the model API
-# included, is untouched. The same for every harness. Added by bench/run.sh when
+# other one to the real host; the container trusts the filter's CA, and Python, pip and OpenSSL
+# clients get a bundle of the image's roots, current public roots and that CA (compose/task-init.sh;
+# as in compose/benchmark-block.yaml). All other traffic, the model API included, is untouched. The
+# same for every harness. Added by bench/run.sh when
 # INVBENCH_BLOCK_BENCHMARK=1 and INVBENCH_BENCHMARK=swe-bench-verified. Keep the host list in step
 # with filter.sh (its test compares them).
 services:
@@ -68,12 +70,13 @@ services:
       - "docs.python-requests.org:172.31.241.2"
     volumes:
       - ${INVBENCH_FILTER_CA:?run through bench/run.sh}:/usr/local/share/ca-certificates/egress-proxy.crt:ro
+      - ${INVBENCH_FILTER_ROOTS:?run through bench/run.sh}:/etc/ssl/egress-roots.pem:ro
       - ${INVBENCH_RIG_DIR:?run through bench/run.sh}/compose/task-init.sh:/usr/local/sbin/task-init:ro
     environment:
       NODE_EXTRA_CA_CERTS: /usr/local/share/ca-certificates/egress-proxy.crt
-      REQUESTS_CA_BUNDLE: /etc/ssl/certs/ca-certificates.crt
-      SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
-      PIP_CERT: /etc/ssl/certs/ca-certificates.crt
+      REQUESTS_CA_BUNDLE: /etc/ssl/egress-bundle.pem
+      SSL_CERT_FILE: /etc/ssl/egress-bundle.pem
+      PIP_CERT: /etc/ssl/egress-bundle.pem
     command: ["/bin/sh", "/usr/local/sbin/task-init"]
 networks:
   invbench-filter-swebv:

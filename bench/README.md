@@ -536,7 +536,7 @@ can find it, as agents found Terminal-Bench's tests. Three layers:
    - code search and code archives (grep.app, Sourcegraph, searchcode, Software Heritage, Debian's
      sources and code search, fossies); and this rig's repository.
 
-   `filter.sh test` checks 34 refusals and 19 things that must keep working, the verifier's own
+   `filter.sh test` checks 34 refusals and 21 things that must keep working, the verifier's own
    downloads first. Not blocked, and left to the scan: Debian/Ubuntu packages through apt (harness
    installs use apt), pages that quote the fix under another name, and the grader's 44 dependency
    lists (package names and versions; an environment commit can be later than a task's base
