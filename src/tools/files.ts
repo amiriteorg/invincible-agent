@@ -1,5 +1,6 @@
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { imageInfo, type ImageInfo } from "../util/images.ts";
+import { writesMaskedSecret } from "../util/secrets.ts";
 import { formatInt, numberLines, plural } from "../util/text.ts";
 import { applyEdit, snippetAround } from "./edit-apply.ts";
 import { checkAccess, isDirectory, notFound, resolvePath, type ResolvedPath } from "./paths.ts";
@@ -265,6 +266,8 @@ export const writeTool: Tool = {
   },
   title: (args) => `Write ${String(args.path ?? "")}`,
   async run(args, ctx) {
+    const masked = writesMaskedSecret(String(args.content));
+    if (masked) return fail(masked);
     const raw = String(args.path);
     const path = resolvePath(ctx.root, raw);
     const denied = await checkAccess(ctx, path, true);
@@ -356,12 +359,14 @@ export const editTool: Tool = {
   },
   title: (args) => `Edit ${String(args.path ?? "")}`,
   async run(args, ctx) {
+    const oldString = String(args.old_string);
+    const newString = String(args.new_string);
+    const masked = writesMaskedSecret(oldString, newString);
+    if (masked) return fail(masked);
     const raw = String(args.path);
     const path = resolvePath(ctx.root, raw);
     const denied = await checkAccess(ctx, path, true);
     if (denied) return fail(denied);
-    const oldString = String(args.old_string);
-    const newString = String(args.new_string);
     if (isDirectory(path.abs)) return fail(`${path.display} is a folder, not a file.`);
     const before = await readExisting(ctx, path);
     if (before === null) {

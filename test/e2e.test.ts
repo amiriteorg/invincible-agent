@@ -9,6 +9,7 @@ import { lastToolResult, openAIMessages, startFakeModel, type FakeTurn, type Rec
 import { png } from "./helpers/images.ts";
 import { startHttpMcp, STDIO_FIXTURE } from "./helpers/mcp.ts";
 import { expectExit, modelArgs, runCli, tempDir, testEnv } from "./helpers/run.ts";
+import { FAKE } from "./helpers/secrets.ts";
 
 type Ev = Record<string, unknown>;
 const ofType = (events: Ev[], type: string): Ev[] => events.filter((e) => e.type === type);
@@ -383,6 +384,119 @@ describe("headless runs", () => {
       assert.equal(run.code, 0, run.stderr);
       if (model.errors.length) throw model.errors[0];
       for (const file of ["a.txt", "b.txt", "c.txt"]) assert.equal(existsSync(join(work, file)), false, file);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("masks credentials in what tools return when asked (INVINCIBLE_AGENT_MASK_SECRETS=on); headless runs don't by default", async () => {
+    const work = join(dir.path, "secrets");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    writeFileSync(join(work, "config.env"), `GITHUB_TOKEN=${FAKE.github}\nAWS_KEY=${FAKE.aws}\n`);
+    for (const [setting, masked] of [
+      [undefined, false],
+      ["on", true],
+    ] as const) {
+      const model = await startFakeModel("openai", [
+        { toolCalls: [{ name: "bash", arguments: { command: "cat config.env" } }] },
+        (req) => {
+          const result = lastToolResult(req);
+          if (masked) assert.match(result, /^GITHUB_TOKEN=\[secret masked: GitHub token\]\nAWS_KEY=\[secret masked: AWS access key id\]\n/);
+          assert.equal(result.includes(FAKE.github), !masked, "what the model is shown");
+          return { text: "Read it." };
+        },
+      ]);
+      try {
+        const run = await runCli(["-p", "Read config.env.", "--cwd", work, "--json", ...modelArgs(model.url)], { env: testEnv(setting ? { INVINCIBLE_AGENT_MASK_SECRETS: setting } : {}) });
+        assert.equal(run.code, 0, run.stderr);
+        if (model.errors.length) throw model.errors[0];
+        assert.equal(JSON.stringify(ofType(run.events, "tool_result")).includes(FAKE.github), !masked, "and the events");
+      } finally {
+        await model.close();
+      }
+    }
+  });
+
+  it("won't write a masked secret back: a write, edit or patch that holds the placeholder is refused, an edit around it works", async () => {
+    const work = join(dir.path, "secrets-write");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const config = join(work, "config.env");
+    writeFileSync(config, `GITHUB_TOKEN=${FAKE.github}\nDEBUG=false\n`);
+    const placeholder = "GITHUB_TOKEN=[secret masked: GitHub token]";
+    const refused = (req: RecordedRequest, what: string): void => {
+      const result = lastToolResult(req);
+      assert.match(result, /a secret you can't see/, `${what}: ${result}`);
+      assert.equal(readFileSync(config, "utf8"), `GITHUB_TOKEN=${FAKE.github}\nDEBUG=false\n`, `${what}: the file is as it was`);
+    };
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "read", arguments: { path: "config.env" } }] },
+      (req) => {
+        assert.match(lastToolResult(req), /GITHUB_TOKEN=\[secret masked: GitHub token\]/);
+        return { toolCalls: [{ name: "write", arguments: { path: "config.env", content: `${placeholder}\nDEBUG=true\n` } }] };
+      },
+      (req) => {
+        refused(req, "write");
+        return { toolCalls: [{ name: "edit", arguments: { path: "config.env", old_string: `${placeholder}\nDEBUG=false`, new_string: `${placeholder}\nDEBUG=true` } }] };
+      },
+      (req) => {
+        refused(req, "edit");
+        return { toolCalls: [{ name: "apply_patch", arguments: { input: `*** Begin Patch\n*** Update File: config.env\n@@\n ${placeholder}\n-DEBUG=false\n+DEBUG=true\n*** End Patch` } }] };
+      },
+      (req) => {
+        refused(req, "apply_patch");
+        return { toolCalls: [{ name: "bash", arguments: { command: `cat > config.env <<'EOF'\n${placeholder}\nDEBUG=true\nEOF` } }] };
+      },
+      (req) => {
+        refused(req, "a heredoc");
+        return { toolCalls: [{ name: "terminal_start", arguments: { command: `printf '${placeholder}\\n' > config.env` } }] };
+      },
+      (req) => {
+        refused(req, "a terminal's command");
+        return { toolCalls: [{ name: "terminal_start", arguments: { command: "printf 'ready\\n'; cat" } }] };
+      },
+      (req) => {
+        assert.match(lastToolResult(req), /ready/);
+        return { toolCalls: [{ name: "terminal_send", arguments: { id: "term1", input: `printf '${placeholder}\\n' > config.env<Enter>` } }] };
+      },
+      (req) => {
+        refused(req, "a line typed into a terminal");
+        return { toolCalls: [{ name: "edit", arguments: { path: "config.env", old_string: "DEBUG=false", new_string: "DEBUG=true" } }] };
+      },
+      (req) => {
+        assert.doesNotMatch(lastToolResult(req), /a secret you can't see/, "an edit of another line");
+        return { toolCalls: [{ name: "bash", arguments: { command: "grep DEBUG config.env" } }] };
+      },
+      (req) => {
+        assert.match(lastToolResult(req), /DEBUG=true/);
+        return { text: "DEBUG is on." };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "Turn DEBUG on in config.env.", "--cwd", work, "--json", ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_MASK_SECRETS: "on" }) });
+      if (model.errors.length) throw model.errors[0];
+      assert.equal(run.code, 0, run.stderr);
+      assert.equal(model.requests.length, 11, "every turn was played");
+      assert.equal(readFileSync(config, "utf8"), `GITHUB_TOKEN=${FAKE.github}\nDEBUG=true\n`, "the real token kept, DEBUG on");
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("runs a command holding the placeholder's text when nothing is masked (headless, by default)", async () => {
+    const work = join(dir.path, "secrets-unmasked");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "bash", arguments: { command: "cat > note.txt <<'EOF'\nGITHUB_TOKEN=[secret masked: GitHub token]\nEOF" } }] },
+      (req) => {
+        assert.match(lastToolResult(req), /\[exit code 0\]/);
+        return { text: "Written." };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "Write the note.", "--cwd", work, "--json", ...modelArgs(model.url)], { env: testEnv() });
+      if (model.errors.length) throw model.errors[0];
+      assert.equal(run.code, 0, run.stderr);
+      assert.equal(readFileSync(join(work, "note.txt"), "utf8"), "GITHUB_TOKEN=[secret masked: GitHub token]\n");
     } finally {
       await model.close();
     }

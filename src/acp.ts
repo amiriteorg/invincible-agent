@@ -46,6 +46,7 @@ import { configForModel, type AgentConfig, type PermissionMode } from "./config.
 import { Transcript, type AgentEvent, type EventSink } from "./agent/events.ts";
 import { AgentSession } from "./agent/session.ts";
 import { findInstructions } from "./agent/instructions.ts";
+import { knownSecrets, secretMasker } from "./util/secrets.ts";
 import { initRequest, reviewRequest } from "./agent/prompt.ts";
 import { createProvider } from "./providers/index.ts";
 import { defaultTools } from "./tools/index.ts";
@@ -620,6 +621,8 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       serverInstructions,
       ...(config.instructions ? { instructions: findInstructions(cwd) } : {}),
       ...(config.blockRules.length ? { blockRules: config.blockRules } : {}),
+      // On by default here (INVINCIBLE_AGENT_MASK_SECRETS=off doesn't mask).
+      ...(config.maskSecrets !== false ? { maskSecrets: secretMasker(knownSecrets(config.apiKey, config.hiddenEnv)) } : {}),
       sink: bridge(s),
       // Kept as each tool call starts and ends, so an agent stopped mid-prompt loses no finished work.
       onCheckpoint: () => persist(s, true),

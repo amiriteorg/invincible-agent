@@ -3,6 +3,7 @@
  * a screen. For what bash can't do: REPLs, editors, full-screen programs, anything that asks on its terminal (a
  * password, a confirmation, ssh), a VM's console.
  */
+import { writesMaskedSecret } from "../../util/secrets.ts";
 import { formatDuration, preview, truncateMiddle } from "../../util/text.ts";
 import { blockedBy, blockedNote, destroyedNote, destructive } from "../approval.ts";
 import { fail, ok, type Tool, type ToolContext } from "../types.ts";
@@ -111,6 +112,8 @@ export const terminalStartTool: Tool = {
       return fail("No terminal can be opened here: this system has neither util-linux script, BSD script nor python3's pty module. Use bash, with the program's non-interactive options.");
     }
     const command = typeof args.command === "string" ? args.command : "";
+    const masked = ctx.masksSecrets ? writesMaskedSecret(command) : null;
+    if (masked) return fail(masked);
     const rule = blockedBy(command, ctx.blockRules ?? []);
     if (rule) return fail(blockedNote(rule));
     const danger = destructive(command, ctx.shell.cwd, ctx.root);
@@ -213,6 +216,8 @@ export const terminalSendTool: Tool = {
     const input = typeof args.input === "string" ? args.input : "";
     if (input) {
       if (session.done) return fail(`${session.id} has exited; it takes no more input.\n${renderTerminal(session)}`);
+      const masked = ctx.masksSecrets ? writesMaskedSecret(input) : null;
+      if (masked) return fail(`${masked}\n${renderTerminal(session)}`);
       // Each line typed (to Enter) as a command a shell may run: a rule holds there too, and so does the destructive set.
       const typed = textToBytes(input, false)
         .split(/[\r\n]/)

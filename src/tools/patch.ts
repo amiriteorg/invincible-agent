@@ -5,6 +5,7 @@
  */
 import { unlinkSync } from "node:fs";
 import { resolve } from "node:path";
+import { writesMaskedSecret } from "../util/secrets.ts";
 import { plural } from "../util/text.ts";
 import { snippetAround } from "./edit-apply.ts";
 import { noteEdit, readExisting } from "./files.ts";
@@ -36,6 +37,8 @@ function described(p: Planned): string {
 
 /** Applies a patch, its paths relative to `base` (the working directory, or the folder a command cd'd to). */
 export async function applyPatch(text: string, ctx: ToolContext, base = ctx.root): Promise<ToolResult> {
+  const masked = writesMaskedSecret(text);
+  if (masked) return fail(masked);
   let parsed;
   try {
     parsed = parsePatch(text);

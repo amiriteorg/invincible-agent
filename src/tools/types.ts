@@ -78,6 +78,8 @@ export interface ToolContext {
   images?: boolean;
   /** Commands refused whatever the mode (INVINCIBLE_AGENT_BLOCK): each rule the words a command starts with. */
   blockRules?: readonly (readonly string[])[];
+  /** Secrets are masked in what tools return: the model may hold "[secret masked: …]" in place of a value. */
+  masksSecrets?: boolean;
   /** A line for the run's record (a `notice` event; a thought in ACP): a destructive command run, say. */
   onNotice?(kind: string, message: string): void;
   /** The plan changed (ACP shows it). */

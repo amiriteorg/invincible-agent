@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { writesMaskedSecret } from "../util/secrets.ts";
 import { formatDuration, preview } from "../util/text.ts";
 import { blockedBy, blockedNote, destroyedNote, destructive, insideRoot, readsOnly } from "./approval.ts";
 import { applyPatch } from "./patch.ts";
@@ -198,6 +199,9 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
     async run(args, ctx) {
       const command = String(args.command);
       if (!command.trim()) return fail("The command is empty.");
+      // With secrets masked, a placeholder the model holds would go into a file (sed -i, a heredoc) in place of the value.
+      const masked = ctx.masksSecrets ? writesMaskedSecret(command) : null;
+      if (masked) return fail(masked);
       // apply_patch typed as a command, as models trained on Codex-style edits run it: there's no such program, so the
       // agent applies the patch itself, asking about each file as an edit.
       const patch = patchInCommand(command);
