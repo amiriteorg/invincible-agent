@@ -432,8 +432,26 @@ const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish
 /** A word with nothing quoted. */
 const plain = (text: string): ShellWord => ({ text, bare: text });
 
-/** The command words run: assignments, reserved words and wrappers taken off, the program's folder too, git's own options. */
-function unwrap(words: readonly ShellWord[]): ShellWord[] {
+/** `word` with each {} in it made a path under `start`: what find -exec passes in its place. */
+function under(word: ShellWord, start: ShellWord): ShellWord {
+  const [first, ...rest] = word.text.split("{}");
+  let text = first!;
+  let bare = word.bare.slice(0, first!.length);
+  let at = first!.length; // where the original word is up to
+  for (const part of rest) {
+    at += 2;
+    text += `${start.text}/{}${part}`;
+    bare += `${start.bare}/{}${word.bare.slice(at, at + part.length)}`;
+    at += part.length;
+  }
+  return { text, bare };
+}
+
+/**
+ * The command words run: assignments, reserved words and wrappers taken off, the program's folder too, git's own
+ * options. `seen.xargs` is set when xargs is one of the wrappers.
+ */
+function unwrap(words: readonly ShellWord[], seen?: { xargs: boolean }): ShellWord[] {
   let w = [...words];
   for (let guard = 0; guard < 20 && w.length; guard++) {
     const first = w[0]!.text;
@@ -447,6 +465,7 @@ function unwrap(words: readonly ShellWord[]): ShellWord[] {
       break;
     }
     const values = WRAPPERS[name]!;
+    if (name === "xargs" && seen) seen.xargs = true;
     let i = 1;
     for (; i < w.length; i++) {
       const arg = w[i]!.text;
@@ -468,24 +487,29 @@ function unwrap(words: readonly ShellWord[]): ShellWord[] {
   return [w[0], ...w.slice(i)];
 }
 
-/** A command a command line runs (commandsIn): its words, unwrapped, and whether a substitution cut it. */
+/** A command a command line runs (commandsIn): its words, unwrapped, and whether what it acts on is known. */
 export interface RunCommand {
   words: ShellWord[];
-  /** A substitution cut it: its words, and what it acts on, aren't all known. */
+  /**
+   * What it acts on isn't all known: a substitution cut it, xargs gives it operands from its input, or find runs it
+   * with -execdir, -ok or -okdir.
+   */
   dynamic: boolean;
 }
 
 /**
  * Every command a command line runs, unwrapped: those it runs itself, those of its substitutions (in double quotes
  * too), and, three levels deep at most, those of a script given to a shell (sh -c '…', a heredoc fed to one), to
- * eval, or to find -exec. In the order the line runs them.
+ * eval, or to find -exec (its {} a path under each of find's starting points). In the order the line runs them.
  */
 export function commandsIn(command: string, depth = 0): RunCommand[] {
   const line = readLine(command);
   const found: RunCommand[] = [];
-  const visit = (words: readonly ShellWord[], dynamic: boolean): void => {
-    const w = unwrap(words);
+  const visit = (words: readonly ShellWord[], cut: boolean): void => {
+    const seen = { xargs: false };
+    const w = unwrap(words, seen);
     if (!w.length) return;
+    const dynamic = cut || seen.xargs;
     found.push({ words: w, dynamic });
     if (depth >= 3) return;
     const [name, ...args] = w.map((x) => x.text);
@@ -495,10 +519,16 @@ export function commandsIn(command: string, depth = 0): RunCommand[] {
     } else if (name === "eval") {
       found.push(...commandsIn(args.join(" "), depth + 1));
     } else if (name === "find") {
+      const starts = findStarts(w.slice(1));
       args.forEach((arg, i) => {
-        if (!/^-(exec|execdir|ok|okdir)$/.test(arg)) return;
+        const exec = /^-(exec|ok)(dir)?$/.exec(arg);
+        if (!exec) return;
         const end = args.findIndex((a, j) => j > i && (a === ";" || a === "+"));
-        visit(w.slice(i + 2, end < 0 ? undefined : end + 1), dynamic);
+        const run = w.slice(i + 2, end < 0 ? undefined : end + 1);
+        // -execdir and -okdir run it in each found file's folder, which isn't followed here; -ok and -okdir, on an
+        // answer read from the input, which isn't seen.
+        if (exec[1] === "ok" || exec[2]) visit(run, true);
+        else for (const start of starts) visit(run.map((word) => under(word, start)), dynamic);
       });
     }
   };
@@ -600,7 +630,8 @@ function findStarts(words: readonly ShellWord[]): ShellWord[] {
  * reaches past the session's folder if any does:
  * - a folder tree deleted (rm -r, find -delete): past the folder when a target may be outside it, or is the folder
  *   itself (rm -r), judged from every folder the line may be in by then (a `cd` along it is followed; one it can't
- *   judge, and a target with a variable or a substitution, count as outside);
+ *   judge, and a target with a variable or a substitution, count as outside, as do the targets xargs passes and
+ *   those of a find -execdir, -ok or -okdir command; find -exec's {} is a path under each of find's starting points);
  * - a file outside the folder removed (rm) or written by dd: past it (a plain rm in the folder isn't destructive);
  * - uncommitted work discarded (git reset --hard, clean -f, checkout --, restore, stash drop) or a branch deleted:
  *   in the tree;
