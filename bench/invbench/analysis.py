@@ -62,10 +62,24 @@ def outcomes(summary: dict[str, Any]) -> dict[str, str]:
     return out
 
 
-def grid(summaries: list[dict[str, Any]], target: str | None = None) -> str:
+ORACLE_FAILS = Path(__file__).resolve().parents[1] / "datasets" / "terminal-bench-2.0.oracle-fails.json"
+
+
+def load_oracle_fails(path: Path | None = ORACLE_FAILS) -> dict[str, str]:
+    """Terminal-Bench tasks whose own reference solution fails now, each with the reason: their
+    environments drifted after the full run of 6 Dec 2026, so they measure the environment, not a
+    harness. Comparison tables mark them and give scores with and without them."""
+    if path is None or not Path(path).is_file():
+        return {}
+    return dict(json.loads(Path(path).read_text(encoding="utf-8")).get("tasks") or {})
+
+
+def grid(summaries: list[dict[str, Any]], target: str | None = None, marked: dict[str, str] | None = None) -> str:
     names = [s["harness"] for s in summaries]
     results = {s["harness"]: outcomes(s) for s in summaries}
     tasks = sorted({task for r in results.values() for task in r})
+    marked = {t: why for t, why in (marked or {}).items() if t in tasks}
+    label = {t: f"{t} ‡" if t in marked else t for t in tasks}
     lines = [
         "| Task | " + " | ".join(names) + " | Passed by |",
         "|---|" + "---|" * len(names) + "---|",
@@ -73,10 +87,17 @@ def grid(summaries: list[dict[str, Any]], target: str | None = None) -> str:
     for task in tasks:
         cells = [MARK.get(results[h].get(task, ""), "–") for h in names]
         n_pass = sum(results[h].get(task) == PASS for h in names)
-        lines.append(f"| {task} | " + " | ".join(cells) + f" | {n_pass}/{len(names)} |")
+        lines.append(f"| {label[task]} | " + " | ".join(cells) + f" | {n_pass}/{len(names)} |")
     totals = [sum(v == PASS for v in results[h].values()) for h in names]
     lines.append("| **Passed** | " + " | ".join(f"**{n}**" for n in totals) + " | |")
-    out = "\n".join(lines) + "\n\n✓ passed, ✗ failed, E error before verification, – not run.\n"
+    if marked:
+        kept = [sum(v == PASS for t, v in results[h].items() if t not in marked) for h in names]
+        lines.append(f"| **Passed, without the {len(marked)} ‡** | " + " | ".join(f"**{n}**" for n in kept) + " | |")
+    out = "\n".join(lines) + "\n\n✓ passed, ✗ failed, E error before verification, – not run."
+    if marked:
+        out += (" ‡ the task's own reference solution fails now, so the task measures the environment, "
+                "not a harness (each reason in bench/datasets/terminal-bench-2.0.oracle-fails.json).")
+    out += "\n"
     if target and target in results:
         priority = []
         for task in tasks:
@@ -90,13 +111,13 @@ def grid(summaries: list[dict[str, Any]], target: str | None = None) -> str:
             "| Task | Passed by |\n|---|---|\n"
         )
         for task, rivals in sorted(priority, key=lambda p: (-len(p[1]), p[0])):
-            out += f"| {task} | {len(rivals)}: {', '.join(rivals)} |\n"
+            out += f"| {label[task]} | {len(rivals)}: {', '.join(rivals)} |\n"
         only = [
             task for task in tasks
             if results[target].get(task) == PASS
             and not any(results[h].get(task) == PASS for h in names if h != target)
         ]
-        out += f"\nPassed only by {target}: {', '.join(only) if only else 'none'}.\n"
+        out += f"\nPassed only by {target}: {', '.join(label[t] for t in only) if only else 'none'}.\n"
     return out
 
 
@@ -402,8 +423,9 @@ def _hits(trial_dir: Path) -> tuple[bool, bool]:
     return bool(hits), any(h.get("grade") == "A" for h in hits)
 
 
-def replace(main_job: Path, rerun_job: Path) -> dict[str, Any]:
-    """The main job's score as measured and with its never-started trials replaced by a re-run's."""
+def replace(main_job: Path, rerun_job: Path, leave_out: set[str] | None = None) -> dict[str, Any]:
+    """The main job's score as measured and with its never-started trials replaced by a re-run's;
+    with ``leave_out``, both also without those tasks (``measured_excluding``, ``with_reruns_excluding``)."""
     main = {res.get("task_name"): (d, res) for d, res in _finished_trials(main_job)}
     rerun = {res.get("task_name"): (d, res) for d, res in _finished_trials(rerun_job)}
     eligible = {t for t, (_, res) in main.items() if _never_started(res)}
@@ -426,12 +448,23 @@ def replace(main_job: Path, rerun_job: Path) -> dict[str, Any]:
             "passed_adjusted_grade_a": len(passed) - sum(a for _, a in fetched),
         }
 
+    extra: dict[str, Any] = {}
+    if leave_out:
+        kept_main = {t: v for t, v in main.items() if t not in leave_out}
+        kept_combined = {t: v for t, v in combined.items() if t not in leave_out}
+        extra = {
+            "left_out": sorted(set(main) & set(leave_out)),
+            "n_excluding": len(kept_main),
+            "measured_excluding": score(kept_main),
+            "with_reruns_excluding": score(kept_combined),
+        }
     return {
         "main_job": main_job.name,
         "rerun_job": rerun_job.name,
         "n": len(main),
         "measured": score(main),
         "with_reruns": score(combined),
+        **extra,
         "replaced": [
             {
                 "task": task,
@@ -524,6 +557,8 @@ def main(argv: list[str] | None = None) -> int:
     g = sub.add_parser("grid")
     g.add_argument("results", type=Path, nargs="+")
     g.add_argument("--target", default="invincible-agent")
+    g.add_argument("--oracle-fails", type=Path, default=ORACLE_FAILS,
+                   help="tasks to mark ‡ and leave out of a second total (default: the dataset's list, if any)")
     f = sub.add_parser("failures")
     f.add_argument("job_dir", type=Path)
     f.add_argument("--tasks-dir", type=Path, default=Path("/srv/invincible-bench/home/.cache/harbor/tasks"))
@@ -540,7 +575,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.cmd == "grid":
         summaries = [json.loads(p.read_text()) for p in args.results]
-        sys.stdout.write(grid(summaries, args.target))
+        sys.stdout.write(grid(summaries, args.target, load_oracle_fails(args.oracle_fails)))
     elif args.cmd == "failures":
         sys.stdout.write(failures(args.job_dir, args.tasks_dir))
     elif args.cmd == "infra":

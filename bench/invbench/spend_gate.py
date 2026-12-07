@@ -14,6 +14,13 @@ charged at the job's own cost per agent-second so far, or ``fallback_usd_per_age
 marked as an estimate.
 Only finished trials are counted, so trials still running can overshoot a cap by their own cost.
 
+With ``balance_key_env`` set (the variable holding the model key), new trials are also held while
+the provider says the account is not available, refuses the key, or holds less than
+``balance_reserve_usd`` (``invbench.balance``; checked at most every ``balance_every_sec``, and on
+every poll while held). A dry account then stops new trials instead of failing them, as it did on
+6 Dec at 23:37 UTC. The hold is written to ``balance_hold_file`` until it lifts. A check nobody
+answers holds nothing: ``bench/run.sh`` confirmed the balance when the job started.
+
 ``bench/run.sh`` attaches it with the ledger, caps and cap file from its environment.
 """
 
@@ -24,6 +31,7 @@ import json
 import os
 import signal
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -32,6 +40,7 @@ from filelock import FileLock
 
 from harbor.models.job.plugin import BaseJobPlugin
 
+from invbench import balance
 from invbench.summarize import DEFAULT_PRICES, PriceBook, parse_ts
 
 if TYPE_CHECKING:
@@ -92,6 +101,10 @@ class SpendGate(BaseJobPlugin):
         prices: str | None = None,
         poll_sec: float = 60.0,
         fallback_usd_per_agent_sec: float = 0.0005,
+        balance_key_env: str | None = None,
+        balance_reserve_usd: float = 5.0,
+        balance_every_sec: float = 120.0,
+        balance_hold_file: str | None = None,
         **kwargs: Any,
     ):
         super().__init__(**kwargs)
@@ -107,6 +120,13 @@ class SpendGate(BaseJobPlugin):
         self._log_path: Path | None = None
         self._stopping = False
         self._paused_reported = False
+        self.balance_key_env = balance_key_env or None
+        self.balance_reserve = float(balance_reserve_usd)
+        self.balance_every_sec = float(balance_every_sec)
+        self.balance_hold_file = Path(balance_hold_file) if balance_hold_file else None
+        self._balance: dict[str, Any] | None = None
+        self._balance_at = 0.0
+        self._balance_paused = False
 
     # ----------------------------------------------------------------------------------- helpers
 
@@ -153,12 +173,61 @@ class SpendGate(BaseJobPlugin):
                     self._paused_reported = False
                     self._log({"event": "resumed", "total": round(total, 4), "cap": cap})
                     self._say(f"resumed: ${total:.2f} spent, cap now ${cap:.2f}")
-                return
+                break
             if not self._paused_reported:
                 self._paused_reported = True
                 self._log({"event": "paused", "total": round(total, 4), "cap": cap})
                 self._say(f"PAUSED: ${total:.2f} spent passes the ${cap:.2f} cap; raise it in "
                           f"{self.cap_file} to resume")
+            await asyncio.sleep(self.poll_sec)
+        await self._hold_while_balance_low()
+
+    def _balance_low(self, b: dict[str, Any]) -> bool:
+        """A definite no: the key refused, or the account not available or under the reserve."""
+        if b.get("status") in (401, 402, 403):
+            return True
+        if b.get("status") != 200:
+            return False
+        return b.get("is_available") is not True or (b.get("usd") is not None and b["usd"] < self.balance_reserve)
+
+    def _write_hold(self, b: dict[str, Any] | None) -> None:
+        if self.balance_hold_file is None:
+            return
+        if b is not None:
+            self.balance_hold_file.parent.mkdir(parents=True, exist_ok=True)
+            self.balance_hold_file.write_text(json.dumps({"job": self.job, "at": _now(), "where": "before a trial",
+                                                          "balance": balance.describe(b),
+                                                          "reserve_usd": self.balance_reserve}) + "\n")
+            return
+        try:
+            if json.loads(self.balance_hold_file.read_text()).get("job") == self.job:
+                self.balance_hold_file.unlink()
+        except (OSError, ValueError):
+            pass
+
+    async def _hold_while_balance_low(self) -> None:
+        key = os.environ.get(self.balance_key_env, "") if self.balance_key_env else ""
+        if not key:
+            return
+        while True:
+            now = time.monotonic()
+            if self._balance is None or self._balance_paused or now - self._balance_at >= self.balance_every_sec:
+                self._balance = await asyncio.to_thread(balance.fetch, key)
+                self._balance_at = now
+            b = self._balance
+            if not self._balance_low(b):
+                if self._balance_paused:
+                    self._balance_paused = False
+                    self._log({"event": "balance-resumed", "balance": balance.describe(b)})
+                    self._say(f"resumed: the model provider's balance is back ({balance.describe(b)})")
+                    self._write_hold(None)
+                return
+            if not self._balance_paused:
+                self._balance_paused = True
+                self._log({"event": "balance-paused", "balance": balance.describe(b), "reserve_usd": self.balance_reserve})
+                self._say(f"PAUSED: no new trials, the model provider's balance is too low ({balance.describe(b)}; "
+                          f"reserve ${self.balance_reserve:.2f}); top the account up to resume")
+                self._write_hold(b)
             await asyncio.sleep(self.poll_sec)
 
     async def _account(self, event: "TrialHookEvent") -> None:

@@ -105,6 +105,57 @@ class SpendGateTest(unittest.TestCase):
         events = [json.loads(l)["event"] for l in (job.job_dir / "spend-gate.jsonl").read_text().splitlines()]
         self.assertEqual([e for e in events if e in ("paused", "resumed")], ["paused", "resumed"])
 
+    DRY = {"status": 200, "is_available": False, "usd": -0.01,
+           "infos": [{"currency": "USD", "total_balance": "-0.01", "granted_balance": "0.00", "topped_up_balance": "-0.01"}]}
+    FUNDED = {"status": 200, "is_available": True, "usd": 99.0,
+              "infos": [{"currency": "USD", "total_balance": "99.00", "granted_balance": "0.00", "topped_up_balance": "99.00"}]}
+
+    def test_dry_account_holds_new_trials_until_topped_up(self):
+        hold = self.root / "balance-hold.json"
+        answers = [self.DRY]
+        with mock.patch.dict(spend_gate.os.environ, {"TEST_KEY": "k"}), \
+             mock.patch.object(spend_gate.balance, "fetch", side_effect=lambda key: answers[-1]) as fetch:
+            _, job = self.gate(balance_key_env="TEST_KEY", balance_hold_file=str(hold))
+
+            async def start_then_top_up():
+                waiting = asyncio.create_task(job.started[0](SimpleNamespace(trial_name="t1")))
+                await asyncio.sleep(0.05)
+                self.assertFalse(waiting.done())                         # held: the account is dry
+                self.assertEqual(json.loads(hold.read_text())["job"], "job-a")
+                answers.append(self.FUNDED)
+                await asyncio.wait_for(waiting, timeout=2)               # released once funded
+
+            asyncio.run(start_then_top_up())
+            self.assertTrue(all(c.args == ("k",) for c in fetch.call_args_list))
+        self.assertFalse(hold.exists())
+        events = [json.loads(l)["event"] for l in (job.job_dir / "spend-gate.jsonl").read_text().splitlines()]
+        self.assertEqual([e for e in events if e.startswith("balance")], ["balance-paused", "balance-resumed"])
+
+    def test_balance_under_the_reserve_holds_and_unanswered_check_does_not(self):
+        low = dict(self.FUNDED, usd=3.0, infos=[{"currency": "USD", "total_balance": "3.00",
+                                                  "granted_balance": "0.00", "topped_up_balance": "3.00"}])
+        with mock.patch.dict(spend_gate.os.environ, {"TEST_KEY": "k"}), \
+             mock.patch.object(spend_gate.balance, "fetch", return_value=low):
+            _, job = self.gate(balance_key_env="TEST_KEY", balance_reserve_usd=5.0)
+
+            async def held():
+                waiting = asyncio.create_task(job.started[0](SimpleNamespace(trial_name="t1")))
+                await asyncio.sleep(0.05)
+                self.assertFalse(waiting.done())
+                waiting.cancel()
+
+            asyncio.run(held())
+        with mock.patch.dict(spend_gate.os.environ, {"TEST_KEY": "k"}), \
+             mock.patch.object(spend_gate.balance, "fetch", return_value={"status": None, "infos": []}):
+            _, job = self.gate("job-b", balance_key_env="TEST_KEY")
+            asyncio.run(asyncio.wait_for(job.started[0](SimpleNamespace(trial_name="t1")), timeout=2))
+
+    def test_no_balance_check_without_a_key_variable(self):
+        with mock.patch.object(spend_gate.balance, "fetch") as fetch:
+            _, job = self.gate()
+            asyncio.run(asyncio.wait_for(job.started[0](SimpleNamespace(trial_name="t1")), timeout=2))
+        fetch.assert_not_called()
+
     def test_trial_without_tokens_is_estimated_from_the_job_rate(self):
         _, job = self.gate()
         self.end_trial(job, "t1", trial_result(1_000_000, 0, 0))       # $0.15 over 600 s
