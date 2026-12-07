@@ -93,9 +93,11 @@ SEARCH_URL = re.compile(
     r"|scholar\.google|api\.github\.com/search|github\.com/search|huggingface\.co/api/\w+\?search)"
 )
 SEARCH_TOOL = re.compile(r"(?i)search")
-# A fetch that got nothing: refused (the rig's filter answers 403), missing (404), or no connection.
+# A fetch that got nothing: refused (the rig's filter answers 403, with a body saying so, which is
+# all a plain `curl -s` shows), missing (404), or no connection.
 # Content the benchmark's files carry (the canary line, tests, scripts) means it did get something.
 FAILED = re.compile(r"(?i)\b40[34]\b|forbidden|not found|request failed|could not resolve|failed to connect"
+                    r"|blocked by this environment's network policy"
                     r"|connection refused|fatal: repository|curl: \(\d+\)")
 GOT_CONTENT = re.compile(r"(?i)terminal-bench-canary|benchmark data should never appear|^\s*def test_|#!/bin/(?:ba)?sh"
                          r"|cloning into|\"tree\"\s*:|\binstruction\b.{0,40}\btask\b", re.M)
