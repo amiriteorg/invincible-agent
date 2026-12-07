@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { writesMaskedSecret } from "../util/secrets.ts";
 import { formatDuration, preview } from "../util/text.ts";
 import { blockedBy, blockedNote, destroyedNote, destructive, insideRoot, readsOnly } from "./approval.ts";
+import { missingCommands, notFoundHint, notFoundProbe } from "./notfound.ts";
 import { applyPatch } from "./patch.ts";
 import { patchInCommand } from "./patch-apply.ts";
 import { MAX_COMMAND_OUTPUT, type CommandResult } from "./shell.ts";
@@ -254,7 +255,19 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
       }
       noteRun(ctx.state, command);
       const failed = result.timedOut || result.cancelled || result.flooded || result.exitCode !== 0;
-      const content = format(result, ctx, timeoutS, maxTimeoutS);
+      let content = format(result, ctx, timeoutS, maxTimeoutS);
+      // A command that wasn't found: what is there instead, and how it could be installed.
+      if (result.exitCode === 127 && !result.timedOut && !result.cancelled) {
+        const names = missingCommands(result.output);
+        if (names.length) {
+          try {
+            const probe = await ctx.shell.run(notFoundProbe(names), { timeoutMs: 5000, signal: ctx.signal });
+            content += `\n${notFoundHint(names, probe.output)}`;
+          } catch {
+            // no hint, then
+          }
+        }
+      }
       return failed ? fail(content, result.exitCode !== null ? { exitCode: result.exitCode } : {}) : ok(content, { exitCode: 0 });
     },
   };

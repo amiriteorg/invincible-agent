@@ -387,7 +387,10 @@ What it does about the ways open models fail, each counted in `counters`:
   older turns (the task, the plan, decisions, files, the last errors).
 - **The shell:** each command runs in its own process group with its output in a file, so a timeout kills everything
   it started while the shell's state (directory, variables, functions, aliases) carries on; no command can wait on
-  input, a pager or an editor; a command that floods its output is stopped before it fills the disk.
+  input, a pager or an editor; a command that floods its output is stopped before it fills the disk. A command that
+  isn't found (exit code 127) gets a hint: the close names on the shell's PATH (another version, a known other name, a
+  typo away), the package that provides it where the system can say offline (Debian's and Ubuntu's
+  `command-not-found`), and the package managers present.
 
 ## Interactive programs
 
