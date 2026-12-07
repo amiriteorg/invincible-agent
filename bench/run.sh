@@ -53,6 +53,9 @@
 # opencode and invincible-agent, the Goose CLI) take those files from the rig's cache instead
 # (bench/setup-ultra.sh --install-cache); the run records the cache lock's hash
 # (bench/install-cache.json, invbench/install_cache.py). Other harnesses fetch nothing from GitHub.
+# INVBENCH_PEAK_HOLD=1: no trial starts that could run into the model provider's peak window (its
+# setup allowance and agent time limit must end before it; invbench.peak_gate); held trials take no
+# host slot. For runs compared at the off-peak price. Recorded as peak_hold.
 set -euo pipefail
 
 RIG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -363,13 +366,22 @@ elif [[ ${INVBENCH_INSTALL_CACHE:-0} == 1 ]] && (( ! DRY_RUN )); then
   log "harness installs take their GitHub downloads from the install cache ($CACHE_RECORD)"
 fi
 
+PEAK_RECORD=""
+if [[ ${INVBENCH_PEAK_HOLD:-0} == 1 ]] && (( NEEDS_MODEL )); then
+  PEAK_RECORD="a trial starts only when its setup allowance (600 s) and agent time limit end before the provider's peak window (invbench.peak_gate)"
+  log "peak hold: $PEAK_RECORD"
+fi
+
 CMD=("$HARBOR" run -d "$DATASET" -a "$AGENT"
      --n-concurrent "$CONCURRENCY" --jobs-dir "$BENCH_ROOT/jobs" --job-name "$JOB_NAME"
-     --plugin invbench.ci_gate:CiGate --pk "invbench.ci_gate:CiGate.poll_sec=$CI_POLL_SEC"
-     --plugin invbench.slot_gate:SlotGate
-     --pk "invbench.slot_gate:SlotGate.lock_dir=$BENCH_ROOT/state/slots"
-     --pk "invbench.slot_gate:SlotGate.limit_file=$BENCH_ROOT/state/host-slots.json"
-     --extra-docker-compose "$LABELS" --yes -q)
+     --plugin invbench.ci_gate:CiGate --pk "invbench.ci_gate:CiGate.poll_sec=$CI_POLL_SEC")
+# Before the slot gate: a trial held for the peak window takes no host slot from one that can run.
+[[ -z $PEAK_RECORD ]] || CMD+=(--plugin invbench.peak_gate:PeakGate
+                               --pk "invbench.peak_gate:PeakGate.tasks_dir=$BENCH_ROOT/home/.cache/harbor/tasks")
+CMD+=(--plugin invbench.slot_gate:SlotGate
+      --pk "invbench.slot_gate:SlotGate.lock_dir=$BENCH_ROOT/state/slots"
+      --pk "invbench.slot_gate:SlotGate.limit_file=$BENCH_ROOT/state/host-slots.json"
+      --extra-docker-compose "$LABELS" --yes -q)
 [[ -z $REGISTRY ]] || CMD+=(--registry-path "$REGISTRY")
 # SWE-bench: keep each trial's final patch (the diff the agent left in /testbed) for the scan.
 [[ $BENCHMARK != swe-bench-verified ]] || CMD+=(--plugin invbench.final_patch:FinalPatch)
@@ -438,11 +450,11 @@ git -C "$REPO_DIR" diff --quiet HEAD -- bench 2>/dev/null || rig_commit="$rig_co
   "$DATASET" "$REGISTRY" "$TASK_LABEL" "$CONCURRENCY" "$("$HARBOR" --version 2>/dev/null | tail -n 1)" \
   "$rig_commit" "$(hostname -s)" "$AGENT_COMMIT" "$STARTED" "$FINISHED" "$rc" \
   "$(IFS=:; echo "${EXTRA_COMPOSE[*]}")" "$BLOCK_RECORD" "$CACHE_RECORD" "$NONINTERACTIVE_RECORD" \
-  "$BLOCKED_SETTINGS" "$BENCHMARK" <<'EOF'
+  "$BLOCKED_SETTINGS" "$BENCHMARK" "$PEAK_RECORD" <<'EOF'
 import json, sys
 (out, harness, agent, model, route, dataset, registry, tasks, concurrency, harbor_version,
  rig_commit, host, agent_commit, started, finished, rc, extra_compose, block, cache,
- noninteractive, blocked_settings, benchmark) = sys.argv[1:]
+ noninteractive, blocked_settings, benchmark, peak_hold) = sys.argv[1:]
 if registry:   # Terminal-Bench: tasks at a commit of its repository (datasets/registry.json)
     with open(registry, encoding="utf-8") as fh:
         dataset_commit = json.load(fh)[0]["tasks"][0]["git_commit_id"]
@@ -460,6 +472,7 @@ record = {
     "install_cache": cache or None,
     "noninteractive": noninteractive or None,
     "blocked_run_settings": blocked_settings or None,
+    "peak_hold": peak_hold or None,
 }
 with open(out, "w", encoding="utf-8") as fh:
     json.dump(record, fh, indent=2)

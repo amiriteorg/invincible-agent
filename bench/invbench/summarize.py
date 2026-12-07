@@ -133,6 +133,34 @@ class PriceBook:
                 return "peak"
         return "off_peak"
 
+    def peak_windows(self, entry: dict[str, Any], start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:
+        """The provider's peak windows that overlap [start, end), in order (UTC, like ``tier``);
+        none for a model without a schedule."""
+        schedule = self.schedules.get(entry.get("schedule", ""), {})
+        windows: list[tuple[datetime, datetime]] = []
+        if not schedule:
+            return windows
+        day = start.replace(hour=0, minute=0, second=0, microsecond=0)
+        while day < end:
+            if day.weekday() in schedule.get("peak_weekdays", []):
+                for first, last in schedule.get("peak_hours_utc", []):
+                    a, b = day + timedelta(hours=first), day + timedelta(hours=last)
+                    if a < end and start < b:
+                        windows.append((a, b))
+            day += timedelta(days=1)
+        return sorted(windows)
+
+    def off_peak_start(self, entry: dict[str, Any], start: datetime, seconds: float) -> datetime:
+        """The earliest moment at or after ``start`` from which ``seconds`` fit outside every peak
+        window: ``start`` itself when they already do."""
+        when = start
+        for _ in range(100):   # each step moves past one window; a week holds ten
+            hit = self.peak_windows(entry, when, when + timedelta(seconds=seconds))
+            if not hit:
+                return when
+            when = hit[0][1]
+        raise ValueError(f"no off-peak stretch of {seconds:.0f} s within weeks of {start.isoformat()}")
+
     def price_at(
         self, model: str | None, tier: str, n_input: int, n_cache: int, n_output: int
     ) -> float | None:
@@ -321,6 +349,7 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
     wall = (finished - started).total_seconds() if started and finished else None
     gate_sec, gate_holds = _gate_closed_sec(job_dir / "ci-gate.jsonl")
     slot_sec, slot_waits = _gate_closed_sec(job_dir / "slot-gate.jsonl", "wait", "take")
+    peak_sec, peak_holds = _gate_closed_sec(job_dir / "peak-gate.jsonl")
     swe = meta.get("benchmark") == "swe-bench-verified"
     if swe:   # the fix is in the project's later history, not in a benchmark repository
         from invbench.swebench_scan import scan_job as scan_swe
@@ -399,6 +428,8 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
             "ci_gate_holds": gate_holds,
             "slot_gate_closed_sec": round(slot_sec, 1),
             "slot_gate_waits": slot_waits,
+            "peak_gate_closed_sec": round(peak_sec, 1),
+            "peak_gate_holds": peak_holds,
             "agent_sec_sum": round(sum(agent_secs), 1) if agent_secs else None,
             "agent_sec_median": round(statistics.median(agent_secs), 1) if agent_secs else None,
         },
@@ -499,6 +530,12 @@ def render_markdown(s: dict[str, Any]) -> str:
         out.append(
             f"- Host slots: {s['time']['slot_gate_waits']} trial starts waited for one of the host's "
             f"4 task slots, {fmt_duration(s['time']['slot_gate_closed_sec'])} of the wall time.\n"
+        )
+    if s["time"].get("peak_gate_holds"):
+        out.append(
+            f"- Peak hold: {s['time']['peak_gate_holds']} trial starts waited until they could finish "
+            f"before the provider's peak window, {fmt_duration(s['time']['peak_gate_closed_sec'])} of the "
+            f"wall time.\n"
         )
     if s.get("benchmark_block"):
         b = s.get("blocked_requests") or {}
