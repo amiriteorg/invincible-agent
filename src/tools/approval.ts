@@ -491,8 +491,8 @@ function unwrap(words: readonly ShellWord[], seen?: { xargs: boolean }): ShellWo
 export interface RunCommand {
   words: ShellWord[];
   /**
-   * What it acts on isn't all known: a substitution cut it, xargs gives it operands from its input, or find -execdir
-   * runs it in each found file's folder.
+   * What it acts on isn't all known: a substitution cut it, xargs gives it operands from its input, or find runs it
+   * with -execdir, -ok or -okdir.
    */
   dynamic: boolean;
 }
@@ -525,8 +525,9 @@ export function commandsIn(command: string, depth = 0): RunCommand[] {
         if (!exec) return;
         const end = args.findIndex((a, j) => j > i && (a === ";" || a === "+"));
         const run = w.slice(i + 2, end < 0 ? undefined : end + 1);
-        // -execdir runs it in each found file's folder, which isn't followed here.
-        if (exec[2]) visit(run, true);
+        // -execdir and -okdir run it in each found file's folder, which isn't followed here; -ok and -okdir, on an
+        // answer read from the input, which isn't seen.
+        if (exec[1] === "ok" || exec[2]) visit(run, true);
         else for (const start of starts) visit(run.map((word) => under(word, start)), dynamic);
       });
     }
@@ -630,7 +631,7 @@ function findStarts(words: readonly ShellWord[]): ShellWord[] {
  * - a folder tree deleted (rm -r, find -delete): past the folder when a target may be outside it, or is the folder
  *   itself (rm -r), judged from every folder the line may be in by then (a `cd` along it is followed; one it can't
  *   judge, and a target with a variable or a substitution, count as outside, as do the targets xargs passes and
- *   those of a find -execdir command; find -exec's {} is a path under each of find's starting points);
+ *   those of a find -execdir, -ok or -okdir command; find -exec's {} is a path under each of find's starting points);
  * - a file outside the folder removed (rm) or written by dd: past it (a plain rm in the folder isn't destructive);
  * - uncommitted work discarded (git reset --hard, clean -f, checkout --, restore, stash drop) or a branch deleted:
  *   in the tree;

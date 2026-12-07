@@ -173,6 +173,7 @@ describe("shell commands graded for approval", () => {
         ["find ~ -name '*.key' -exec rm {} \\;", "rm"],
         ["find $D -exec rm {} +", "rm"],
         ["find . -name x -execdir rm {} +", "rm"],
+        ["find . -name x -ok rm {} \\;", "rm"],
         ["ls /etc | xargs rm", "rm"],
         ["find / -name core | xargs rm -f", "rm"],
         ["ls | xargs rm -r", "rm -r"],
