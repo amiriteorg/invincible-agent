@@ -165,7 +165,10 @@ class SpendGate(BaseJobPlugin):
         cost, seconds = price_trial(event.result, self.model, self.prices)
         estimated = cost is None
         if estimated:
-            job_entries = [e for e in read_ledger(self.ledger) if e.get("job") == self.job and not e.get("estimated")]
+            # The job's measured rate: priced trials and the corrections to them (invbench.ledger),
+            # not estimates or corrections of estimates.
+            job_entries = [e for e in read_ledger(self.ledger) if e.get("job") == self.job
+                           and not e.get("estimated") and not e.get("corrects_estimate")]
             spent = sum(float(e.get("cost_usd") or 0) for e in job_entries)
             secs = sum(float(e.get("agent_sec") or 0) for e in job_entries)
             rate = spent / secs if secs > 0 else self.fallback_rate

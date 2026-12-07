@@ -223,8 +223,12 @@ def _never_started(res: dict[str, Any]) -> bool:
     )
 
 
-# The model provider refusing to serve, whatever the agent did: the account's balance ran out
-# (DeepSeek: HTTP 402 "Insufficient Balance", a billing_error; Droid logs error_code usage_limit).
+# Infrastructure trials, which are not the agent's failures and are re-run and swapped in:
+#   "setup": the agent never started (the harness install or the environment failed);
+#   "provider billing": the agent started, but the model provider refused to serve it because the
+#     account's balance ran out (DeepSeek: HTTP 402 "Insufficient Balance", a billing_error; Droid
+#     logs error_code usage_limit). Not a harness failure: every harness gets the same refusal.
+INFRA_SETUP, INFRA_BILLING = "setup", "provider billing"
 PROVIDER_REFUSED = re.compile(
     r"Insufficient Balance|\"type\"\s*:\s*\"billing_error\"|\"error_code\"\s*:\s*\"usage_limit\""
 )
@@ -257,6 +261,7 @@ def provider_refused(job_dir: Path) -> list[dict[str, Any]]:
         cause = _provider_refusal(trial_dir, res)
         if cause:
             out.append({"task": res.get("task_name"), "trial": res.get("trial_name"),
+                        "cause_class": INFRA_BILLING,
                         "exception": (res.get("exception_info") or {}).get("exception_type"),
                         "started_at": (res.get("agent_execution") or {}).get("started_at"),
                         "message": cause})
@@ -280,6 +285,7 @@ def never_started(job_dir: Path) -> list[dict[str, Any]]:
             {
                 "task": res.get("task_name"),
                 "trial": res.get("trial_name"),
+                "cause_class": INFRA_SETUP,
                 "phase": "harness install"
                 if (res.get("agent_setup") or {}).get("started_at")
                 else "environment start",
@@ -302,8 +308,9 @@ def infra(job_dirs: list[Path], exclude: set[str]) -> str:
             meta = json.loads((job_dir / "invbench-run.json").read_text())
         out.append(f"### {job_dir.name}: {len(rows)} trials whose agent never started\n\n")
         if refused:
-            out.append(f"{len(refused)} more trials started their agent, but the model provider refused to serve "
-                       "it (its balance ran out); infrastructure too, in the re-run line below:\n\n"
+            out.append(f"{len(refused)} more trials are infrastructure, \"{INFRA_BILLING}\": the agent started, but "
+                       "the model provider refused to serve it (the account's balance ran out). In the re-run "
+                       "line below:\n\n"
                        "| Task | Exception | Agent started (UTC) | Cause |\n|---|---|---|---|\n")
             for r in refused:
                 note = " (excluded)" if r["task"] in exclude else ""

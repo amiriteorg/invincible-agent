@@ -57,7 +57,7 @@ class ScorecardTest(unittest.TestCase):
             (r,) = card["harnesses"]
             self.assertEqual((r["trials"], r["passed"], r["adjusted_any_fetch"], r["adjusted_grade_a"]), (4, 2, 1, 1))
             self.assertEqual(r["passes_counted_out"], ["b (A)"])
-            self.assertEqual(r["infra_trials"], {"count": 1, "tasks": ["qemu"]})
+            self.assertEqual(r["infra_trials"], {"count": 1, "tasks": ["qemu"], "by_cause": {"setup": ["qemu"]}})
             self.assertEqual(r["pass_rate_excluding_infra"], round(2 / 3, 4))
             self.assertAlmostEqual(r["cost_usd_off_peak_basis"], 0.15 + 0.60 + 0.75)
             self.assertEqual(r["cost_usd_per_trial_median"], 0.6)

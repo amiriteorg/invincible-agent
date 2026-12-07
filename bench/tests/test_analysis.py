@@ -196,7 +196,8 @@ class ProviderRefusedTest(unittest.TestCase):
             rows = analysis.provider_refused(job)
             self.assertEqual(sorted(r["task"] for r in rows), ["fix-git", "tune-mjcf"])
             report = analysis.infra([job], set())
-            self.assertIn("2 more trials started their agent, but the model provider refused", report)
+            self.assertIn('2 more trials are infrastructure, "provider billing"', report)
+            self.assertEqual({r["cause_class"] for r in rows}, {"provider billing"})
             self.assertIn("--task fix-git --task tune-mjcf --job-name", report)
             # A re-run of exactly those swaps in; one of a task the agent itself failed is refused.
             rerun = Path(tmp) / "tb2-x-infra__terminus-2__deepseek-deepseek-flash__named2"

@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from invbench.analysis import never_started, replace
+from invbench.analysis import never_started, provider_refused, replace
 from invbench.summarize import PriceBook, summarize
 
 SCHEMA = "invincible-bench/scorecard@1"
@@ -50,8 +50,11 @@ def row(job_dir: Path, prices: PriceBook, rerun: Path | None = None) -> dict[str
     priced = [t["cost_usd_off_peak_basis"] for t in trials if t.get("cost_usd_off_peak_basis") is not None
               and (t.get("n_input_tokens") or t.get("n_output_tokens"))]
     timed = [t for t in trials if t.get("agent_sec")]
-    infra = never_started(job_dir)
+    infra = never_started(job_dir) + provider_refused(job_dir)
     infra_tasks = sorted(r["task"] for r in infra)
+    by_cause: dict[str, list[str]] = {}
+    for r in infra:
+        by_cause.setdefault(r["cause_class"], []).append(r["task"])
     n, passed = s["tasks"]["n"], s["tasks"]["passed"]
     c = s["contamination"]
     off_peak = s["cost_usd"]["off_peak_basis"]
@@ -77,7 +80,8 @@ def row(job_dir: Path, prices: PriceBook, rerun: Path | None = None) -> dict[str
         "adjusted_any_fetch": c["passed_adjusted"],
         "adjusted_grade_a": c["passed_adjusted_grade_a"],
         "passes_counted_out": c["passed_with_fetch"],
-        "infra_trials": {"count": len(infra_tasks), "tasks": infra_tasks},
+        "infra_trials": {"count": len(infra_tasks), "tasks": infra_tasks,
+                         "by_cause": {k: sorted(v) for k, v in sorted(by_cause.items())}},
         "pass_rate_excluding_infra": round(passed / (n - len(infra_tasks)), 4) if n > len(infra_tasks) else None,
         "with_infra_reruns": with_reruns,
         "cost_usd_off_peak_basis": off_peak,
@@ -124,7 +128,7 @@ def scorecard(job_dirs: list[Path], reruns: dict[str, Path] | None = None,
                 **({"interim": f"INTERIM: {interim}"} if interim else {}),
                 "adjusted_any_fetch": "a pass whose agent fetched the benchmark's own sources counts as a fail",
                 "adjusted_grade_a": "only fetches of tests, solutions, listings, clones or the answer count",
-                "infra_trials": "trials whose agent never started (harness install or environment failure)",
+                "infra_trials": "not the agent's failures: 'setup', the agent never started (harness install or environment failure); 'provider billing', the agent started but the model provider refused to serve it (the account's balance ran out)",
                 "cost_usd_off_peak_basis": "token counts at the provider's off-peak list prices, the basis for comparing runs made at different times",
                 "peak_share": "share of trials whose agent run overlapped the provider's peak window",
             },
