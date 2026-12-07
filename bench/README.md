@@ -253,12 +253,12 @@ INVBENCH_EXTRA_COMPOSE=bench/compose/debian-archive.yaml bench/compare.sh deepse
   oracle invincible-agent claude-code opencode goose droid terminus-2 dsh
 
 # The tasks any harness fetched in the full run, again with the sources blocked:
-bench/compare.sh deepseek/deepseek-flash --label tb2-blocked-fetched $(for t in <tasks>; do echo --task $t; done) \
+bench/compare.sh deepseek/deepseek-flash --side-by-side --label tb2-blocked-fetched $(for t in <tasks>; do echo --task $t; done) \
   oracle invincible-agent claude-code opencode goose droid terminus-2 dsh
 
 # The full benchmark, blocked, with the Debian archive fix, at a chosen Invincible-agent commit:
 INVBENCH_AGENT_REF=<sha> INVBENCH_EXTRA_COMPOSE=bench/compose/debian-archive.yaml \
-  bench/compare.sh deepseek/deepseek-flash --per-job 2 --label tb2-blocked \
+  bench/compare.sh deepseek/deepseek-flash --side-by-side --label tb2-blocked \
   invincible-agent claude-code opencode goose droid terminus-2 dsh
 ```
 
