@@ -295,15 +295,19 @@ organisation on Hugging Face) on every host it routes (mirrors, copies, publishe
 benchmark's sites, and this rig's own repository, which names the benchmark, lists its tasks and
 holds results (one agent found it through its own package's metadata). It routes GitHub (gists and
 patch downloads included), the other code forges (GitLab, Gitee, Codeberg, Bitbucket), Hugging Face
-(`hf.co` and its dataset viewer, `datasets-server.huggingface.co`, included), Kaggle, and the CDNs,
-fetch proxies and archives agents used to reach those files in the full run (jsDelivr, r.jina.ai)
-and their like (the Wayback Machine). Code search (grep.app, Sourcegraph, s.jina.ai, searchcode),
+(`hf.co` and its dataset viewer, `datasets-server.huggingface.co`, included), Kaggle, the CDNs,
+fetch proxies, GitHub mirrors and archives agents used to reach those files (jsDelivr, r.jina.ai,
+cdn.statically.io, ghproxy.net, githack) and their like (the Wayback Machine), and sites that
+republish the tasks (marginlab.ai, spylab.ai). Code search (grep.app, Sourcegraph, s.jina.ai, searchcode),
 Software Heritage's archive and GitHub's own search are refused outright: a search's results carry
 the text of issues and pull requests about the tasks whatever the query names. Both gaps showed in
 the first blocked re-run (7 Dec 2026): through the dataset viewer, which the block did not route
 then, one agent read the task rows of the benchmark's copies on Hugging Face; and a GitHub issue
 search for a task's dataset name brought another agent a pull request adding that task to another
-benchmark's repository. It cannot see what a harness's model provider fetches for it, which is why
+benchmark's repository. After those were routed, agents went around through GitHub mirrors and
+another site about the tasks, now routed too. No list of hosts is complete, so every blocked run is
+audited ([`invbench.block_audit`](invbench/block_audit.py)): a trial that sent a URL naming the
+benchmark to a host the block does not route went around it, and its pass is not a clean one. It cannot see what a harness's model provider fetches for it, which is why
 Claude Code's web search is off in blocked runs, nor hosts it does not route; any download that
 brings back the benchmark's canary line, from wherever, is still flagged by the scan.
 

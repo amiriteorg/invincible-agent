@@ -7,8 +7,11 @@
 # host left off this list is a way around the block: Hugging Face's dataset viewer
 # (datasets-server.huggingface.co) was one until 7 Dec 2026, when an agent read the task rows of
 # the benchmark's copies on Hugging Face through it, and so were the search engines and
-# marginlab.ai, whose page about a task another agent downloaded. The list matches filter.sh's
-# HOSTS (its test checks).
+# marginlab.ai, whose page about a task another agent downloaded. In the re-run after that fix,
+# agents went around through GitHub mirrors (cdn.statically.io, ghproxy.net, raw.githack.com) and
+# another site about the tasks (spylab.ai); those are routed now too. No list is complete:
+# invbench.block_audit flags any URL naming the benchmark that a run sent elsewhere. The list
+# matches filter.sh's HOSTS (its test checks).
 # Python, pip and OpenSSL clients get a bundle of the image's own roots, a current set of public
 # roots (bench/filter.sh copies certifi's) and the filter's CA (compose/task-init.sh builds it), so
 # they trust every host they would without the filter: pointing them at the image's roots alone
@@ -48,6 +51,12 @@ services:
       - "search.brave.com:172.31.240.2"
       - "marginlab.ai:172.31.240.2"
       - "www.marginlab.ai:172.31.240.2"
+      - "spylab.ai:172.31.240.2"
+      - "www.spylab.ai:172.31.240.2"
+      - "cdn.statically.io:172.31.240.2"
+      - "ghproxy.net:172.31.240.2"
+      - "raw.githack.com:172.31.240.2"
+      - "rawcdn.githack.com:172.31.240.2"
       - "tbench.ai:172.31.240.2"
       - "www.tbench.ai:172.31.240.2"
       - "harborframework.com:172.31.240.2"

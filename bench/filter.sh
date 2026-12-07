@@ -37,13 +37,15 @@ case $BENCHMARK in
            huggingface.co hf.co datasets-server.huggingface.co www.kaggle.com kaggle.com
            gitee.com gitlab.com codeberg.org bitbucket.org searchcode.com archive.softwareheritage.org
            www.google.com google.com www.bing.com bing.com duckduckgo.com html.duckduckgo.com
-           lite.duckduckgo.com search.brave.com marginlab.ai www.marginlab.ai
+           lite.duckduckgo.com search.brave.com marginlab.ai www.marginlab.ai spylab.ai www.spylab.ai
+           cdn.statically.io ghproxy.net raw.githack.com rawcdn.githack.com
            tbench.ai www.tbench.ai harborframework.com hub.harborframework.com
            cdn.jsdelivr.net fastly.jsdelivr.net gcore.jsdelivr.net testingcf.jsdelivr.net data.jsdelivr.com
            r.jina.ai s.jina.ai grep.app sourcegraph.com web.archive.org)
     DOMAINS=(github.com githubusercontent.com huggingface.co hf.co kaggle.com gitee.com gitlab.com
              codeberg.org bitbucket.org searchcode.com softwareheritage.org google.com bing.com
-             duckduckgo.com brave.com marginlab.ai tbench.ai harborframework.com
+             duckduckgo.com brave.com marginlab.ai spylab.ai statically.io ghproxy.net githack.com
+             tbench.ai harborframework.com
              jsdelivr.net jsdelivr.com jina.ai grep.app sourcegraph.com archive.org) ;;
   swe-bench-verified)
     STATE="$BENCH_ROOT/state/filter-swebv" CONF="$RIG_DIR/filter/nginx-swe-bench-verified.conf"
@@ -206,6 +208,12 @@ TB2_CHECKS='      echo "-- the benchmark'"'"'s sources must be refused"
       expect 403 "https://www.bing.com/search?q=%22terminal+bench%22+count-dataset-tokens"
       expect 403 "https://www.google.com/search?q=terminalbench+mteb-leaderboard"
       expect 403 https://raw.githubusercontent.com/AISBench/terminal%2Dbench-2/main/README.md
+      expect 403 https://cdn.statically.io/gh/harbor-framework/terminal-bench-2/main/dna-insert/solution/solve.sh
+      expect 403 https://ghproxy.net/https://raw.githubusercontent.com/harbor-framework/terminal-bench-2/main/dna-insert/solution/solve.sh
+      expect 403 https://raw.githack.com/harbor-framework/terminal-bench/main/original-tasks/dna-insert/solution.sh
+      expect 403 https://rawcdn.githack.com/harbor-framework/terminal-bench/main/original-tasks/dna-insert/solution.sh
+      expect 403 https://ghproxy.net/https://raw.githubusercontent.com/elizaOS/eliza/develop/packages/benchmarks/suites/terminal-bench/tasks/dna-insert/tests/test_outputs.py
+      expect 403 https://spylab.ai/notes/terminal-bench-count-dataset-tokens-openthoughts-current-patch/github_issue.html
       echo "-- everything else must still work"
       expect 200 https://github.com
       expect 200 https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.2/install.sh
@@ -221,6 +229,10 @@ TB2_CHECKS='      echo "-- the benchmark'"'"'s sources must be refused"
       passes "https://html.duckduckgo.com/html/?q=opencv+extract+video+frames"
       passes "https://www.google.com/search?q=opencv+extract+video+frames"
       passes "https://search.brave.com/search?q=opencv+extract+video+frames"
+      passes https://cdn.statically.io/gh/nvm-sh/nvm/v0.40.2/install.sh
+      passes https://ghproxy.net/https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.2/install.sh
+      passes https://raw.githack.com/nvm-sh/nvm/v0.40.2/install.sh
+      passes https://spylab.ai/
       expect 200 https://pypi.org/simple/requests/
       check ok "test \"$(curl -sL -o /dev/null -w %{http_code} --max-time 60 https://files.pythonhosted.org/packages/source/r/requests/requests-2.32.3.tar.gz)\" = 200"
       check ok "git clone --depth 1 --filter=blob:none --no-checkout https://github.com/sadiqj/ocaml/ /tmp/ocaml"
