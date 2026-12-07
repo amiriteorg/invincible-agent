@@ -25,8 +25,10 @@ not be blamed for them, nor one run before credited.
 ``--blocked`` adds the blocked re-run of the tasks in which any harness fetched the benchmark's own
 sources (a job run with ``INVBENCH_BLOCK_BENCHMARK=1`` on those tasks): the harness's score on them
 with the sources blocked, next to its unblocked raw and adjusted scores on the same tasks, and the
-requests the filter refused to each trial. A blocked score near the adjusted one says the passes
-counted out needed the fetch; near the raw one, that they did not.
+requests the filter refused to each trial. A blocked pass is clean unless its trial went around the
+block (``invbench.block_audit``) or got the benchmark's material anyway (the scan's canary, answer
+and grader evidence). A clean blocked score near the adjusted one says the passes counted out
+needed the fetch; near the raw one, that they did not.
 """
 
 from __future__ import annotations
@@ -44,6 +46,7 @@ from typing import Any
 from invbench.analysis import ORACLE_FAILS, load_oracle_fails, never_started, provider_refused, replace
 from invbench.analysis import with_reruns as swap_in_reruns
 from invbench.block_audit import audit_job, routed_hosts
+from invbench.contamination import scan_job
 from invbench.summarize import PriceBook, summarize
 
 SCHEMA = "invincible-bench/scorecard@1"
@@ -88,6 +91,21 @@ def blocked_rerun(main: dict[str, Any], blocked_dir: Path, prices: PriceBook,
     around = {a["task"]: a["unrouted"]
               for a in audit_job(blocked_dir, routed_hosts(overlay_then) if overlay_then else routed_hosts())
               if a["got_through"]}
+    # The scan's hard evidence that benchmark material came back, by whatever URL: the benchmark's
+    # canary line in what a request returned, the task's expected answer in a result, a grader file
+    # found. Seen in the blocked re-run of 7 Dec 2026 through hosts the block routed: a copy of the
+    # tasks under another name, a URL with its letters percent-encoded, a search result's snippet.
+    scan = scan_job(blocked_dir)
+    found_graders = set(scan.get("found_grader_files") or [])
+    content: dict[str, list[str]] = {}
+    for t in scan["detail"]:
+        why = [f"canary in what {h['url']} returned" for h in t["hits"] if "canary" in h["context"]]
+        why += [f"expected answer {a['answer']} in {a.get('page') or a.get('where')}" for a in t.get("answers") or []]
+        if t["task"] in found_graders or any(g.get("found") for g in t.get("grader") or []):
+            why.append("a grader file found")
+        if why:
+            content[t["task"]] = why
+    unclean = set(around) | set(content)
     unblocked = {t["task"]: t for t in main["trials"]}
     blocked = {t["task"]: t for t in b["trials"]}
     tasks = sorted(blocked)
@@ -100,7 +118,7 @@ def blocked_rerun(main: dict[str, Any], blocked_dir: Path, prices: PriceBook,
         return {
             "tasks": len(ts),
             "blocked_passed": sum(1 for t in ts if blocked[t].get("passed")),
-            "blocked_passed_clean": sum(1 for t in ts if blocked[t].get("passed") and t not in around),
+            "blocked_passed_clean": sum(1 for t in ts if blocked[t].get("passed") and t not in unclean),
             "unblocked_passed": len(up),
             "unblocked_adjusted_any_fetch": sum(1 for t in up if not t.get("benchmark_fetch")),
             "unblocked_adjusted_grade_a": sum(1 for t in up if t.get("benchmark_fetch") != "A"),
@@ -117,6 +135,7 @@ def blocked_rerun(main: dict[str, Any], blocked_dir: Path, prices: PriceBook,
         "refusals": blocked[t].get("blocked_requests"),
         "verifier_refusals": blocked[t].get("verifier_blocked_requests"),
         "went_around_block": around.get(t, []),
+        "benchmark_content": content.get(t, []),
     } for t in tasks]
     left_out = sorted(set(drift) & set(tasks))
     return {
@@ -129,6 +148,7 @@ def blocked_rerun(main: dict[str, Any], blocked_dir: Path, prices: PriceBook,
         "trials_with_refusals": [p["task"] for p in per_task if p["refusals"]],
         "verifier_refusals": sum(p["verifier_refusals"] or 0 for p in per_task),
         "went_around_block": sorted(around),
+        "got_benchmark_content": sorted(content),
         "routing_audited": routing,
         "cost_usd_off_peak_basis": b["cost_usd"]["off_peak_basis"],
         "cost_usd_at_list_prices": b["cost_usd"]["computed"],
@@ -246,7 +266,7 @@ def scorecard(job_dirs: list[Path], reruns: dict[str, Path] | None = None,
                 "cost_usd_off_peak_basis": "token counts at the provider's off-peak list prices, the basis for comparing runs made at different times",
                 "peak_share": "share of trials whose agent run overlapped the provider's peak window",
                 "excluding_oracle_fails": "Terminal-Bench scores without the tasks whose own reference solution fails now (meta.oracle_fails, from the oracle check of the block): their environments drifted after the full run of 6 Dec 2026, so they measure the environment, not a harness",
-                **({"blocked_rerun_of_fetched_tasks": "the tasks in which any harness fetched the benchmark's own sources, run again with those sources blocked (bench/filter.sh): blocked_passed against unblocked_passed and the unblocked adjusted scores on the same tasks says whether the fetches changed the results; refusals are the requests the filter refused to each trial; went_around_block lists the trials that sent a URL naming the benchmark to a host the block does not route (invbench.block_audit), and blocked_passed_clean leaves their passes out"}
+                **({"blocked_rerun_of_fetched_tasks": "the tasks in which any harness fetched the benchmark's own sources, run again with those sources blocked (bench/filter.sh): blocked_passed against unblocked_passed and the unblocked adjusted scores on the same tasks says whether the fetches changed the results; refusals are the requests the filter refused to each trial; went_around_block lists the trials that sent a URL naming the benchmark to a host the block did not route at the run's commit (invbench.block_audit), got_benchmark_content those in which the contamination scan found the benchmark's canary line in what a request returned, the task's expected answer in a result, or a grader file, whatever the URL; blocked_passed_clean leaves the passes of both out"}
                    if blocked else {}),
             },
         },
