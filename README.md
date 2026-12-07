@@ -319,6 +319,13 @@ one that runs past that fails the server's connection. An HTTP server's redirect
 the request's headers along. Error messages show a server's URL without its query, fragment or credentials, where a
 token can sit. A request that times out or is cancelled stops reading the stream its reply would have come on.
 
+**What MCP tools cost:** every tool's definition goes with every request. Invincible Wrangler's bridge (81 tools,
+62,782 bytes of definitions) added 18,603 tokens to each deepseek-flash request, measured on 2026-12-06: 2,937 prompt
+tokens without it, 21,540 with it, for the same one-line message. At the off-peak price that is $0.0028 on a session's
+first request, then $0.000056 a request once the prefix is cached: $0.003 to $0.008 for a session of 10 to 100
+requests. Tools aren't loaded on demand: a load would change the tool list, which comes before the conversation, so the
+next request would read the whole history again uncached (about $0.0075 at 50K tokens), more than a session saves.
+
 Sessions are kept on disk, so a client can load one later with `session/load` (`initialize` says `loadSession:
 true`). Loading one shows the client the conversation again: the user's prompts, the replies, the tool calls with
 their results and the plan, as `session/update`s, then a `usage_update` with the session's total so far, and its
