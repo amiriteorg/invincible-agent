@@ -123,7 +123,13 @@ describe("the bash tool, for a command that isn't found", () => {
     assert.match(out, /: zzq-tool: command not found\n\[exit code 127\]\n\[command not found: zzq-tool: not on PATH; there is zzq-tool3\.\]$/);
   });
 
-  it("leaves the answer to a command_not_found_handle that gives one, and adds to one that only says not found", async () => {
+  it("leaves the answer to a command_not_found_handle that gives one, and adds to one that only says not found", async (t) => {
+    // bash calls the handle from version 4 on; macOS's /bin/bash is 3.2. Asked of the shell the tool runs commands in.
+    const major = Number(/^\d+/.exec(await bash('echo "${BASH_VERSINFO:-0}"'))?.[0] ?? 0);
+    if (major < 4) {
+      t.skip(major ? `the tool's shell is bash ${major}, and bash calls command_not_found_handle from version 4 on` : "the tool's shell isn't bash");
+      return;
+    }
     const handle = (says: string): string => `command_not_found_handle() { echo "${says}" >&2; return 127; }; `;
     assert.equal(
       await bash(`${onPath(`${bin}:${tools}`)}${handle("Command '$1' not found, but can be installed with: apt install $1")}zzq-tool`),
