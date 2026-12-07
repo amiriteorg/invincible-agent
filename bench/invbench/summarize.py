@@ -420,6 +420,8 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
             "passed_with_fetch": scan["passed_with_fetch"],
             "failed_with_fetch": scan["failed_with_fetch"],
             "mention_only": scan["mention_only"],
+            "looked_for_grader": scan["looked_for_grader"],
+            "found_grader_files": scan["found_grader_files"],
         },
         "trials": sorted(trials, key=lambda t: t["task"] or ""),
     }

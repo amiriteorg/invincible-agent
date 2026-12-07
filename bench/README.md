@@ -212,8 +212,20 @@ The rig shares Ultra with a production server and CI runners, so it:
 - keeps everything under `/srv/invincible-bench` (root, 700); Harbor runs with
   `HOME=/srv/invincible-bench/home` and `HARBOR_TELEMETRY=off`.
 
-**Cleaning up.** Harbor removes each task container when its trial ends. The images the rig
-pulled are listed in `/srv/invincible-bench/state/images.txt`; remove them with
+**Pins.** On 7 Dec 2026 at about 00:08 UTC something on Ultra outside the rig ran the equivalent
+of `docker image prune -a` and `docker builder prune`: every image no container used was
+removed, the rig's task images with them, and Harbor then pulled them again inside the trials'
+slots. An image a container uses is never pruned, a stopped container included, so the rig pins
+each image it pulls with a container it creates and never starts
+(`python -m invbench.pins pin IMAGE`, done by `setup-ultra.sh --prefetch-images` and
+`invbench.swebench images pull`): `ccpin-<hash>`, labelled `cc.invincible-bench.pin=1`, no CPU,
+no memory, an empty writable layer. Checked on Ultra: a prune limited to two throwaway images
+removed the unpinned one and kept the pinned one.
+
+**Cleaning up.** Harbor removes each task container when its trial ends. At the end of the
+bench work, remove the pins first: `docker rm $(docker ps -aq --filter label=cc.invincible-bench.pin=1)`
+(or `python -m invbench.pins unpin --all`). The images the rig pulled are listed in
+`/srv/invincible-bench/state/images.txt`; remove them with
 `sort -u /srv/invincible-bench/state/images.txt | xargs -r docker rmi`. Everything else is
 `/srv/invincible-bench`.
 
