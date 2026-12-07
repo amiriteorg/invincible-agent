@@ -223,6 +223,46 @@ def _never_started(res: dict[str, Any]) -> bool:
     )
 
 
+# The model provider refusing to serve, whatever the agent did: the account's balance ran out
+# (DeepSeek: HTTP 402 "Insufficient Balance", a billing_error; Droid logs error_code usage_limit).
+PROVIDER_REFUSED = re.compile(
+    r"Insufficient Balance|\"type\"\s*:\s*\"billing_error\"|\"error_code\"\s*:\s*\"usage_limit\""
+)
+AGENT_LOG_MAX = 20 * 1024 * 1024
+
+
+def _provider_refusal(trial_dir: Path, res: dict[str, Any]) -> str | None:
+    """The first line that shows the model provider refused the trial's requests, if any: in
+    Harbor's exception, the trial's log, or the agent's own logs (Droid writes it there)."""
+    texts = [(res.get("exception_info") or {}).get("exception_message") or ""]
+    for path in [trial_dir / "trial.log", *sorted((trial_dir / "agent").glob("*.jsonl")),
+                 *sorted((trial_dir / "agent").glob("*.txt"))]:
+        if path.is_file() and path.stat().st_size <= AGENT_LOG_MAX:
+            texts.append(path.read_text(encoding="utf-8", errors="replace"))
+    for text in texts:
+        m = PROVIDER_REFUSED.search(text)
+        if m:
+            line = text[text.rfind("\n", 0, m.start()) + 1 : text.find("\n", m.end()) % (len(text) + 1)]
+            return re.sub(r"\s+", " ", line).strip()[:160]
+    return None
+
+
+def provider_refused(job_dir: Path) -> list[dict[str, Any]]:
+    """Trials whose agent started but whose model provider refused to serve it (a billing refusal):
+    infrastructure, like a setup that never ran, so they can be re-run and swapped in."""
+    out = []
+    for trial_dir, res in _finished_trials(job_dir):
+        if _never_started(res) or _passed(res):
+            continue
+        cause = _provider_refusal(trial_dir, res)
+        if cause:
+            out.append({"task": res.get("task_name"), "trial": res.get("trial_name"),
+                        "exception": (res.get("exception_info") or {}).get("exception_type"),
+                        "started_at": (res.get("agent_execution") or {}).get("started_at"),
+                        "message": cause})
+    return out
+
+
 def never_started(job_dir: Path) -> list[dict[str, Any]]:
     """Trials whose agent never started (an exception, and no agent run), by task."""
     out = []
@@ -255,14 +295,25 @@ def infra(job_dirs: list[Path], exclude: set[str]) -> str:
     out = []
     for job_dir in job_dirs:
         rows = never_started(job_dir)
-        keep = [r for r in rows if r["task"] not in exclude]
+        refused = provider_refused(job_dir)
+        keep = [r for r in rows if r["task"] not in exclude] + [r for r in refused if r["task"] not in exclude]
         meta = {}
         if (job_dir / "invbench-run.json").is_file():
             meta = json.loads((job_dir / "invbench-run.json").read_text())
         out.append(f"### {job_dir.name}: {len(rows)} trials whose agent never started\n\n")
-        if not rows:
+        if refused:
+            out.append(f"{len(refused)} more trials started their agent, but the model provider refused to serve "
+                       "it (its balance ran out); infrastructure too, in the re-run line below:\n\n"
+                       "| Task | Exception | Agent started (UTC) | Cause |\n|---|---|---|---|\n")
+            for r in refused:
+                note = " (excluded)" if r["task"] in exclude else ""
+                out.append(f"| {r['task']}{note} | {r['exception']} | {r['started_at']} "
+                           f"| {r['message'].replace('|', '/')} |\n")
+            out.append("\n")
+        if not rows and not keep:
             continue
-        out.append("| Task | Failed at | Exception | Started (UTC) | Message |\n|---|---|---|---|---|\n")
+        if rows:
+            out.append("| Task | Failed at | Exception | Started (UTC) | Message |\n|---|---|---|---|---|\n")
         for r in rows:
             note = " (excluded)" if r["task"] in exclude else ""
             out.append(
@@ -292,6 +343,7 @@ def replace(main_job: Path, rerun_job: Path) -> dict[str, Any]:
     main = {res.get("task_name"): (d, res) for d, res in _finished_trials(main_job)}
     rerun = {res.get("task_name"): (d, res) for d, res in _finished_trials(rerun_job)}
     eligible = {t for t, (_, res) in main.items() if _never_started(res)}
+    eligible |= {r["task"] for r in provider_refused(main_job)}
     started = sorted(t for t in rerun if t not in eligible)
     if started:
         raise ValueError(

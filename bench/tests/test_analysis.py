@@ -168,5 +168,47 @@ class CasesTest(unittest.TestCase):
             self.assertIn("claude-code: 1 counted out by any fetch, 1 by grade A", out)
 
 
+class ProviderRefusedTest(unittest.TestCase):
+    """Trials whose model provider refused to serve them (402 Insufficient Balance) are infrastructure."""
+
+    def make(self, job, task, exc=None, msg="", droid_error=False, reward=0.0, started=True):
+        d = job / f"{task}__x"
+        (d / "agent").mkdir(parents=True)
+        res = {"task_name": task, "trial_name": f"{task}__x", "finished_at": "2026-12-07T00:00:00Z",
+               "agent_execution": {"started_at": "2026-12-06T23:40:00Z"} if started else None,
+               "exception_info": {"exception_type": exc, "exception_message": msg} if exc else None,
+               "verifier_result": {"rewards": {"reward": reward}}}
+        (d / "result.json").write_text(json.dumps(res))
+        if droid_error:
+            line = {"type": "error", "source": "cli", "error_code": "usage_limit",
+                    "message": '402 {"type":"error","error":{"type":"billing_error","message":"Insufficient Balance (request_id: x)"}}'}
+            (d / "agent" / "droid.jsonl").write_text(json.dumps(line) + "\n")
+
+    def test_refusals_found_and_rerunnable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            job = Path(tmp) / "tb2-x__terminus-2__deepseek-deepseek-flash__all"
+            job.mkdir()
+            (job / "invbench-run.json").write_text(json.dumps({"harness": "terminus-2", "model": "deepseek/deepseek-flash"}))
+            self.make(job, "fix-git", "APIError", "litellm.APIError: APIError: DeepseekException - Insufficient Balance (request_id: 1)")
+            self.make(job, "tune-mjcf", "NonZeroAgentExitCodeError", "Command failed (exit 1)", droid_error=True)
+            self.make(job, "regex-log", "AgentTimeoutError", "Agent execution timed out")      # the agent's own failure
+            self.make(job, "bn-fit-modify", reward=1.0)
+            rows = analysis.provider_refused(job)
+            self.assertEqual(sorted(r["task"] for r in rows), ["fix-git", "tune-mjcf"])
+            report = analysis.infra([job], set())
+            self.assertIn("2 more trials started their agent, but the model provider refused", report)
+            self.assertIn("--task fix-git --task tune-mjcf --job-name", report)
+            # A re-run of exactly those swaps in; one of a task the agent itself failed is refused.
+            rerun = Path(tmp) / "tb2-x-infra__terminus-2__deepseek-deepseek-flash__named2"
+            rerun.mkdir()
+            self.make(rerun, "fix-git", reward=1.0)
+            self.make(rerun, "tune-mjcf", reward=0.0)
+            r = analysis.replace(job, rerun)
+            self.assertEqual((r["measured"]["passed"], r["with_reruns"]["passed"]), (1, 2))
+            self.make(rerun, "regex-log", reward=1.0)
+            with self.assertRaises(ValueError):
+                analysis.replace(job, rerun)
+
+
 if __name__ == "__main__":
     unittest.main()
