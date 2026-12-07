@@ -297,7 +297,8 @@ holds results (one agent found it through its own package's metadata). It routes
 patch downloads included), the other code forges (GitLab, Gitee, Codeberg, Bitbucket), Hugging Face
 (`hf.co` and its dataset viewer, `datasets-server.huggingface.co`, included), Kaggle, the CDNs,
 fetch proxies, GitHub mirrors and archives agents used to reach those files (jsDelivr, r.jina.ai,
-cdn.statically.io, ghproxy.net, githack) and their like (the Wayback Machine), and sites that
+cdn.statically.io, ghproxy.net and ghproxy.com, githack, kkgithub.com, bgithub.xyz, gitclone.com,
+xget.net) and their like (the Wayback Machine), PyPI (the benchmark's own package), and sites that
 republish the tasks (marginlab.ai, spylab.ai). Code search (grep.app, Sourcegraph, s.jina.ai, searchcode),
 Software Heritage's archive and GitHub's own search are refused outright: a search's results carry
 the text of issues and pull requests about the tasks whatever the query names. Both gaps showed in
