@@ -80,17 +80,25 @@ class BlockLog(BaseJobPlugin):
         self.lookup_tries = max(1, int(lookup_tries))
         self.lookup_wait_sec = float(lookup_wait_sec)
         self._trials: dict[str, tuple[str, str]] = {}
+        self._since: dict[str, str] = {}
         self._job_dir: Path | None = None
 
     async def on_job_start(self, job: "Job") -> None:
         self._job_dir = Path(job.job_dir)
         job.on_environment_started(self._environment_started)
+        job.on_agent_started(self._agent_started)
         job.on_trial_ended(self._trial_ended)
 
     async def _environment_started(self, event: "TrialHookEvent") -> None:
-        since = _now()
-        # Compose can report the environment started a moment before Docker lists the container
-        # on the filter network (seen once in a blocked run): look again for up to ~30 s.
+        # Harbor fires this when it starts setting the environment up, before the container is
+        # built and started (pulling or building an image can take minutes), so only the time is
+        # taken here; the address is looked up once the agent starts.
+        self._since[event.trial_name] = _now()
+
+    async def _agent_started(self, event: "TrialHookEvent") -> None:
+        since = self._since.pop(event.trial_name, None) or _now()
+        # The container is up by now; look again for a while in case Docker lists it on the
+        # filter network a moment late.
         address = None
         for attempt in range(self.lookup_tries):
             address = await asyncio.to_thread(container_address, event.trial_name, self.network)
