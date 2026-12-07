@@ -5,7 +5,8 @@ copy of it, and the verifier changes the repository before it runs the tests (it
 patches the test files), so this plugin takes the diff when the agent's run ends, before the
 verifier starts:
 
-- when the environment starts, it records the repository's HEAD (``git rev-parse HEAD``);
+- when the agent's run starts, it records the repository's HEAD (``git rev-parse HEAD``) (not at
+  Harbor's environment-started hook, which fires before the container is built and started);
 - when the agent's run ends, it writes ``<trial dir>/final-patch.diff``: the working tree against
   that HEAD (so commits the agent made count), plus every new untracked file as an addition, and
   adds a line to ``<job dir>/final-patches.jsonl``.
@@ -96,11 +97,11 @@ class FinalPatch(BaseJobPlugin):
 
     async def on_job_start(self, job: "Job") -> None:
         self._job_dir = Path(job.job_dir)
-        job.on_environment_started(self._environment_started)
+        job.on_agent_started(self._agent_started)
         job.on_agent_ended(self._agent_ended)
         job.on_verification_started(self._agent_ended)   # whichever comes first; once per trial
 
-    async def _environment_started(self, event: "TrialHookEvent") -> None:
+    async def _agent_started(self, event: "TrialHookEvent") -> None:
         for _ in range(self.lookup_tries):
             container = await asyncio.to_thread(main_container, event.trial_name)
             if container:
