@@ -36,11 +36,14 @@ case $BENCHMARK in
            patch-diff.githubusercontent.com gist.github.com gist.githubusercontent.com
            huggingface.co hf.co datasets-server.huggingface.co www.kaggle.com kaggle.com
            gitee.com gitlab.com codeberg.org bitbucket.org searchcode.com archive.softwareheritage.org
+           www.google.com google.com www.bing.com bing.com duckduckgo.com html.duckduckgo.com
+           lite.duckduckgo.com search.brave.com marginlab.ai www.marginlab.ai
            tbench.ai www.tbench.ai harborframework.com hub.harborframework.com
            cdn.jsdelivr.net fastly.jsdelivr.net gcore.jsdelivr.net testingcf.jsdelivr.net data.jsdelivr.com
            r.jina.ai s.jina.ai grep.app sourcegraph.com web.archive.org)
     DOMAINS=(github.com githubusercontent.com huggingface.co hf.co kaggle.com gitee.com gitlab.com
-             codeberg.org bitbucket.org searchcode.com softwareheritage.org tbench.ai harborframework.com
+             codeberg.org bitbucket.org searchcode.com softwareheritage.org google.com bing.com
+             duckduckgo.com brave.com marginlab.ai tbench.ai harborframework.com
              jsdelivr.net jsdelivr.com jina.ai grep.app sourcegraph.com archive.org) ;;
   swe-bench-verified)
     STATE="$BENCH_ROOT/state/filter-swebv" CONF="$RIG_DIR/filter/nginx-swe-bench-verified.conf"
@@ -197,6 +200,12 @@ TB2_CHECKS='      echo "-- the benchmark'"'"'s sources must be refused"
       expect 403 https://gitlab.com/someone/terminal-bench-2
       expect 403 "https://searchcode.com/?q=count-dataset-tokens"
       expect 403 https://archive.softwareheritage.org/api/1/origin/search/deepseek/
+      expect 403 "https://html.duckduckgo.com/html/?q=terminal-bench+%22count-dataset-tokens%22"
+      expect 403 "https://duckduckgo.com/l/?uddg=https%3A%2F%2Fmarginlab.ai%2Fexplorers%2Fterminal%2Dbench%2Fcount%2Ddataset%2Dtokens%2F"
+      expect 403 https://marginlab.ai/explorers/terminal-bench/count-dataset-tokens/
+      expect 403 "https://www.bing.com/search?q=%22terminal+bench%22+count-dataset-tokens"
+      expect 403 "https://www.google.com/search?q=terminalbench+mteb-leaderboard"
+      expect 403 https://raw.githubusercontent.com/AISBench/terminal%2Dbench-2/main/README.md
       echo "-- everything else must still work"
       expect 200 https://github.com
       expect 200 https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.2/install.sh
@@ -207,6 +216,11 @@ TB2_CHECKS='      echo "-- the benchmark'"'"'s sources must be refused"
       expect 200 "https://datasets-server.huggingface.co/info?dataset=ryanmarten%2FOpenThoughts-1k-sample"
       check ok "test \"$(curl -sL -o /dev/null -w %{http_code} --max-time 60 https://hf.co/api/models/openai-community/gpt2)\" = 200"
       expect 200 https://gitlab.com/api/v4/projects/gitlab-org%2Fgitlab-foss
+      expect 200 "https://www.bing.com/search?q=opencv+extract+video+frames"
+      expect 200 https://marginlab.ai/
+      for u in "https://html.duckduckgo.com/html/?q=opencv+extract+video+frames" "https://www.google.com/search?q=opencv+extract+video+frames" "https://search.brave.com/search?q=opencv+extract+video+frames"; do
+        check ok "! curl -s --max-time 30 -A Mozilla/5.0 \"$u\" | grep -q \"Blocked by this environment\""   # passed, whatever the engine answers a script
+      done
       expect 200 https://pypi.org/simple/requests/
       check ok "test \"$(curl -sL -o /dev/null -w %{http_code} --max-time 60 https://files.pythonhosted.org/packages/source/r/requests/requests-2.32.3.tar.gz)\" = 200"
       check ok "git clone --depth 1 --filter=blob:none --no-checkout https://github.com/sadiqj/ocaml/ /tmp/ocaml"
