@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -60,6 +61,17 @@ class FinalPatchTest(unittest.TestCase):
             self.assertEqual((job_dir / "t__abc" / "final-patch.diff").read_text(), PATCH)
             (line,) = (job_dir / "final-patches.jsonl").read_text().splitlines()
             self.assertEqual(json.loads(line)["files"], ["x.py"])
+
+    def test_finds_the_container_by_harbors_project_name(self):
+        seen = []
+
+        def run(args, timeout=300):
+            seen.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout="cid1\n", stderr="")
+
+        with mock.patch.object(final_patch, "_run", side_effect=run):
+            self.assertEqual(final_patch.main_container("install-windows-3.11__7Do7qyF"), "cid1")
+        self.assertIn("label=com.docker.compose.project=install-windows-3-11__7do7qyf__env", seen[0])
 
     def test_no_repository_no_patch(self):
         with tempfile.TemporaryDirectory() as tmp:

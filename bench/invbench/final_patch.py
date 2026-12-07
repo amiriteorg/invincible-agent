@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 
 from harbor.models.job.plugin import BaseJobPlugin
 
+from invbench.block_log import compose_project
 from invbench.swebench import PATCH_SCRIPT   # Harbor-free, so it is tested without Harbor
 
 if TYPE_CHECKING:
@@ -51,9 +52,9 @@ def _run(args: list[str], timeout: int = 300) -> subprocess.CompletedProcess:
 
 
 def main_container(trial_name: str) -> str | None:
-    """The trial's main container (Harbor names the compose project ``<trial, lowercased>__env``)."""
+    """The trial's main container, by its Compose project as Harbor names it (``compose_project``)."""
     done = _run(["docker", "ps", "-q",
-                 "--filter", f"label=com.docker.compose.project={trial_name.lower()}__env",
+                 "--filter", f"label=com.docker.compose.project={compose_project(trial_name)}",
                  "--filter", "label=com.docker.compose.service=main"], timeout=60)
     ids = done.stdout.split() if done.returncode == 0 else []
     return ids[0] if ids else None
