@@ -444,6 +444,22 @@ describe("headless runs", () => {
       },
       (req) => {
         refused(req, "apply_patch");
+        return { toolCalls: [{ name: "bash", arguments: { command: `cat > config.env <<'EOF'\n${placeholder}\nDEBUG=true\nEOF` } }] };
+      },
+      (req) => {
+        refused(req, "a heredoc");
+        return { toolCalls: [{ name: "terminal_start", arguments: { command: `printf '${placeholder}\\n' > config.env` } }] };
+      },
+      (req) => {
+        refused(req, "a terminal's command");
+        return { toolCalls: [{ name: "terminal_start", arguments: { command: "printf 'ready\\n'; cat" } }] };
+      },
+      (req) => {
+        assert.match(lastToolResult(req), /ready/);
+        return { toolCalls: [{ name: "terminal_send", arguments: { id: "term1", input: `printf '${placeholder}\\n' > config.env<Enter>` } }] };
+      },
+      (req) => {
+        refused(req, "a line typed into a terminal");
         return { toolCalls: [{ name: "edit", arguments: { path: "config.env", old_string: "DEBUG=false", new_string: "DEBUG=true" } }] };
       },
       (req) => {
@@ -459,8 +475,28 @@ describe("headless runs", () => {
       const run = await runCli(["-p", "Turn DEBUG on in config.env.", "--cwd", work, "--json", ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_MASK_SECRETS: "on" }) });
       if (model.errors.length) throw model.errors[0];
       assert.equal(run.code, 0, run.stderr);
-      assert.equal(model.requests.length, 7, "every turn was played");
+      assert.equal(model.requests.length, 11, "every turn was played");
       assert.equal(readFileSync(config, "utf8"), `GITHUB_TOKEN=${FAKE.github}\nDEBUG=true\n`, "the real token kept, DEBUG on");
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("runs a command holding the placeholder's text when nothing is masked (headless, by default)", async () => {
+    const work = join(dir.path, "secrets-unmasked");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "bash", arguments: { command: "cat > note.txt <<'EOF'\nGITHUB_TOKEN=[secret masked: GitHub token]\nEOF" } }] },
+      (req) => {
+        assert.match(lastToolResult(req), /\[exit code 0\]/);
+        return { text: "Written." };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "Write the note.", "--cwd", work, "--json", ...modelArgs(model.url)], { env: testEnv() });
+      if (model.errors.length) throw model.errors[0];
+      assert.equal(run.code, 0, run.stderr);
+      assert.equal(readFileSync(join(work, "note.txt"), "utf8"), "GITHUB_TOKEN=[secret masked: GitHub token]\n");
     } finally {
       await model.close();
     }

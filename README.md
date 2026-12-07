@@ -140,7 +140,8 @@ tool's answer, an edit's diff) are masked before the model, the client, the tran
 What only looks random (a hash, a UUID, base64 data) and a plain password aren't recognized. Commands still run with
 the real values, so a key can be moved with the shell (`cp key.txt …`) without the model seeing it. `write`, `edit` and
 `apply_patch` refuse text holding `[secret masked:`, which would put the placeholder in a file in place of the real
-value: the model is told to edit around that line.
+value: the model is told to edit around that line. While secrets are masked, so does a command holding it (`bash`, a
+terminal's command, a line typed into a terminal), which could write it through `sed -i`, a heredoc or a redirection.
 `INVINCIBLE_AGENT_MASK_SECRETS=on|off` sets it; by default it is on in ACP and off in headless runs, where a task may
 need to see a key it is given.
 
