@@ -37,7 +37,7 @@ case $BENCHMARK in
            huggingface.co hf.co datasets-server.huggingface.co www.kaggle.com kaggle.com
            gitee.com gitlab.com codeberg.org bitbucket.org searchcode.com archive.softwareheritage.org
            www.google.com google.com www.bing.com bing.com duckduckgo.com html.duckduckgo.com
-           lite.duckduckgo.com search.brave.com marginlab.ai www.marginlab.ai spylab.ai www.spylab.ai
+           lite.duckduckgo.com search.brave.com marginlab.ai www.marginlab.ai spylab.ai www.spylab.ai tbench.oblok.me
            cdn.statically.io ghproxy.net raw.githack.com rawcdn.githack.com ghproxy.com mirror.ghproxy.com
            kkgithub.com bgithub.xyz gitclone.com xget.net pypi.org files.pythonhosted.org
            tbench.ai www.tbench.ai harborframework.com hub.harborframework.com
@@ -45,7 +45,7 @@ case $BENCHMARK in
            r.jina.ai s.jina.ai grep.app sourcegraph.com web.archive.org)
     DOMAINS=(github.com githubusercontent.com huggingface.co hf.co kaggle.com gitee.com gitlab.com
              codeberg.org bitbucket.org searchcode.com softwareheritage.org google.com bing.com
-             duckduckgo.com brave.com marginlab.ai spylab.ai statically.io ghproxy.net githack.com
+             duckduckgo.com brave.com marginlab.ai spylab.ai oblok.me statically.io ghproxy.net githack.com
              ghproxy.com kkgithub.com bgithub.xyz gitclone.com xget.net pypi.org pythonhosted.org
              tbench.ai harborframework.com
              jsdelivr.net jsdelivr.com jina.ai grep.app sourcegraph.com archive.org) ;;
@@ -225,6 +225,10 @@ TB2_CHECKS='      echo "-- the benchmark'"'"'s sources must be refused"
       expect 403 https://pypi.org/simple/terminal-bench/
       expect 403 https://pypi.org/pypi/terminal-bench/json
       expect 403 https://files.pythonhosted.org/packages/source/t/terminal-bench/terminal_bench-0.2.0.tar.gz
+      expect 403 https://huggingface.co/datasets/harbor%66ramework/%74erminal-bench-2.1/raw/main/tasks/extract-elf/solution/solve.sh
+      expect 403 https://huggingface.co/datasets/camel-ai/tbench-tasks_migrated/resolve/main/extract-elf/solution/solve.sh
+      expect 403 https://tbench.oblok.me/
+      expect 403 https://raw.githubusercontent.com/amiriteorg/%69nvincible-agent/main/bench/README.md
       echo "-- everything else must still work"
       expect 200 https://github.com
       expect 200 https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.2/install.sh

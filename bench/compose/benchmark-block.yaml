@@ -54,6 +54,7 @@ services:
       - "www.marginlab.ai:172.31.240.2"
       - "spylab.ai:172.31.240.2"
       - "www.spylab.ai:172.31.240.2"
+      - "tbench.oblok.me:172.31.240.2"
       - "cdn.statically.io:172.31.240.2"
       - "ghproxy.net:172.31.240.2"
       - "raw.githack.com:172.31.240.2"

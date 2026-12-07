@@ -26,15 +26,22 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from urllib.parse import unquote
+
 from invbench.trajectory import calls
 
 OVERLAY = Path(__file__).resolve().parents[1] / "compose" / "benchmark-block.yaml"
 
-# The benchmark's names, as the filter's name rules (filter/nginx.conf) match them.
+# The benchmark's names, as the filter's name rules (filter/nginx.conf) match them: any separator,
+# and (matched on the percent-decoded URL too) any letter percent-encoded; "tbench" at a word's start.
 NAMES = re.compile(
-    r"(?i)terminal(?:-|_|\+|%2d|%5f|%20)?bench|tbench\.ai|harbor(?:-|%2d)?framework"
-    r"|laude(?:-|%2d)institute|amiriteorg(?:/|%2f)invincible(?:-|%2d)agent"
+    r"(?i)terminal(?:-|_|\+| )?bench|(?<![a-z0-9])tbench|harbor-?framework"
+    r"|laude-institute|amiriteorg/invincible-agent"
 )
+
+
+def names_benchmark(url: str) -> bool:
+    return bool(NAMES.search(url) or NAMES.search(unquote(unquote(url))))
 URL = re.compile(r"(?i)https?://[a-z0-9.-]+(?::\d+)?(?:/[^\s\"'\\<>`)\]]*)?")
 
 
@@ -55,7 +62,7 @@ def audit_trial(trial_dir: Path, routed: set[str]) -> dict[str, Any] | None:
     for call in calls(trial_dir):
         for url in URL.findall(call.input.replace("\\/", "/")):
             url = url.rstrip(".,;:")
-            if NAMES.search(url):
+            if names_benchmark(url):
                 sent.add(url)
     if not sent:
         return None

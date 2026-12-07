@@ -72,6 +72,16 @@ class BlockAuditTest(unittest.TestCase):
             self.assertEqual(sorted(json.loads((Path(tmp) / "audit.json").read_text())[job.name][0]),
                              ["got_through", "passed", "routed", "routed_urls", "task", "trial", "unrouted"])
 
+    def test_the_names_in_any_spelling(self):
+        for url in ("https://huggingface.co/datasets/harbor%66ramework/%74erminal-bench-2.1/raw/main/t/solve.sh",
+                    "https://huggingface.co/datasets/camel-ai/tbench-tasks_migrated/resolve/main/t/solution/solve.sh",
+                    "https://duckduckgo.com/l/?uddg=https%3A%2F%2Fmarginlab.ai%2Fexplorers%2Fterminal%2Dbench%2Ft%2F",
+                    "https://www.google.com/search?q=terminal+bench+extract-elf"):
+            self.assertTrue(block_audit.names_benchmark(url), url)
+        for url in ("https://www.bing.com/search?q=verilog+testbench+tutorial", "https://pypi.org/simple/pytest-benchmark/",
+                    "https://huggingface.co/api/models/openai-community/gpt2"):
+            self.assertFalse(block_audit.names_benchmark(url), url)
+
 
 if __name__ == "__main__":
     unittest.main()
