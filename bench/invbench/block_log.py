@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -43,12 +44,23 @@ def _docker(*args: str, timeout: int = 60) -> str:
     return done.stdout if done.returncode == 0 else ""
 
 
+def compose_project(trial_name: str) -> str:
+    """The trial environment's Compose project name, as Harbor 0.28 makes it from ``<trial>__env``
+    (``_sanitize_docker_compose_project_name``): lowercased, a leading character that is not a
+    letter or digit prefixed with 0, and any character but a-z, 0-9, _ and - made a dash. So
+    install-windows-3.11's project is ``install-windows-3-11__<id>__env``; looking it up by the plain
+    lowercased name missed it in every blocked run."""
+    name = f"{trial_name}__env".lower()
+    if not re.match(r"^[a-z0-9]", name):
+        name = "0" + name
+    return re.sub(r"[^a-z0-9_-]", "-", name)
+
+
 def container_address(trial_name: str, network: str = NETWORK) -> str | None:
-    """The trial's main container's address on the filter network (Harbor names the compose
-    project ``<trial name, lowercased>__env``)."""
+    """The trial's main container's address on the given filter network."""
     ids = _docker(
         "ps", "-q",
-        "--filter", f"label=com.docker.compose.project={trial_name.lower()}__env",
+        "--filter", f"label=com.docker.compose.project={compose_project(trial_name)}",
         "--filter", "label=com.docker.compose.service=main",
     ).split()
     for cid in ids:

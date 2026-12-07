@@ -98,6 +98,23 @@ class BlockLogTest(unittest.TestCase):
             self.assertEqual(addr.call_args.args, ("x__abc", "invbench-filter-swebv-net"))
             self.assertEqual(docker.call_args.args[-1], "invbench-filter-swebv")
 
+    def test_compose_project_is_harbors(self):
+        from harbor.environments.docker.docker import _sanitize_docker_compose_project_name as harbors
+        for trial in ("install-windows-3.11__7Do7qyF", "hello-world__bZZeEkw", "_odd__x", "fix-git__AbC123"):
+            self.assertEqual(block_log.compose_project(trial), harbors(f"{trial}__env"))
+        self.assertEqual(block_log.compose_project("install-windows-3.11__7Do7qyF"), "install-windows-3-11__7do7qyf__env")
+
+    def test_lookup_finds_a_task_name_with_a_dot(self):
+        seen = []
+
+        def docker(*args, **kwargs):
+            seen.append(args)
+            return "cid1" if args[0] == "ps" else "172.31.240.9"
+
+        with mock.patch.object(block_log, "_docker", side_effect=docker):
+            self.assertEqual(block_log.container_address("install-windows-3.11__7Do7qyF"), "172.31.240.9")
+        self.assertIn("label=com.docker.compose.project=install-windows-3-11__7do7qyf__env", seen[0])
+
     def test_environment_start_only_takes_the_time(self):
         """Harbor fires environment-start before the container exists; the lookup waits for agent-start."""
         with tempfile.TemporaryDirectory() as tmp:
