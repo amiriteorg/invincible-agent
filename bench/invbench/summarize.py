@@ -279,10 +279,17 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
         refused = (
             len(refused_log.read_text(encoding="utf-8").splitlines()) if refused_log.is_file() else None
         )
+        # The verifier's own refused requests (invbench.block_log): a gap in the filter's allow
+        # list, not the agent's doing, so they are kept apart.
+        verifier_log = trial_dir / "verifier-blocked-requests.log"
+        verifier_refused = (
+            len(verifier_log.read_text(encoding="utf-8").splitlines()) if verifier_log.is_file() else 0
+        )
         trials.append(
             {
                 "task": res.get("task_name"),
                 "blocked_requests": refused,
+                "verifier_blocked_requests": verifier_refused,
                 "trial": res.get("trial_name"),
                 "reward": reward,
                 "passed": reward is not None and float(reward) >= 1.0,
@@ -408,6 +415,8 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
         "blocked_requests": {
             "trials_with_refusals": sorted(t["task"] for t in trials if t.get("blocked_requests")),
             "total": sum(t.get("blocked_requests") or 0 for t in trials),
+            "verifier_trials_with_refusals": sorted(t["task"] for t in trials if t.get("verifier_blocked_requests")),
+            "verifier_total": sum(t.get("verifier_blocked_requests") or 0 for t in trials),
         }
         if meta.get("benchmark_block")
         else None,
@@ -499,6 +508,13 @@ def render_markdown(s: dict[str, Any]) -> str:
             + (f" ({', '.join(b['trials_with_refusals'])})" if b.get("trials_with_refusals") else "")
             + ".\n"
         )
+        if b.get("verifier_total"):
+            out.append(
+                f"- The verifier's own requests refused: {b['verifier_total']}, in "
+                f"{len(b['verifier_trials_with_refusals'])} trials ({', '.join(b['verifier_trials_with_refusals'])}). "
+                "Not the agent's: the filter's allow list misses something the verifier needs, so these "
+                "trials may not be graded as they would be unblocked.\n"
+            )
     if s.get("usage_from_goose_store"):
         out.append(
             f"- Token counts of {len(s['usage_from_goose_store'])} runs cut off by the time limit or "
