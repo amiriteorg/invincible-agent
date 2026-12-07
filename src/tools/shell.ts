@@ -15,7 +15,7 @@
  * `run_in_background` jobs run the same way, detached, their output to a log read with `bash_output`.
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, fstatSync, mkdtempSync, openSync, readSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanTerminalOutput, collapseRepeatedLines, formatInt, truncateMiddle } from "../util/text.ts";
@@ -33,9 +33,14 @@ export interface ShellOptions {
   passEnv?: readonly string[];
   /** Characters of output kept for the model (head and tail). */
   maxOutputChars?: number;
+  /** Bytes of whole outputs kept on disk at most (outputs too long to show): the oldest go first. */
+  maxKeptBytes?: number;
   /** The shell to use; found on PATH when not given (bash, else sh). */
   shell?: string;
 }
+
+/** Bytes of whole outputs a session keeps on disk at most, by default. */
+const MAX_KEPT_BYTES = 256 * 1024 * 1024;
 
 /** Bytes of output a command may write before it is stopped. */
 export const MAX_COMMAND_OUTPUT = 200 * 1024 * 1024;
@@ -136,6 +141,11 @@ let detected: { path: string; bash: boolean } | null = null;
 
 export class ShellSession {
   readonly dir: string;
+  /**
+   * Where the output of commands and jobs is written, and the whole of an output too long to show is kept: the file
+   * tools read it without asking (it is the model's own output). Its real path, inside `dir`.
+   */
+  readonly outputsDir: string;
   private readonly statePath: string;
   private readonly shellPath: string;
   private readonly bash: boolean;
@@ -146,6 +156,10 @@ export class ShellSession {
   private cwdNow: string;
   private readonly root: string;
   private counter = 0;
+  private readonly maxKeptBytes: number;
+  /** The whole outputs kept, oldest first, and their bytes. */
+  private readonly kept: { path: string; bytes: number }[] = [];
+  private keptBytes = 0;
   private running: { child: ChildProcess; kill: () => void } | null = null;
   private readonly jobs = new Map<string, BackgroundJob>();
   private disposed = false;
@@ -154,6 +168,7 @@ export class ShellSession {
     this.root = options.cwd;
     this.cwdNow = options.cwd;
     this.maxOutputChars = options.maxOutputChars ?? 16_000;
+    this.maxKeptBytes = options.maxKeptBytes ?? MAX_KEPT_BYTES;
     if (options.shell) {
       this.shellPath = options.shell;
       this.bash = /bash/.test(options.shell);
@@ -163,6 +178,8 @@ export class ShellSession {
       this.bash = detected.bash;
     }
     this.dir = mkdtempSync(join(tmpdir(), "invincible-agent-"));
+    this.outputsDir = join(realpathSync(this.dir), "outputs");
+    mkdirSync(this.outputsDir);
     this.statePath = join(this.dir, "state.sh");
     const hidden = new Set(options.hideEnv ?? []);
     const hiddenValues = new Set((options.hideValues ?? []).filter((v) => v.length >= 8));
@@ -298,7 +315,7 @@ export class ShellSession {
     if (this.disposed) throw new Error("the shell was closed");
     const n = ++this.counter;
     const scriptPath = join(this.dir, `cmd-${n}.sh`);
-    const logPath = join(this.dir, `out-${n}.log`);
+    const logPath = join(this.outputsDir, `command-${n}.log`);
     const detachedMark = options.detachAfterMs !== undefined ? join(this.dir, `cmd-${n}.detached`) : undefined;
     writeFileSync(scriptPath, this.script(command, true, detachedMark));
     // Append mode, as for a job: if the command goes on in the background, its log may be emptied under it.
@@ -392,7 +409,7 @@ export class ShellSession {
       });
       this.jobs.set(job.id, job);
       this.watchJobs();
-      const read = readOutput(logPath, this.maxOutputChars);
+      const read = readOutput(logPath, this.maxOutputChars, 0, logPath);
       job.shown = read.bytes;
       return {
         output: read.text,
@@ -420,9 +437,11 @@ export class ShellSession {
     // that was killed keeps its SIGKILL timer while anything of its group is left.
     const leftRunning = !timedOut && !cancelled && !flooded && groupAlive();
     if (hardKill && !groupAlive()) clearTimeout(hardKill);
-    const read = readOutput(logPath, this.maxOutputChars);
+    // Cut to its head and tail, its output is kept whole and named; shown whole, its log goes.
+    const read = readOutput(logPath, this.maxOutputChars, 0, leftRunning ? undefined : logPath);
     rmSync(scriptPath, { force: true });
-    if (!leftRunning) rmSync(logPath, { force: true });
+    if (!leftRunning && !read.truncated) rmSync(logPath, { force: true });
+    else if (!leftRunning) this.keep(logPath);
     if (!timedOut && !cancelled && !flooded) this.cwdNow = this.readCwd();
     return {
       output: error ? `The shell could not start: ${error.message}${read.text ? `\n${read.text}` : ""}` : read.text,
@@ -445,7 +464,7 @@ export class ShellSession {
     const n = ++this.counter;
     const id = `bg${this.jobs.size + 1}`;
     const scriptPath = join(this.dir, `bg-${n}.sh`);
-    const logPath = join(this.dir, `${id}.log`);
+    const logPath = join(this.outputsDir, `${id}.log`);
     writeFileSync(scriptPath, this.script(command, false));
     // Append mode, so the log can be emptied under a job that keeps writing.
     const fd = openSync(logPath, "a");
@@ -522,6 +541,31 @@ export class ShellSession {
     return [...this.jobs.values()];
   }
 
+  /** Keeps a text whole in the outputs folder (a tool's output too long to show the model) and returns its path. */
+  keepOutput(text: string): string {
+    const path = join(this.outputsDir, `output-${++this.counter}.txt`);
+    writeFileSync(path, text);
+    this.keep(path);
+    return path;
+  }
+
+  /** Counts a whole output kept on disk, and removes the oldest while they hold more than maxKeptBytes (never the last). */
+  private keep(path: string): void {
+    let bytes: number;
+    try {
+      bytes = statSync(path).size;
+    } catch {
+      return;
+    }
+    this.kept.push({ path, bytes });
+    this.keptBytes += bytes;
+    while (this.keptBytes > this.maxKeptBytes && this.kept.length > 1) {
+      const oldest = this.kept.shift()!;
+      rmSync(oldest.path, { force: true });
+      this.keptBytes -= oldest.bytes;
+    }
+  }
+
   /** New output of a background job since it was last read, waiting up to `waitMs` for it to finish. */
   async readJob(job: BackgroundJob, waitMs: number, signal?: AbortSignal): Promise<{ output: string; bytes: number; truncated: boolean }> {
     if (!job.done && waitMs > 0) {
@@ -540,7 +584,7 @@ export class ShellSession {
         }),
       ]);
     }
-    const read = readOutput(job.logPath, this.maxOutputChars, job.shown);
+    const read = readOutput(job.logPath, this.maxOutputChars, job.shown, job.logPath);
     job.shown += read.bytes;
     const emptied = job.logEmptied ? `[the job's log passed ${MAX_JOB_LOG / 1024 / 1024} MB and was emptied; older output is gone]\n` : "";
     job.logEmptied = false;
@@ -604,7 +648,7 @@ function unquoteShell(s: string): string {
  * A file's output from byte `from` on, for the model: cleaned of terminal codes, repeated lines collapsed, and cut
  * to its head and tail if long. Of a large file only the head and the tail are read from disk.
  */
-export function readOutput(path: string, maxChars: number, from = 0): { text: string; bytes: number; truncated: boolean } {
+export function readOutput(path: string, maxChars: number, from = 0, keptAt?: string): { text: string; bytes: number; truncated: boolean } {
   let fd: number;
   try {
     fd = openSync(path, "r");
@@ -619,7 +663,7 @@ export function readOutput(path: string, maxChars: number, from = 0): { text: st
     if (total <= window * 2) {
       const buf = Buffer.alloc(total);
       readSync(fd, buf, 0, total, from);
-      const kept = truncateMiddle(clean(buf), maxChars);
+      const kept = truncateMiddle(clean(buf), maxChars, keptAt);
       return { text: kept.text, bytes: total, truncated: kept.truncated };
     }
     const headBuf = Buffer.alloc(window);
@@ -634,7 +678,9 @@ export function readOutput(path: string, maxChars: number, from = 0): { text: st
     const tailBreak = tail.indexOf("\n");
     if (tailBreak !== -1 && tailBreak < half * 0.2) tail = tail.slice(tailBreak + 1);
     const omitted = total - Buffer.byteLength(head) - Buffer.byteLength(tail);
-    const note = `[... about ${formatInt(omitted)} bytes omitted from the middle; the output was ${formatInt(total)} bytes in total ...]`;
+    const note = keptAt
+      ? `[... about ${formatInt(omitted)} bytes not shown here. The whole output, ${formatInt(total)} bytes as the command wrote it, is in ${keptAt}: read it with read (offset and limit) or search it with grep.]`
+      : `[... about ${formatInt(omitted)} bytes omitted from the middle; the output was ${formatInt(total)} bytes in total ...]`;
     return { text: `${head}${head.endsWith("\n") ? "" : "\n"}${note}\n${tail}`, bytes: total, truncated: true };
   } finally {
     closeSync(fd);

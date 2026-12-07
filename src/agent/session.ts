@@ -132,6 +132,7 @@ export const usageTotals = (u: Usage): UsageTotals => ({
   reasoning_tokens: u.reasoningTokens,
 });
 
+/** A tool result the model gets whole; a longer one, its head and tail, the whole of it in a file it can read. */
 const RESULT_CAP = 40_000;
 
 /** A call's result in a snapshot taken before it ended: if the agent stops then, that is what the model will read. */
@@ -727,7 +728,7 @@ export class AgentSession {
       const masked = (d: NonNullable<ToolResult["diff"]>) => ({ ...d, oldText: d.oldText === null ? null : mask(d.oldText), newText: mask(d.newText) });
       result = { ...result, content: mask(result.content), ...(result.diff ? { diff: masked(result.diff) } : {}), ...(result.diffs ? { diffs: result.diffs.map(masked) } : {}) };
     }
-    let content = truncateMiddle(result.content, RESULT_CAP).text;
+    let content = this.fitted(result.content);
     // The same call with the same result, again and again: say so, so the model tries something else.
     const signature = `${name}\u0000${p.canonicalArgs}\u0000${content}`;
     if (signature === this.lastSignature) this.repeats++;
@@ -758,6 +759,22 @@ export class AgentSession {
   }
 
   private lastSignature = "";
+
+  /**
+   * A result as the model gets it: whole up to RESULT_CAP; longer, its head and tail, with the whole of it in a file
+   * in the shell's scratch folder (outside the work folder, removed with the session), so that nothing in the middle
+   * is lost: a build's errors, a log's one line. Already masked, if secrets are.
+   */
+  private fitted(text: string): string {
+    if (text.length <= RESULT_CAP) return text;
+    let saved: string | undefined;
+    try {
+      saved = this.options.shell.keepOutput(text);
+    } catch {
+      saved = undefined;
+    }
+    return truncateMiddle(text, RESULT_CAP, saved).text;
+  }
   private repeats = 0;
 
   /** The full results of the latest calls (ACP shows their diffs and locations). */
