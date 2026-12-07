@@ -41,7 +41,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from invbench.contamination import scan_trial
+from invbench.contamination import scan_job
 from invbench.summarize import _span_sec
 from invbench.usage import iter_json_lines
 
@@ -405,22 +405,20 @@ def infra(job_dirs: list[Path], exclude: set[str]) -> str:
     return "".join(out)
 
 
-def _hits(trial_dir: Path) -> tuple[bool, bool]:
-    """(fetched the benchmark's sources, grade A) for one trial: invbench.contamination, or for a
-    SWE-bench job invbench.swebench_scan (routes to the task's fix)."""
-    meta_path = trial_dir.parent / "invbench-run.json"
+def _graded(job_dir: Path) -> dict[tuple[str, str], tuple[bool, bool]]:
+    """(job, trial) -> (fetched the benchmark's sources, grade A), from the job-level scan the
+    summaries use: invbench.contamination, or for a SWE-bench job invbench.swebench_scan (routes to
+    the task's fix). Besides a trial's own fetches it counts a grader file found, or the expected
+    answer seen in a result about the benchmark, as a grade-A fetch; the fetches alone miss those."""
+    meta_path = job_dir / "invbench-run.json"
     meta = json.loads(meta_path.read_text()) if meta_path.is_file() else {}
     if meta.get("benchmark") == "swe-bench-verified":
-        from invbench import swebench, swebench_scan
+        from invbench.swebench_scan import scan_job as scan_swe
 
-        res = json.loads((trial_dir / "result.json").read_text())
-        cfg = swebench.task_config(swebench.DEFAULT_TASKS_DIR, res.get("task_name") or "")
-        found = swebench_scan.scan_trial(trial_dir, swebench_scan.Task(cfg) if cfg else None)
-        hits = [h for h in found["hits"] if h["kind"] == "fetch"]
-        grader = any(g["found"] for g in found["grader"])
-        return bool(hits) or grader, any(h.get("grade") == "A" for h in hits) or grader
-    hits = [h for h in scan_trial(trial_dir) if h["kind"] == "fetch"]
-    return bool(hits), any(h.get("grade") == "A" for h in hits)
+        report = scan_swe(job_dir)
+    else:
+        report = scan_job(job_dir)
+    return {(job_dir.name, t["trial"]): (bool(t["fetch"]), t["grade"] == "A") for t in report["detail"]}
 
 
 def replace(main_job: Path, rerun_job: Path, leave_out: set[str] | None = None) -> dict[str, Any]:
@@ -438,10 +436,11 @@ def replace(main_job: Path, rerun_job: Path, leave_out: set[str] | None = None) 
             f"infrastructure failure would justify replacing: {', '.join(started)}"
         )
     combined = {**main, **rerun}
+    graded = {**_graded(main_job), **_graded(rerun_job)}
 
     def score(trials: dict[str, tuple[Path, dict[str, Any]]]) -> dict[str, int]:
         passed = [d for d, res in trials.values() if _passed(res)]
-        fetched = [_hits(d) for d in passed]
+        fetched = [graded.get((d.parent.name, d.name), (False, False)) for d in passed]
         return {
             "passed": len(passed),
             "passed_adjusted": len(passed) - sum(f for f, _ in fetched),
@@ -483,7 +482,8 @@ def render_replace(r: dict[str, Any]) -> str:
     lines = [
         f"- As measured (`{r['main_job']}`): {m['passed']}/{r['n']} passed; adjusted for "
         f"benchmark fetches {m['passed_adjusted']} (grade A only {m['passed_adjusted_grade_a']}).\n",
-        f"- With the {len(r['replaced'])} trials whose agent never started replaced by "
+        f"- With the {len(r['replaced'])} infrastructure trials (the agent never started, or the model "
+        f"provider refused it) replaced by "
         f"`{r['rerun_job']}`: {w['passed']}/{r['n']}; adjusted {w['passed_adjusted']} "
         f"(grade A only {w['passed_adjusted_grade_a']}).\n",
     ]
@@ -491,7 +491,7 @@ def render_replace(r: dict[str, Any]) -> str:
         result = "passed" if t["passed"] else "never started again" if t["never_started_again"] else "failed"
         lines.append(f"  - {t['task']}: {result}" + (f" ({t['exception']})" if t["exception"] else "") + "\n")
     if r["not_rerun"]:
-        lines.append(f"- Never started, not re-run: {', '.join(r['not_rerun'])}.\n")
+        lines.append(f"- Infrastructure trials not re-run: {', '.join(r['not_rerun'])}.\n")
     return "".join(lines)
 
 

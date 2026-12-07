@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -157,6 +158,24 @@ class InfraTest(unittest.TestCase):
         self.assertEqual(r["measured_excluding"], {"passed": 1, "passed_adjusted": 0, "passed_adjusted_grade_a": 0})
         self.assertEqual(r["with_reruns_excluding"], {"passed": 1, "passed_adjusted": 0, "passed_adjusted_grade_a": 0})
         self.assertNotIn("left_out", analysis.replace(self.main, self.rerun))
+
+    def test_replace_grades_contamination_as_the_summaries_do(self):
+        """The job-level scan also counts a grader file found, or the expected answer seen in a result
+        about the benchmark, as a grade-A fetch; a trial's own fetches alone miss it."""
+        trial(self.rerun, "c", passed=True)
+        real = analysis.scan_job
+
+        def scan(job_dir, *args, **kwargs):
+            report = real(job_dir, *args, **kwargs)
+            if job_dir == self.rerun:
+                report["detail"] = [{"trial": d.name, "fetch": 1, "grade": "A"}
+                                    for d in self.rerun.iterdir() if d.name.startswith("c__")]
+            return report
+
+        with mock.patch.object(analysis, "scan_job", side_effect=scan):
+            r = analysis.replace(self.main, self.rerun)
+        self.assertEqual(r["with_reruns"], {"passed": 3, "passed_adjusted": 1, "passed_adjusted_grade_a": 1})
+        self.assertEqual(r["measured"], {"passed": 2, "passed_adjusted": 1, "passed_adjusted_grade_a": 1})
 
     def test_replace_refuses_a_task_whose_agent_ran(self):
         trial(self.rerun, "b", passed=True)
