@@ -161,9 +161,25 @@ class SummarizeTest(unittest.TestCase):
         (self.job / "b__abc" / "blocked-requests.log").write_text(
             "2026-12-07T08:01:00+00:00 GET raw.githubusercontent.com /harbor-framework/x 403\n")
         s = summarize.summarize(self.job, summarize.PriceBook.load(PRICES))
-        self.assertEqual(s["blocked_requests"], {"trials_with_refusals": ["b"], "total": 1})
+        self.assertEqual(s["blocked_requests"], {"trials_with_refusals": ["b"], "total": 1,
+                                                 "verifier_trials_with_refusals": [], "verifier_total": 0})
         self.assertEqual({t["task"]: t["blocked_requests"] for t in s["trials"]}, {"a": None, "b": 1, "c": None})
         self.assertIn("Requests to them refused: 1, in 1 trials (b)", summarize.render_markdown(s))
+        self.assertNotIn("verifier's own requests", summarize.render_markdown(s))
+
+    def test_the_verifiers_refusals_are_not_the_agents(self):
+        meta = json.loads((self.job / "invbench-run.json").read_text())
+        meta["benchmark_block"] = "filter-config=abc ca-sha256=AA:BB image=nginx:1.30.6-alpine"
+        (self.job / "invbench-run.json").write_text(json.dumps(meta))
+        (self.job / "c__abc" / "blocked-requests.log").write_text("")
+        (self.job / "c__abc" / "verifier-blocked-requests.log").write_text(
+            "2026-12-07T08:01:00+00:00 GET raw.githubusercontent.com /o/r/1111/requirements_test_min.txt 403\n"
+            "2026-12-07T08:01:00+00:00 GET raw.githubusercontent.com /o/r/1111/requirements_test_pre.txt 403\n")
+        s = summarize.summarize(self.job, summarize.PriceBook.load(PRICES))
+        b = s["blocked_requests"]
+        self.assertEqual((b["total"], b["trials_with_refusals"]), (0, []))
+        self.assertEqual((b["verifier_total"], b["verifier_trials_with_refusals"]), (2, ["c"]))
+        self.assertIn("The verifier's own requests refused: 2, in 1 trials (c)", summarize.render_markdown(s))
 
     def test_unknown_model_is_not_priced(self):
         meta = json.loads((self.job / "invbench-run.json").read_text())

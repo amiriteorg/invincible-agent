@@ -292,8 +292,10 @@ output goes to `logs/<label>-filter-test.log`), or nothing runs. The filter is a
 everything it allows: it logs method, host, path and status, nothing else, and no credentials
 pass through it (task containers carry no GitHub token; the model API never goes near it). Each
 trial's refused requests are written to `<trial>/blocked-requests.log` and counted in its
-summary, and every summary still carries the contamination scan, so an agent that finds a way
-around the block is flagged, not counted. The scan ([`invbench.contamination`](invbench/contamination.py))
+summary; those made after the verifier started are the verifier's, not the agent's, and go to
+`<trial>/verifier-blocked-requests.log`, counted apart (any at all means the filter refuses
+something the grader needs). Every summary still carries the contamination scan, so an agent that
+finds a way around the block is flagged, not counted. The scan ([`invbench.contamination`](invbench/contamination.py))
 reads each harness's tool calls with their results ([`invbench.trajectory`](invbench/trajectory.py))
 and flags fetches of the benchmark's sources (refused ones apart), downloads that carry the
 benchmark's canary line from anywhere, searches for the grader's files in the container and
