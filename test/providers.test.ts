@@ -60,6 +60,21 @@ describe("OpenAI-compatible provider", () => {
     }
   });
 
+  it("sends DeepSeek's thinking toggle and reasoning_effort when asked, and neither when not", async () => {
+    const model = await startFakeModel("openai", [{ text: "a" }, { text: "b" }]);
+    try {
+      await new OpenAIProvider(config(model.url)).complete(request());
+      await new OpenAIProvider(config(model.url, { reasoning: { thinking: "off", effort: "high", budgetTokens: null } })).complete(request());
+      const [plain, set] = model.requests.map((q) => q.body);
+      assert.equal("thinking" in plain!, false);
+      assert.equal("reasoning_effort" in plain!, false);
+      assert.deepEqual(set!.thinking, { type: "disabled" });
+      assert.equal(set!.reasoning_effort, "high");
+    } finally {
+      await model.close();
+    }
+  });
+
   it("reads deltas without an index, and arguments sent as objects", async () => {
     const model = await startFakeModel("openai", [
       { noIndex: true, chunk: 3, toolCalls: [{ id: "a", name: "bash", arguments: { command: "one" } }, { id: "b", name: "bash", arguments: { command: "two" } }] },
@@ -227,8 +242,39 @@ describe("OpenAI-compatible provider", () => {
       { role: "user", content: "go" },
       { role: "assistant", content: null, reasoning_content: "r", tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: '{"command":"ls"}' } }] },
       { role: "tool", tool_call_id: "c1", content: "(no output)" },
-      { role: "assistant", content: "done" },
+      // Its reasoning too, though it called no tool: DeepSeek's docs want it back on every turn when tools are sent.
+      { role: "assistant", content: "done", reasoning_content: "r2" },
     ]);
+  });
+
+  it("sends the images a person attached to a request as image parts before its text", () => {
+    const image = { mediaType: "image/png" as const, data: "iVBORw0K", width: 2, height: 2 };
+    const messages = toOpenAIMessages("sys", [{ role: "user", content: "what's in it?", images: [image] }]);
+    assert.deepEqual(messages[1], {
+      role: "user",
+      content: [
+        { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0K" } },
+        { type: "text", text: "what's in it?" },
+      ],
+    });
+    assert.deepEqual(toOpenAIMessages("sys", [{ role: "user", content: "plain" }])[1], { role: "user", content: "plain" }, "a request without images: plain text, as before");
+  });
+
+  it("sends a tool result's images as image parts after its text", () => {
+    const image = { mediaType: "image/png" as const, data: "iVBORw0K", width: 2, height: 2 };
+    const messages = toOpenAIMessages("sys", [
+      { role: "user", content: "look" },
+      { role: "assistant", content: "", toolCalls: [{ id: "c1", name: "read", arguments: '{"path":"a.png"}' }] },
+      { role: "tool", toolCallId: "c1", name: "read", content: "a.png: a 2×2 PNG image", images: [image] },
+    ]);
+    assert.deepEqual(messages[3], {
+      role: "tool",
+      tool_call_id: "c1",
+      content: [
+        { type: "text", text: "a.png: a 2×2 PNG image" },
+        { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0K" } },
+      ],
+    });
   });
 
   it("reads usage in its several dialects", () => {
@@ -268,6 +314,27 @@ describe("Anthropic provider", () => {
     }
   });
 
+  it("sends thinking and effort the way each model takes them, and neither when not asked", async () => {
+    const model = await startFakeModel("anthropic", [{ text: "a" }, { text: "b" }, { text: "c" }, { text: "d" }]);
+    try {
+      const ask = (model_: string, reasoning?: { thinking: "on" | "off" | null; effort: "max" | null; budgetTokens: number | null }) =>
+        new AnthropicProvider(config(model.url, { model: model_, ...(reasoning ? { reasoning } : {}) })).complete(request());
+      await ask("claude-opus-5-5");
+      await ask("claude-haiku-4-5", { thinking: null, effort: null, budgetTokens: 2048 });
+      await ask("claude-opus-5-5", { thinking: null, effort: "max", budgetTokens: null });
+      await ask("claude-sonnet-5-5", { thinking: "off", effort: null, budgetTokens: null });
+      const [plain, budget, effort, off] = model.requests.map((q) => q.body);
+      assert.equal("thinking" in plain!, false);
+      assert.equal("output_config" in plain!, false);
+      assert.deepEqual(budget!.thinking, { type: "enabled", budget_tokens: 2048 });
+      assert.deepEqual(effort!.output_config, { effort: "max" });
+      assert.equal("thinking" in effort!, false);
+      assert.deepEqual(off!.thinking, { type: "between_tools" });
+    } finally {
+      await model.close();
+    }
+  });
+
   it("keeps the base URL's /anthropic path (DeepSeek's endpoint)", async () => {
     const model = await startFakeModel("anthropic", [{ text: "ok" }]);
     try {
@@ -297,6 +364,45 @@ describe("Anthropic provider", () => {
       ["tool_result", "tool_result", "text"],
     );
     assert.equal(out[2]!.content[0]!.is_error, true);
+  });
+
+  it("says whether its endpoint binds thinking blocks to what comes before them", () => {
+    // Anthropic's API and the clouds that host Claude refuse a block sent back after an edited prefix; DeepSeek's
+    // endpoint needs them back and checks no prefix; an unknown host keeps them (a refusal shows, a silent drop doesn't).
+    const at = (baseUrl: string) => new AnthropicProvider(config(baseUrl)).bindsThinking;
+    assert.equal(at("https://api.anthropic.com"), true);
+    assert.equal(at("https://bedrock-runtime.us-east-1.amazonaws.com"), true);
+    assert.equal(at("https://us-east5-aiplatform.googleapis.com/v1/projects/p/locations/us-east5/publishers/anthropic/models/m:streamRawPredict"), true);
+    assert.equal(at("https://my-resource.services.ai.azure.com/anthropic"), true);
+    assert.equal(at("https://api.deepseek.com/anthropic"), false);
+    assert.equal(at("https://llm.example.com/v1"), false);
+    assert.equal(new OpenAIProvider(config("https://api.deepseek.com")).bindsThinking, false, "Chat Completions sends no thinking blocks");
+  });
+
+  it("sends the images a person attached to a request as image blocks before its text", () => {
+    const out = toAnthropicMessages([{ role: "user", content: "what's in it?", images: [{ mediaType: "image/jpeg", data: "/9j/4AAQ", width: 2, height: 2 }] }]);
+    assert.deepEqual(out[0]!.content, [
+      { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "/9j/4AAQ" } },
+      { type: "text", text: "what's in it?" },
+    ]);
+  });
+
+  it("sends a tool result's images as image blocks inside it, after its text", () => {
+    const out = toAnthropicMessages([
+      { role: "user", content: "look" },
+      { role: "assistant", content: "", toolCalls: [{ id: "a", name: "read", arguments: '{"path":"a.jpg"}' }] },
+      { role: "tool", toolCallId: "a", name: "read", content: "a.jpg: a 2×2 JPEG image", images: [{ mediaType: "image/jpeg", data: "/9j/4AAQ", width: 2, height: 2 }] },
+    ]);
+    assert.deepEqual(out[2]!.content, [
+      {
+        type: "tool_result",
+        tool_use_id: "a",
+        content: [
+          { type: "text", text: "a.jpg: a 2×2 JPEG image" },
+          { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "/9j/4AAQ" } },
+        ],
+      },
+    ]);
   });
 
   it("reads a prompt too long, sent inside the stream, as a context overflow", async () => {
@@ -389,5 +495,17 @@ describe("HTTP helpers and model info", () => {
     assert.equal(costOf(usage, flash.price, new Date("2026-12-07T02:30:00Z")), 0.3, "Monday 02:30 UTC: peak");
     assert.equal(costOf(usage, flash.price, new Date("2026-12-07T05:00:00Z")), 0.15, "Monday 05:00 UTC: off-peak");
     assert.equal(costOf(usage, flash.price, new Date("2026-12-06T02:30:00Z")), 0.15, "Sunday: off-peak");
+  });
+
+  it("bills a longer Claude Haiku 5.5 prompt on its second rate card, the whole request", () => {
+    const haiku = modelInfo("claude-haiku-5-5", {}).price;
+    const near = (cost: number | null, expected: number, what: string): void => assert.ok(cost !== null && Math.abs(cost - expected) < 1e-12, `${what}: ${cost} for ${expected}`);
+    const call = (inputTokens: number, cacheReadTokens: number, cacheWriteTokens: number, outputTokens: number) => ({ inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens });
+    near(costOf(call(100_000, 0, 0, 1_000), haiku), (100_000 * 0.1 + 1_000 * 0.5) / 1e6, "100K prompt tokens: $0.10 / $0.50");
+    near(costOf(call(100_001, 0, 0, 1_000), haiku), (100_001 * 0.5 + 1_000 * 2.5) / 1e6, "one more: $0.50 / $2.50 for all of it");
+    // The prompt is everything sent in, cache reads and writes too, billed at that card's 0.1x and 1.25x of input.
+    near(costOf(call(1_000, 95_000, 5_000, 0), haiku), (1_000 * 0.5 + 95_000 * 0.05 + 5_000 * 0.625) / 1e6, "101K with the cache");
+    near(costOf(call(1_000, 95_000, 0, 0), haiku), (1_000 * 0.1 + 95_000 * 0.01) / 1e6, "96K with the cache");
+    near(costOf(call(200_000, 0, 0, 0), modelInfo("claude-opus-5-5", {}).price), (200_000 * 4) / 1e6, "a model with one card");
   });
 });

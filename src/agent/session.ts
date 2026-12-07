@@ -9,19 +9,23 @@
  *   or to say why it can't (again only after it has done more work);
  * - every tool result carries the remaining budget (turns, time);
  * - read-only calls of a turn run in parallel, everything else in order;
- * - the history is compacted before it outgrows the window, or when the provider says it has.
+ * - the history is compacted before it outgrows the window, when the provider says it has, or when the user asks.
  */
-import { addUsage, emptyUsage, promptTokens, ProviderError, type ChatMessage, type ModelResponse, type Provider, type Usage } from "../providers/types.ts";
+import { addUsage, emptyUsage, promptTokens, ProviderError, type ChatMessage, type ModelResponse, type Provider, type Usage, type ImageBlock } from "../providers/types.ts";
 import { costOf, type Price } from "../providers/models.ts";
 import { openItems } from "../tools/plan.ts";
 import type { PreparedCall, ToolRegistry, ToolSpec } from "../tools/registry.ts";
 import type { ShellSession } from "../tools/shell.ts";
-import { fail, newWorkState, type FileAccess, type PermissionGate, type ToolContext, type ToolResult, type WorkState } from "../tools/types.ts";
+import { fail, newWorkState, type FileAccess, type PermissionGate, type PlanItem, type ToolContext, type ToolResult, type WorkState } from "../tools/types.ts";
 import { extractTextToolCalls } from "../util/textcalls.ts";
-import { formatDuration, formatInt, plural, preview, truncateMiddle } from "../util/text.ts";
-import { historyChars, isGarbled, keepFrom, pruneToolResults, renderTranscript, TokenEstimator } from "./context.ts";
+import { formatDuration, formatInt, formatUsd, plural, preview, truncateMiddle } from "../util/text.ts";
+import { missingPaths } from "./task-paths.ts";
+import { dropOldImages, historyChars, isGarbled, keepFrom, pruneToolResults, renderTranscript, TokenEstimator } from "./context.ts";
 import { newCounters, type Counters, type EventSink, type RunStatus, type UsageTotals } from "./events.ts";
-import { SUMMARY_SYSTEM, summaryRequest, systemPrompt } from "./prompt.ts";
+import { isUnifiedDiff, patchInCommand } from "../tools/patch-apply.ts";
+import { replayedReasoningChars } from "../providers/openai.ts";
+import { SUMMARY_SYSTEM, summaryRequest, systemPrompt, FINAL_CHECK } from "./prompt.ts";
+import type { ProjectInstructions } from "./instructions.ts";
 
 export interface SessionOptions {
   provider: Provider;
@@ -36,24 +40,60 @@ export interface SessionOptions {
   contextWindow: number;
   /** Tokens of the window kept free for the reply. */
   reserveTokens: number;
+  /** The longest reply a request may get (max_tokens), for its worst-case cost under a spend ceiling; reserveTokens if not given. */
+  maxOutputTokens?: number;
   price: Price | null;
   priceSource: "table" | "env" | "none";
   interactive: boolean;
   defaultTimeoutS: number;
+  /** The run's time limit in seconds, which the prompt gives (a headless run's --timeout). */
+  timeLimitS?: number;
   sink: EventSink;
   stream?: { onText?(delta: string): void; onReasoning?(delta: string): void };
   /** How many times a run may be asked not to stop yet (default 2). */
   maxNudges?: number;
+  /** Before a run that used tools finishes, ask once for a check of the result as the task's checker would make it. */
+  finalCheck?: boolean;
+  /** The model takes images: the read tool shows it image files. */
+  images?: boolean;
   /** The date the prompt gives (for reproducible tests). */
   date?: string;
   /** MCP servers' notes on their tools, for the system prompt. */
   serverInstructions?: Record<string, string>;
+  /** The project's instruction files (AGENTS.md, CLAUDE.md), for the system prompt. */
+  instructions?: ProjectInstructions;
+  /**
+   * A point to keep the session at, mid-run (ACP saves it, so a killed agent loses little): as a turn's tool calls
+   * start, and after each one ends. snapshot() then closes the turn, the calls not done marked interrupted.
+   */
+  onCheckpoint?: () => void;
+  /** Commands refused whatever the mode (INVINCIBLE_AGENT_BLOCK). */
+  blockRules?: readonly (readonly string[])[];
+  /** Masks credentials in what a tool returns, before the model or a record sees it (util/secrets.ts). */
+  maskSecrets?: (text: string) => string;
 }
 
 export interface RunOptions {
   signal?: AbortSignal;
   /** The run's time limit. */
   timeoutMs?: number;
+  /** When the time limit started counting, if before the run (while its MCP servers started, say). */
+  startedAt?: number;
+  /** Images the person attached to the request (ACP), for a model that takes images. */
+  images?: ImageBlock[];
+  /**
+   * The run's spend ceiling in USD (a headless run's --max-budget-usd): once its cost has reached this, it stops
+   * before the next model request. A request whose cost isn't known stops it too, since the ceiling can't be held.
+   */
+  maxBudgetUsd?: number;
+}
+
+/** What a later session needs to carry on from this one (ACP session/load). */
+export interface SessionSnapshot {
+  messages: ChatMessage[];
+  /** Every request the session was given, in order. */
+  requests: string[];
+  plan: PlanItem[];
 }
 
 export interface RunResult {
@@ -75,7 +115,12 @@ interface Outcome {
   name: string;
   content: string;
   isError: boolean;
+  images?: ImageBlock[];
 }
+
+/** Images kept in the history, and their base64 in all: older ones are dropped, with a note to read the file again. */
+const IMAGES_KEPT = 4;
+const IMAGE_BYTES_KEPT = 12 * 1024 * 1024;
 
 export const usageTotals = (u: Usage): UsageTotals => ({
   input_tokens: u.inputTokens,
@@ -86,6 +131,15 @@ export const usageTotals = (u: Usage): UsageTotals => ({
 });
 
 const RESULT_CAP = 40_000;
+
+/** A call's result in a snapshot taken before it ended: if the agent stops then, that is what the model will read. */
+const interrupted = (call: { id: string; name: string }): ChatMessage => ({
+  role: "tool",
+  toolCallId: call.id,
+  name: call.name,
+  content: "[Interrupted: the agent stopped before this call finished. Its effect is unknown: check before running it again.]",
+  isError: true,
+});
 
 export class AgentSession {
   readonly messages: ChatMessage[] = [];
@@ -100,6 +154,8 @@ export class AgentSession {
   private cost = 0;
   private costUnknown = false;
   private costFromProvider = false;
+  /** The run's spend ceiling in USD (RunOptions.maxBudgetUsd), if it has one. */
+  private ceiling: number | undefined;
   private turn = 0;
   private running = false;
   /** Every request the session was given, in order. */
@@ -114,7 +170,9 @@ export class AgentSession {
       date: options.date ?? new Date().toISOString().slice(0, 10),
       interactive: options.interactive,
       defaultTimeoutS: options.defaultTimeoutS,
+      ...(options.timeLimitS ? { timeLimitS: options.timeLimitS } : {}),
       ...(options.serverInstructions ? { serverInstructions: options.serverInstructions } : {}),
+      ...(options.instructions ? { instructions: options.instructions } : {}),
     });
     this.specs = options.tools.specs();
     this.fixedChars = this.system.length + JSON.stringify(this.specs).length;
@@ -122,6 +180,40 @@ export class AgentSession {
 
   get busy(): boolean {
     return this.running;
+  }
+
+  snapshot(): SessionSnapshot {
+    // In the middle of a turn: its calls follow, those done with their results, the rest marked interrupted, so the
+    // history is one the next request takes.
+    const turn = this.inFlight ? this.inFlight.calls.map((call) => this.inFlight!.done.get(call.id) ?? interrupted(call)) : [];
+    return structuredClone({ messages: [...this.messages, ...turn], requests: this.requests, plan: this.state.plan });
+  }
+
+  /** The tool calls of the turn being run, and the results of those done: for a snapshot taken meanwhile. */
+  private inFlight: { calls: { id: string; name: string }[]; done: Map<string, ChatMessage> } | null = null;
+
+  /**
+   * Carries on from a snapshot, before the session's first run. Its thinking blocks are treated as after an edited
+   * history (dropped where the endpoint binds them: the model reading them now may not be the one that wrote them).
+   */
+  restore(snapshot: SessionSnapshot): void {
+    if (this.running || this.messages.length || this.requests.length) throw new Error("A session takes a snapshot only before its first run.");
+    const copy = structuredClone(snapshot);
+    this.messages.push(...copy.messages);
+    this.requests.push(...copy.requests);
+    this.state.plan = copy.plan;
+    this.historyEdited();
+  }
+
+  /**
+   * Another model for the runs after this one (an ACP client switching the session's model): its provider, window and
+   * price. The history's thinking blocks are treated as after an edited history, as on a restore: dropped where the new
+   * endpoint binds them, since the model reading them now isn't the one that wrote them.
+   */
+  switchModel(next: Pick<SessionOptions, "provider" | "contextWindow" | "reserveTokens" | "maxOutputTokens" | "price" | "priceSource" | "images">): void {
+    if (this.running) throw new Error("A session changes its model only between runs.");
+    Object.assign(this.options, next);
+    this.historyEdited();
   }
 
   /** The tokens the next request would be, estimated. */
@@ -146,7 +238,7 @@ export class AgentSession {
       ? setTimeout(() => {
           this.timedOut = true;
           controller.abort();
-        }, options.timeoutMs)
+        }, Math.max(0, options.timeoutMs - (Date.now() - (options.startedAt ?? Date.now()))))
       : undefined;
     this.timedOut = false;
     try {
@@ -161,7 +253,7 @@ export class AgentSession {
   private timedOut = false;
 
   private async loop(request: string, options: RunOptions, signal: AbortSignal): Promise<RunResult> {
-    const started = Date.now();
+    const started = options.startedAt ?? Date.now();
     const deadline = options.timeoutMs ? started + options.timeoutMs : undefined;
     const { maxTurns } = this.options;
     const maxNudges = this.options.maxNudges ?? 2;
@@ -170,8 +262,11 @@ export class AgentSession {
     this.cost = 0;
     this.costUnknown = false;
     this.costFromProvider = false;
+    this.ceiling = options.maxBudgetUsd;
     this.turn = 0;
-    this.messages.push({ role: "user", content: request });
+    this.halfNoted = false;
+    this.messages.push({ role: "user", content: request, ...(options.images?.length ? { images: options.images } : {}) });
+    if (options.images?.length && dropOldImages(this.messages, IMAGES_KEPT, IMAGE_BYTES_KEPT) > 0) this.historyEdited();
     this.requests.push(request);
 
     let emptyStreak = 0;
@@ -179,6 +274,7 @@ export class AgentSession {
     let overflows = 0;
     let nudges = 0;
     let workedSinceNudge = true;
+    let finalChecked = false;
     let lastText = "";
 
     const finish = (asked: RunStatus, given: { error?: string } = {}): RunResult => {
@@ -193,7 +289,13 @@ export class AgentSession {
       if (deadline !== undefined && Date.now() >= deadline) return finish("timeout", { error: `The time limit (${formatDuration(options.timeoutMs!)}) was reached.` });
       if (this.turn >= maxTurns) return finish("max_turns", { error: `The turn limit (${maxTurns}) was reached.` });
       this.turn++;
-      await this.maybeCompact(signal, false);
+      // Under a spend ceiling, no request starts whose worst case could cross it: a compaction's summary, then the
+      // turn's own.
+      const stop = (await this.maybeCompact(signal, false)) ?? this.budgetStop(this.estimatedTokens());
+      if (stop) {
+        this.turn--;
+        return finish(stop.status, { error: stop.error });
+      }
 
       let response: ModelResponse;
       try {
@@ -204,8 +306,9 @@ export class AgentSession {
           overflows++;
           this.counters.context_overflows++;
           this.notice("context_overflow", `The provider says the conversation is too long for the model: compacting. (${preview(error.message, 200)})`);
-          await this.maybeCompact(signal, true);
+          const stop = await this.maybeCompact(signal, true);
           this.turn--;
+          if (stop) return finish(stop.status, { error: stop.error });
           continue;
         }
         if (deadline !== undefined && Date.now() >= deadline) return finish("timeout", { error: `The time limit was reached during a model call: ${(error as Error).message}` });
@@ -218,7 +321,8 @@ export class AgentSession {
         if (++overflows > 3) return finish("error", { error: "The model's context window stayed full after compacting three times." });
         this.counters.context_overflows++;
         this.notice("context_overflow", "The model's context window is full: compacting.");
-        await this.maybeCompact(signal, true);
+        const stop = await this.maybeCompact(signal, true);
+        if (stop) return finish(stop.status, { error: stop.error });
         continue;
       }
       overflows = 0;
@@ -284,11 +388,20 @@ export class AgentSession {
       if (prepared.length) {
         lengthStreak = 0;
         workedSinceNudge = true;
-        const outcomes = await this.runCalls(prepared, signal, deadline);
+        this.inFlight = { calls: assistant.toolCalls!.map((call) => ({ id: call.id, name: call.name })), done: new Map() };
+        this.options.onCheckpoint?.();
+        let outcomes: Outcome[];
+        try {
+          outcomes = await this.runCalls(prepared, signal, deadline);
+        } finally {
+          this.inFlight = null;
+        }
         outcomes.forEach((o, i) => {
-          const note = i === outcomes.length - 1 ? this.budgetNote(deadline) : "";
-          this.messages.push({ role: "tool", toolCallId: o.id, name: o.name, content: `${o.content}${note}`, ...(o.isError ? { isError: true } : {}) });
+          const note = i === outcomes.length - 1 ? this.budgetNote(deadline, options.timeoutMs, request) : "";
+          this.messages.push({ role: "tool", toolCallId: o.id, name: o.name, content: `${o.content}${note}`, ...(o.isError ? { isError: true } : {}), ...(o.images?.length ? { images: o.images } : {}) });
         });
+        // Dropping an older image edits the history before every later thinking block: those can't be sent back.
+        if (outcomes.some((o) => o.images?.length) && dropOldImages(this.messages, IMAGES_KEPT, IMAGE_BYTES_KEPT) > 0) this.historyEdited();
         continue;
       }
 
@@ -311,6 +424,18 @@ export class AgentSession {
         this.counters.stop_nudges++;
         this.notice("stop_nudge", preview(objection, 300));
         this.messages.push({ role: "user", content: objection });
+        continue;
+      }
+      // Once, before a run that did something ends: check the result as the task's checker will. Not when there is too
+      // little time or too few turns left to act on it.
+      const tight = (deadline !== undefined && deadline - Date.now() < 2 * 60_000) || maxTurns - this.turn < 3;
+      if (this.options.finalCheck && !finalChecked && this.counters.tool_calls > 0 && !tight) {
+        finalChecked = true;
+        workedSinceNudge = false;
+        // First what the harness knows for certain: outputs the task names that don't exist, jobs still running.
+        const facts = [this.missingNote(request, false), this.runningNote()].filter(Boolean).join(" ");
+        this.notice("final_check", `Asking the model to check its result against the task, as the task's checker would, before it finishes.${facts ? ` ${facts}` : ""}`);
+        this.messages.push({ role: "user", content: facts ? `${facts}\n\n${FINAL_CHECK}` : FINAL_CHECK });
         continue;
       }
       return finish("done");
@@ -359,16 +484,95 @@ export class AgentSession {
     return out;
   }
 
-  private budgetNote(deadline: number | undefined): string {
+  /** Whether this run's notes have said that half its time is used (they say it once). */
+  private halfNoted = false;
+
+  /** The paths the task names that don't exist, said near the end of a run (`soon`: little budget left); "" if none. */
+  private missingNote(request: string, soon: boolean): string {
+    const missing = missingPaths(request);
+    if (!missing.length) return "";
+    const one = missing.length === 1;
+    const list = missing.join(", ");
+    return soon
+      ? `The task names ${list}, which ${one ? "doesn't" : "don't"} exist yet: if ${one ? "it's an output" : "they are outputs"}, write your best result to ${one ? "it" : "them"} now.`
+      : `The task names ${list}, which ${one ? "doesn't" : "don't"} exist: if the task asks for ${one ? "it" : "them"}, make ${one ? "it" : "them"}.`;
+  }
+
+  /** The background jobs still running, said near the end of a run (a test run left going can spoil the checker's); "" if none. */
+  private runningNote(): string {
+    const running = this.options.shell.jobList.filter((job) => !job.done);
+    if (!running.length) return "";
+    return `Still running in the background: ${running.map((job) => `${job.id} (${preview(job.command, 60)}, started ${formatDuration(Date.now() - job.startedAt)} ago)`).join(", ")}. Stop with bash_kill any the task doesn't need running at the end.`;
+  }
+
+  private budgetNote(deadline: number | undefined, limitMs: number | undefined, request: string): string {
+    const ceiling = this.ceiling;
     const left = this.options.maxTurns - this.turn;
     const parts = [`turn ${this.turn} of ${this.options.maxTurns}`];
     let low = left <= 5;
+    let half = false;
     if (deadline !== undefined) {
       const ms = Math.max(0, deadline - Date.now());
       parts.push(`${formatDuration(ms)} left`);
       if (ms < 3 * 60_000) low = true;
+      else if (limitMs && ms <= limitMs / 2 && !this.halfNoted) half = true;
     }
-    return `\n\n[${parts.join(", ")}${low ? ": little budget is left; make sure the work is verified and finish with your summary soon" : ""}]`;
+    if (ceiling !== undefined && !this.costUnknown) {
+      parts.push(`${formatUsd(this.cost)} of ${formatUsd(ceiling)} spent`);
+      // Low: most of it spent, or room for one more request at most (the run stops before one that could cross it).
+      const worst = this.worstCost(this.estimatedTokens());
+      if (this.cost >= ceiling * 0.8 || (worst !== null && this.cost + 2 * worst > ceiling)) low = true;
+    }
+    if (low) {
+      // Near the end, what would otherwise be lost: an output never written, a test run left going.
+      const facts = [this.missingNote(request, true), this.runningNote()].filter(Boolean).join(" ");
+      return `\n\n[${parts.join(", ")}: little budget is left; make sure the work is verified and finish with your summary soon${facts ? `. ${facts}` : ""}]`;
+    }
+    if (half) {
+      // Midway, a run still polishing (or still exploring) is steered to have something that passes first.
+      this.halfNoted = true;
+      const advice = "half your time is used. If you don't have a working result yet, get the simplest version that meets the task in place now, where the task wants it, and check it; improve it after that";
+      this.notice("half_time", `Half the time limit is used: ${parts[1]}.`);
+      return `\n\n[${parts.join(", ")}: ${advice}]`;
+    }
+    return `\n\n[${parts.join(", ")}]`;
+  }
+
+  /**
+   * Why no request of about `promptTokens` tokens may start under the run's spend ceiling: the cost so far and the
+   * most it could cost may cross it, or a cost can't be known (no price, or a response without usage). Null without a
+   * ceiling, or within it.
+   */
+  private budgetStop(promptTokens: number): { status: RunStatus; error: string } | null {
+    const ceiling = this.ceiling;
+    if (ceiling === undefined) return null;
+    const worst = this.costUnknown ? null : this.worstCost(promptTokens);
+    if (worst === null) {
+      return {
+        status: "error",
+        error: `A model request's cost can't be known, so the spend ceiling (${formatUsd(ceiling)}) can't be held: the model's price isn't known (INVINCIBLE_AGENT_PRICE gives one), or the endpoint gave no usage.`,
+      };
+    }
+    if (this.cost + worst > ceiling) {
+      return {
+        status: "max_budget",
+        error: `The spend ceiling (${formatUsd(ceiling)}) could be crossed by the next request: the run cost ${formatUsd(this.cost)}, and the next could cost up to ${formatUsd(worst)}.`,
+      };
+    }
+    return null;
+  }
+
+  /**
+   * The most a request of about `promptTokens` tokens could cost, at this hour's price: its prompt and a fifth more,
+   * none of it read from a cache (or all of it written to one, where that costs more), and a reply as long as the
+   * limit. Null when the price isn't known.
+   */
+  private worstCost(promptTokens: number): number | null {
+    const prompt = Math.ceil(promptTokens * 1.2);
+    const reply = this.options.maxOutputTokens ?? this.options.reserveTokens;
+    const uncached = costOf({ inputTokens: prompt, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: reply }, this.options.price);
+    const written = costOf({ inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: prompt, outputTokens: reply }, this.options.price);
+    return uncached === null || written === null ? null : Math.max(uncached, written);
   }
 
   private recordUsage(usage: Usage | null): void {
@@ -390,6 +594,8 @@ export class AgentSession {
   private async callModel(signal: AbortSignal, deadline: number | undefined, messages: readonly ChatMessage[] = this.messages, system = this.system, tools: readonly ToolSpec[] = this.specs): Promise<ModelResponse> {
     const chars = system.length + JSON.stringify(tools).length + historyChars(messages);
     this.options.sink.emit({ type: "model_request", turn: this.turn, messages: messages.length, estimated_tokens: this.estimator.tokens(chars) });
+    // Reasoning sent back with the history (Chat Completions): paid for as input in every request that carries it.
+    if (this.options.provider.name === "openai") this.counters.reasoning_chars_replayed += replayedReasoningChars(messages);
     const response = await this.options.provider.complete(
       { system, messages, tools, signal, ...(deadline !== undefined ? { deadline } : {}) },
       {
@@ -469,6 +675,7 @@ export class AgentSession {
     } catch {
       args = p.canonicalArgs;
     }
+    if (p.ok) countEditFormat(c, p.tool.name, p.args);
     this.options.sink.emit({ type: "tool_call", turn: this.turn, id: p.id, name, args, ...(p.repairs.notes.length ? { repairs: p.repairs.notes } : {}) });
     const started = Date.now();
     let result: ToolResult;
@@ -491,6 +698,10 @@ export class AgentSession {
         signal,
         callId: p.id,
         ...(deadline !== undefined ? { deadline } : {}),
+        ...(this.options.images ? { images: true } : {}),
+        ...(this.options.blockRules?.length ? { blockRules: this.options.blockRules } : {}),
+        ...(this.options.maskSecrets ? { masksSecrets: true } : {}),
+        onNotice: (kind, message) => this.notice(kind, message),
         onPlan: (items) => this.options.sink.emit({ type: "plan", turn: this.turn, items }),
       };
       try {
@@ -508,6 +719,12 @@ export class AgentSession {
     const c = this.counters;
     const name = p.ok ? p.tool.name : p.name || "unknown";
     if (result.isError) c.tool_errors++;
+    // Credentials masked before anything sees them, the cut below included (it could leave half of one).
+    const mask = this.options.maskSecrets;
+    if (mask) {
+      const masked = (d: NonNullable<ToolResult["diff"]>) => ({ ...d, oldText: d.oldText === null ? null : mask(d.oldText), newText: mask(d.newText) });
+      result = { ...result, content: mask(result.content), ...(result.diff ? { diff: masked(result.diff) } : {}), ...(result.diffs ? { diffs: result.diffs.map(masked) } : {}) };
+    }
     let content = truncateMiddle(result.content, RESULT_CAP).text;
     // The same call with the same result, again and again: say so, so the model tries something else.
     const signature = `${name}\u0000${p.canonicalArgs}\u0000${content}`;
@@ -531,7 +748,11 @@ export class AgentSession {
       content,
       ms: Date.now() - started,
     });
-    return { id: p.id, name, content, isError: result.isError };
+    if (this.inFlight) {
+      this.inFlight.done.set(p.id, { role: "tool", toolCallId: p.id, name, content, ...(result.isError ? { isError: true } : {}), ...(result.images?.length ? { images: result.images } : {}) });
+      this.options.onCheckpoint?.();
+    }
+    return { id: p.id, name, content, isError: result.isError, ...(result.images?.length ? { images: result.images } : {}) };
   }
 
   private lastSignature = "";
@@ -542,58 +763,113 @@ export class AgentSession {
 
   /**
    * Keeps the next request inside the window: prunes old tool outputs past 80% of the budget, and if that isn't
-   * enough (or `force`), has the model summarize the older turns.
+   * enough (or `force`), has the model summarize the older turns. Under a spend ceiling, a summary whose request could
+   * cross it isn't asked for: the run's stop is returned instead.
    */
-  private async maybeCompact(signal: AbortSignal, force: boolean): Promise<void> {
+  private async maybeCompact(signal: AbortSignal, force: boolean): Promise<{ status: RunStatus; error: string } | null> {
     const budget = Math.max(8_000, this.options.contextWindow - this.options.reserveTokens);
     const before = this.estimatedTokens();
-    if (!force && before <= budget * 0.8) return;
+    if (!force && before <= budget * 0.8) return null;
     const pruned = pruneToolResults(this.messages, 6);
     if (pruned.pruned) this.historyEdited();
     const afterPrune = this.estimatedTokens();
     if (!force && afterPrune <= budget * 0.6) {
       this.counters.compactions++;
       this.notice("compaction", `Context at about ${formatInt(before)} of ${formatInt(budget)} tokens: removed ${plural(pruned.pruned, "old tool output")} (now about ${formatInt(afterPrune)}).`);
-      return;
+      return null;
     }
     const keepChars = this.estimator.chars(budget * 0.25);
     let start = keepFrom(this.messages, keepChars);
     const older = start === -1 ? this.messages.slice(0) : this.messages.slice(0, start);
     if (start === -1) start = this.messages.length;
-    // The first request (the task), and the latest ones, the one being worked on above all; the rest is summarized.
-    const requests = this.requests.length <= 6 ? this.requests : [this.requests[0]!, ...this.requests.slice(-5)];
+    const content = this.summaryContent(older, budget);
+    const stop = this.budgetStop(this.estimator.tokens(SUMMARY_SYSTEM.length + content.length));
+    if (stop) return stop;
     let summary: string | null = null;
     try {
-      const transcript = renderTranscript(older, this.estimator.chars(Math.min(budget * 0.6, 200_000)));
-      const response = await this.options.provider.complete(
-        { system: SUMMARY_SYSTEM, messages: [{ role: "user", content: summaryRequest(transcript) }], tools: [], signal },
-        {},
-      );
-      this.recordUsage(response.usage);
-      summary = response.text.trim() || null;
+      summary = await this.summarize(content, signal);
     } catch (error) {
-      if (signal.aborted) return;
+      if (signal.aborted) return null;
       this.notice("compaction_failed", `The summary for compaction failed (${preview((error as Error).message, 200)}): dropping older turns instead.`);
     }
-    const asked = requests.map((r, i) => `${requests.length > 1 ? `${i + 1}. ` : ""}${truncateMiddle(r, 8000).text}`).join("\n\n");
-    const kept = this.messages.slice(start);
-    const content = [
+    this.replaceBefore(
+      start,
+      summary,
       "[The conversation so far was compacted to stay within the model's context window.]",
-      `The request${requests.length > 1 ? "s" : ""}:\n${asked}`,
-      summary ? `Summary of the work so far:\n${summary}` : `${plural(older.length, "earlier message")} were dropped without a summary. Check the current state of the files before continuing.`,
-      kept.length ? "The latest turns follow. Continue the task from where it stands." : "Continue the task from where it stands.",
-    ].join("\n\n");
-    this.messages.splice(0, this.messages.length, { role: "user", content }, ...kept);
-    this.historyEdited();
+      start < this.messages.length ? "The latest turns follow. Continue the task from where it stands." : "Continue the task from where it stands.",
+    );
     this.counters.compactions++;
     this.notice("compaction", `Context at about ${formatInt(before)} of ${formatInt(budget)} tokens: summarized ${plural(older.length, "older message")} (now about ${formatInt(this.estimatedTokens())}).`);
+    return null;
   }
 
   /**
-   * The history was edited (not only appended to): thinking blocks, which newer Claude models bind to everything
-   * before them, can't be sent back any more.
+   * Compacts the conversation now, between runs, at the user's request (ACP's /compact): what came before the model's
+   * last reply is summarized, and the reply kept, so the next request follows it as usual. Null when there is nothing
+   * to compact (no reply yet, or one request and its reply). A summary that fails, or is empty, leaves the
+   * conversation as it was, and throws.
+   */
+  async compact(signal: AbortSignal, focus = "", budgetLeft?: number): Promise<{ before: number; after: number; summarized: number } | null> {
+    if (this.running) throw new Error("A session compacts its conversation only between runs.");
+    let last = this.messages.length - 1;
+    while (last > 0 && this.messages[last]!.role !== "assistant") last--;
+    if (last < 2) return null;
+    this.running = true;
+    try {
+      const before = this.estimatedTokens();
+      const older = this.messages.slice(0, last);
+      const content = this.summaryContent(older, Math.max(8_000, this.options.contextWindow - this.options.reserveTokens), focus);
+      // Under a spend ceiling (`budgetLeft`, what is left of it): not a summary that could cost more.
+      if (budgetLeft !== undefined) {
+        const worst = this.worstCost(this.estimator.tokens(SUMMARY_SYSTEM.length + content.length));
+        if (worst === null) throw new Error("the summary's cost can't be known, so the spend ceiling can't be held");
+        if (worst > budgetLeft) throw new Error(`the summary could cost up to ${formatUsd(worst)}, more than the ${formatUsd(Math.max(0, budgetLeft))} left under the spend ceiling`);
+      }
+      const summary = await this.summarize(content, signal);
+      if (!summary) throw new Error("the model's summary was empty");
+      this.replaceBefore(last, summary, "[The conversation so far was compacted at the user's request.]", "Your last reply follows, then the user's next request.");
+      return { before, after: this.estimatedTokens(), summarized: older.length };
+    } finally {
+      this.running = false;
+    }
+  }
+
+  /** The summarizer's request for `older`: their transcript, within the budget, and what the user asked it to keep. */
+  private summaryContent(older: readonly ChatMessage[], budget: number, focus = ""): string {
+    return summaryRequest(renderTranscript(older, this.estimator.chars(Math.min(budget * 0.6, 200_000))), focus);
+  }
+
+  /** The model's summary, from the summarizer's request (its cost counted with the others); null if it gave none. */
+  private async summarize(content: string, signal: AbortSignal): Promise<string | null> {
+    const response = await this.options.provider.complete({ system: SUMMARY_SYSTEM, messages: [{ role: "user", content }], tools: [], signal }, {});
+    this.recordUsage(response.usage);
+    return response.text.trim() || null;
+  }
+
+  /**
+   * Replaces the messages before `start` with one: `why`, the requests, the summary of those messages, and `next`,
+   * what follows it. The requests are the first one (the task) and the latest ones, the one being worked on above all.
+   */
+  private replaceBefore(start: number, summary: string | null, why: string, next: string): void {
+    const requests = this.requests.length <= 6 ? this.requests : [this.requests[0]!, ...this.requests.slice(-5)];
+    const asked = requests.map((r, i) => `${requests.length > 1 ? `${i + 1}. ` : ""}${truncateMiddle(r, 8000).text}`).join("\n\n");
+    const content = [
+      why,
+      `The request${requests.length > 1 ? "s" : ""}:\n${asked}`,
+      summary ? `Summary of the work so far:\n${summary}` : `${plural(start, "earlier message")} were dropped without a summary. Check the current state of the files before continuing.`,
+      next,
+    ].join("\n\n");
+    this.messages.splice(0, start, { role: "user", content });
+    this.historyEdited();
+  }
+
+  /**
+   * The history was edited (not only appended to): where the endpoint binds thinking blocks to everything before them
+   * (newer Claude models), they can't be sent back any more. Where it doesn't (DeepSeek's Anthropic endpoint, which
+   * needs them back), they stay.
    */
   private historyEdited(): void {
+    if (!this.options.provider.bindsThinking) return;
     for (let i = 0; i < this.messages.length; i++) {
       const m = this.messages[i]!;
       if (m.role === "assistant" && m.thinking?.length) {
@@ -602,6 +878,16 @@ export class AgentSession {
       }
     }
   }
+}
+
+/** The way the model chose to change files, counted by call. */
+function countEditFormat(c: Counters, tool: string, args: Record<string, unknown>): void {
+  if (tool === "edit") c.edits_with_edit++;
+  else if (tool === "write") c.edits_with_write++;
+  else if (tool === "apply_patch") {
+    if (isUnifiedDiff(String(args.input ?? ""))) c.edits_with_diff++;
+    else c.edits_with_patch++;
+  } else if (tool === "bash" && patchInCommand(String(args.command ?? ""))) c.edits_with_patch_in_bash++;
 }
 
 /** A tool name as history may carry it (OpenAI-compatible endpoints refuse other characters). */

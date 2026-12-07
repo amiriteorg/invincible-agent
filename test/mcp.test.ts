@@ -210,6 +210,61 @@ describe("an MCP server that misbehaves", () => {
     }
   });
 
+  it("keeps the secrets a URL can carry (its query, its credentials) out of its messages", async () => {
+    // A server that answers 404, echoing the path it was asked for, query and all (as Express does).
+    const echo = await serve((req, res) => res.writeHead(404, { "content-type": "text/plain" }).end(`Cannot POST ${req.url}`));
+    const message = (url: string): Promise<string> =>
+      McpConnection.connect({ name: "q", transport: "http", url }, limit).then(
+        () => "connected",
+        (error: Error) => error.message,
+      );
+    try {
+      const notFound = await message(`${echo.url}?token=sekret-query-1&lang=en`);
+      assert.match(notFound, /HTTP 404 from http:\/\/127\.0\.0\.1:\d+\/mcp: Cannot POST \/mcp/);
+      const unreachable = await message("http://127.0.0.1:9/mcp?token=sekret-query-2");
+      assert.match(unreachable, /could not reach http:\/\/127\.0\.0\.1:9\/mcp: /);
+      const credentials = await message("http://someone:sekret-password@127.0.0.1:9/mcp");
+      const unparsable = await message("not a url?token=sekret-query-3");
+      for (const m of [notFound, unreachable, credentials, unparsable]) assert.doesNotMatch(m, /sekret/, m);
+    } finally {
+      await echo.close();
+    }
+  });
+
+  it("stops reading a reply's stream when its request times out or is cancelled", async () => {
+    const hungUp: string[] = [];
+    const stalling = await serve((_req, res, body) => {
+      if (body?.id === undefined) {
+        res.writeHead(202).end();
+        return;
+      }
+      if (body.method !== "tools/call") {
+        const result = body.method === "initialize" ? { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, serverInfo: { name: "stalling" } } : { tools: [] };
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }));
+        return;
+      }
+      // A reply's stream that never gets to the reply: a comment every 50 ms.
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const tick = setInterval(() => res.write(": waiting\n\n"), 50);
+      res.on("close", () => {
+        clearInterval(tick);
+        hungUp.push((body.params as { name: string }).name);
+      });
+    });
+    const mcp = await McpConnection.connect({ name: "stalling", transport: "http", url: stalling.url }, limit);
+    try {
+      await assert.rejects(mcp.callTool("times-out", {}, { timeoutMs: 300 }), /got no answer/);
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), 100);
+      await assert.rejects(mcp.callTool("cancelled", {}, { signal: controller.signal }), /cancelled/);
+      for (let waited = 0; hungUp.length < 2 && waited < 2000; waited += 50) await new Promise((r) => setTimeout(r, 50));
+      assert.deepEqual(hungUp.sort(), ["cancelled", "times-out"], "both streams were let go of");
+    } finally {
+      await mcp.close();
+      await stalling.close();
+    }
+  });
+
   it("stops what a stdio server started when it closes", async () => {
     const { mcp, child } = await withChild("closes");
     try {

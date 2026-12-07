@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isGarbled, keepFrom, pruneToolResults, renderTranscript, TokenEstimator } from "../src/agent/context.ts";
+import { dropOldImages, historyChars, imageTokens, isGarbled, keepFrom, messageChars, pruneToolResults, renderTranscript, TokenEstimator } from "../src/agent/context.ts";
 import type { ChatMessage } from "../src/providers/types.ts";
-import { cleanTerminalOutput, collapseRepeatedLines, truncateMiddle } from "../src/util/text.ts";
+import { cleanTerminalOutput, collapseRepeatedLines, formatDuration, truncateMiddle } from "../src/util/text.ts";
 import { globToRegExp } from "../src/util/glob.ts";
 
 const history = (): ChatMessage[] => [
@@ -79,5 +79,78 @@ describe("text helpers", () => {
     assert.ok(globToRegExp("test_?.py").test("test_1.py"));
     assert.ok(globToRegExp("[!a]*.md").test("b.md"));
     assert.ok(!globToRegExp("[!a]*.md").test("a.md"));
+  });
+});
+
+describe("durations", () => {
+  it("round before they split, so 239.6 s is 4 min, not 3 min 60 s", () => {
+    assert.equal(formatDuration(239_600), "4 min");
+    assert.equal(formatDuration(90_000), "1 min 30 s");
+    assert.equal(formatDuration(600_000), "10 min");
+    assert.equal(formatDuration(59_960), "1 min");
+    assert.equal(formatDuration(59_600), "59.6 s");
+    assert.equal(formatDuration(999.7), "1.0 s");
+    assert.equal(formatDuration(250), "250 ms");
+  });
+});
+
+describe("images in the history", () => {
+  const image = (n: number) => ({ mediaType: "image/png" as const, data: "A".repeat(400_000 + n), width: 1000, height: 1000 });
+  const shown = (n: number): ChatMessage => ({ role: "tool", toolCallId: String(n), name: "read", content: `img${n}.png: a 1000×1000 PNG image`, images: [image(n)] });
+
+  it("count as the tokens a model bills for them, not as their base64", () => {
+    const m = shown(1);
+    // 1000×1000 is 1,334 tokens at 750 pixels a token, about 4,450 characters at the starting 0.3 tokens a character.
+    assert.ok(messageChars(m) > 4000 && messageChars(m) < 6000, String(messageChars(m)));
+    assert.ok(historyChars([m, m]) < 12_000);
+  });
+
+  it("are kept for the latest few only, older ones dropped with a note to read the file again", () => {
+    const messages: ChatMessage[] = [{ role: "user", content: "task" }, shown(1), shown(2), shown(3), shown(4)];
+    assert.equal(dropOldImages(messages, 3), 1);
+    const kept = messages.filter((m) => m.role === "tool" && m.images?.length).map((m) => (m as { toolCallId: string }).toolCallId);
+    assert.deepEqual(kept, ["2", "3", "4"]);
+    assert.match(String(messages[1]!.content), /^img1\.png: a 1000×1000 PNG image\n\[the image was dropped from the conversation to save context; read the file again to see it\]$/);
+    assert.equal(dropOldImages(messages, 3), 0, "nothing more to drop");
+  });
+
+  it("cost what Anthropic's high-resolution tier bills: ⌈w/28⌉ × ⌈h/28⌉ once scaled to 2576 px, at most 4784", () => {
+    // The vision page's own examples; DeepSeek publishes none, and over-counting only compacts early.
+    assert.equal(imageTokens(200, 200), 64);
+    assert.equal(imageTokens(1000, 1000), 1296);
+    assert.equal(imageTokens(1920, 1080), 2691);
+    assert.equal(imageTokens(3840, 2160), 4784, "scaled to 2576×1449");
+    assert.equal(imageTokens(4000, 4000), 4784, "the most an image costs");
+    assert.equal(imageTokens(10, 10), 1);
+  });
+
+  it("are kept within a total size as well as a count, newest first, so a request stays far below the APIs' limits", () => {
+    const big = (n: number): ChatMessage => ({ role: "tool", toolCallId: String(n), name: "read", content: `img${n}.png`, images: [{ mediaType: "image/png", data: "A".repeat(6_000_000), width: 2000, height: 2000 }] });
+    const messages: ChatMessage[] = [{ role: "user", content: "task" }, big(1), big(2), big(3)];
+    assert.equal(dropOldImages(messages, 4, 12_000_000), 1, "two of 6 MB fit in 12 MB; the oldest goes");
+    assert.deepEqual(messages.filter((m) => m.role === "tool" && m.images?.length).map((m) => (m as { toolCallId: string }).toolCallId), ["2", "3"]);
+  });
+
+  it("are never many in one request: 25 read at once leave the newest 4, under the 20 above which every image must be 3000 px or less", () => {
+    const messages: ChatMessage[] = [{ role: "user", content: "task" }, ...Array.from({ length: 25 }, (_, i) => shown(i + 1))];
+    dropOldImages(messages, 4);
+    assert.equal(messages.filter((m) => m.role === "tool" && m.images?.length).length, 4);
+  });
+
+  it("count those a person attached to a request with those tools showed, and show in the summarizer's transcript", () => {
+    const attached: ChatMessage = { role: "user", content: "this screenshot", images: [{ mediaType: "image/png", data: "iVBORw0K", width: 1000, height: 1000 }] };
+    const messages: ChatMessage[] = [attached, ...Array.from({ length: 4 }, (_, i) => shown(i + 1))];
+    assert.equal(dropOldImages(messages, 4), 1, "the oldest of the five, the attached one, goes");
+    assert.equal((messages[0] as { images?: unknown[] }).images, undefined);
+    assert.match(String(messages[0]!.content), /dropped/);
+    assert.match(renderTranscript([attached], 10_000), /USER:\nthis screenshot\n\[1 image attached\]/);
+  });
+
+  it("go when old results are pruned, and show in the summarizer's transcript as a note", () => {
+    const messages: ChatMessage[] = [{ role: "user", content: "task" }, shown(1), { role: "tool", toolCallId: "x", name: "bash", content: "ok" }];
+    pruneToolResults(messages, 1);
+    assert.equal((messages[1] as { images?: unknown[] }).images, undefined);
+    assert.match(String(messages[1]!.content), /dropped/);
+    assert.match(renderTranscript([shown(2)], 10_000), /RESULT of read:\nimg2\.png: a 1000×1000 PNG image\n\[1 image\]/);
   });
 });

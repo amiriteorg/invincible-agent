@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { Transcript } from "../src/agent/events.ts";
-import { resolveConfig, UsageError } from "../src/config.ts";
+import { configForModel, resolveConfig, UsageError } from "../src/config.ts";
 import { VERSION } from "../src/version.ts";
 import { ROOT, runCli, testEnv } from "./helpers/run.ts";
 
@@ -53,6 +53,25 @@ describe("the command line", () => {
     }
   });
 
+  it("closes the transcript once: a second close leaves alone the file that took its descriptor", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ia-test-"));
+    try {
+      const transcript = new Transcript(join(dir, "t.jsonl"));
+      transcript.close();
+      // The lowest free descriptor: the one the transcript had.
+      const other = openSync(join(dir, "other.txt"), "w");
+      try {
+        transcript.close();
+        assert.doesNotThrow(() => writeSync(other, "still open\n"), "the other file is still open");
+      } finally {
+        closeSync(other);
+      }
+      assert.equal(readFileSync(join(dir, "other.txt"), "utf8"), "still open\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("exits 2 on usage errors, before calling a model", async () => {
     for (const [args, message] of [
       [["--bogus"], /Unknown option '--bogus'/],
@@ -68,6 +87,16 @@ describe("the command line", () => {
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--transcript", "/no/such/dir/t.jsonl"], /--transcript: the folder \/no\/such\/dir doesn't exist/],
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--transcript", ROOT], /--transcript must be a file, not a folder/],
       [["acp", "-p", "x"], /-p doesn't go with acp/],
+      [["acp", "--mcp-config", "mcp.json"], /--mcp-config is for headless runs/],
+      [["acp", "--model", "m", "--base-url", "http://127.0.0.1:9", "--max-budget-usd", "0"], /--max-budget-usd must be a number above 0, not "0"/],
+      [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--max-budget-usd", "0"], /--max-budget-usd must be a number above 0, not "0"/],
+      [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--max-budget-usd", "lots"], /--max-budget-usd must be a number above 0, not "lots"/],
+      [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--max-budget-usd", "1"], /--max-budget-usd needs the model's price/],
+      [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--thinking", "maybe"], /--thinking must be on or off, not "maybe"/],
+      [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--effort", "extreme"], /--effort must be one of low, medium, high, xhigh, max, not "extreme"/],
+      [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--thinking-budget", "4096"], /--thinking-budget is for the anthropic provider/],
+      [["-p", "x", "--model", "claude-opus-5-5", "--provider", "anthropic", "--thinking", "off"], /claude-opus-5-5 always thinks: it can't be turned off/],
+      [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--mcp-config", "/no/such/mcp.json"], /--mcp-config: can't read \/no\/such\/mcp\.json \(ENOENT\)/],
       [["do", "it"], /Unexpected argument: do/],
     ] as const) {
       const run = await runCli([...args]);
@@ -75,6 +104,121 @@ describe("the command line", () => {
       assert.match(run.stderr, message);
       assert.match(run.stderr, /Run "invincible-agent --help" for usage\./);
     }
+  });
+
+  it("reads the MCP servers --mcp-config names, and explains a config it can't use without showing its values", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ia-test-"));
+    const file = (name: string, content: unknown): string => {
+      const path = join(dir, name);
+      writeFileSync(path, typeof content === "string" ? content : JSON.stringify(content));
+      return path;
+    };
+    const values = { model: "m", "base-url": "http://127.0.0.1:9" };
+    const env = { TOKEN: "sekret-token-1", GREETING: "hi" };
+    try {
+      const good = file("good.json", {
+        mcpServers: {
+          calc: { command: "node", args: ["server.js", "--greet=${GREETING}"], env: { KEY: "${TOKEN}", MODE: "${MODE:-fast}" } },
+          remote: { url: "https://mcp.example/mcp", headers: { authorization: "Bearer ${TOKEN}" } },
+          legacy: { type: "sse", url: "http://127.0.0.1:9/sse" },
+        },
+      });
+      assert.deepEqual(resolveConfig({ ...values, "mcp-config": [good] }, env).mcpServers, [
+        { name: "calc", transport: "stdio", command: "node", args: ["server.js", "--greet=hi"], env: { KEY: "sekret-token-1", MODE: "fast" } },
+        { name: "remote", transport: "http", url: "https://mcp.example/mcp", headers: { authorization: "Bearer sekret-token-1" } },
+        { name: "legacy", transport: "sse" },
+      ]);
+      assert.deepEqual(resolveConfig(values, env).mcpServers, [], "none without --mcp-config");
+      const refused = (paths: string[], message: RegExp): void => {
+        assert.throws(
+          () => resolveConfig({ ...values, "mcp-config": paths }, env),
+          (error: Error) => error instanceof UsageError && message.test(error.message) && !/sekret/.test(error.message),
+          paths.join(" "),
+        );
+      };
+      refused([join(dir, "missing.json")], /--mcp-config: can't read .*missing\.json \(ENOENT\)/);
+      // The parser's own message would quote the file around the error, the secret included.
+      refused([file("broken.json", '{"mcpServers": {"x": {"command": sekret-unquoted}}}')], /broken\.json isn't valid JSON/);
+      refused([file("shape.json", { servers: {} })], /shape\.json has no "mcpServers" object/);
+      refused([file("unset.json", { mcpServers: { x: { command: "s", env: { K: "${NOT_SET_HERE}" } } } })], /the MCP server "x" in .*unset\.json: \$\{NOT_SET_HERE\} in its env K isn't set/);
+      refused([file("url.json", { mcpServers: { x: { url: "ftp://host/?token=sekret-in-url" } } })], /the MCP server "x" in .*url\.json: its url must be an http\(s\) URL/);
+      refused([file("type.json", { mcpServers: { x: { type: "ws", url: "ws://host" } } })], /type must be stdio, http or sse, not "ws"/);
+      refused([file("command.json", { mcpServers: { x: { args: ["a"] } } })], /a stdio server needs a "command"/);
+      refused([good, file("again.json", { mcpServers: { calc: { command: "other" } } })], /the MCP server "calc" is in both .*good\.json and .*again\.json/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("takes block rules from INVINCIBLE_AGENT_BLOCK: commas between them, words within each", () => {
+    const base = { model: "m", "base-url": "http://127.0.0.1:9" };
+    assert.deepEqual(resolveConfig(base, {}).blockRules, [], "none by default");
+    assert.deepEqual(resolveConfig(base, { INVINCIBLE_AGENT_BLOCK: " git  push , ,npm publish,rm " }).blockRules, [["git", "push"], ["npm", "publish"], ["rm"]]);
+  });
+
+  it("masks secrets as INVINCIBLE_AGENT_MASK_SECRETS says, or as the mode does by default", () => {
+    const base = { model: "m", "base-url": "http://127.0.0.1:9" };
+    assert.equal(resolveConfig(base, {}).maskSecrets, null, "the mode's default: on in ACP, off headless");
+    assert.equal(resolveConfig(base, { INVINCIBLE_AGENT_MASK_SECRETS: "on" }).maskSecrets, true);
+    assert.equal(resolveConfig(base, { INVINCIBLE_AGENT_MASK_SECRETS: "off" }).maskSecrets, false);
+    assert.throws(() => resolveConfig(base, { INVINCIBLE_AGENT_MASK_SECRETS: "maybe" }), (error: Error) => error instanceof UsageError && /INVINCIBLE_AGENT_MASK_SECRETS must be on or off/.test(error.message));
+  });
+
+  it("keeps ACP sessions 30 days by default, as many as INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS says (0: forever)", () => {
+    const values = { model: "m", "base-url": "http://127.0.0.1:9" };
+    assert.equal(resolveConfig(values, {}).sessionsKeepDays, 30);
+    assert.equal(resolveConfig(values, { INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS: "0" }).sessionsKeepDays, 0);
+    assert.equal(resolveConfig(values, { INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS: " 7 " }).sessionsKeepDays, 7);
+    for (const bad of ["-1", "1.5", "a week"]) {
+      assert.throws(() => resolveConfig(values, { INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS: bad }), (error: Error) => error instanceof UsageError && /must be a whole number of days/.test(error.message), bad);
+    }
+  });
+
+  it("takes a spend ceiling from --max-budget-usd, and refuses it for a model whose price isn't known", () => {
+    const base = { model: "deepseek-flash", "base-url": "https://api.deepseek.com" };
+    assert.equal(resolveConfig(base, {}).maxBudgetUsd, null, "none by default");
+    assert.equal(resolveConfig({ ...base, "max-budget-usd": "0.5" }, {}).maxBudgetUsd, 0.5);
+    const unknown = { model: "some-model", "base-url": "http://127.0.0.1:9", "max-budget-usd": "0.5" };
+    assert.throws(
+      () => resolveConfig(unknown, {}),
+      (error: Error) => error instanceof UsageError && /--max-budget-usd needs the model's price.*INVINCIBLE_AGENT_PRICE/.test(error.message),
+      "no worst case can be priced",
+    );
+    assert.equal(resolveConfig(unknown, { INVINCIBLE_AGENT_PRICE: "1,2" }).maxBudgetUsd, 0.5, "unless a price is given");
+  });
+
+  it("takes the models a client may switch to from --models, each with its own window and price unless given for all", () => {
+    const base = { model: "deepseek-flash", "base-url": "https://api.deepseek.com" };
+    assert.deepEqual(resolveConfig(base, {}).models, ["deepseek-flash"], "the configured model alone by default");
+    const config = resolveConfig({ ...base, models: " deepseek-v4-pro , deepseek-flash,kimi-k2-test " }, {});
+    assert.deepEqual(config.models, ["deepseek-flash", "deepseek-v4-pro", "kimi-k2-test"], "the configured one first, each once");
+    assert.deepEqual(resolveConfig(base, { INVINCIBLE_AGENT_MODELS: "deepseek-v4-pro" }).models, ["deepseek-flash", "deepseek-v4-pro"]);
+    assert.throws(() => resolveConfig({ ...base, models: "deepseek-flash,two words" }, {}), (error: Error) => error instanceof UsageError && /--models takes model ids/.test(error.message));
+    const kimi = configForModel(config, "kimi-k2-test", {});
+    assert.equal(kimi.model, "kimi-k2-test");
+    assert.equal(kimi.contextWindow, 256_000, "its own window");
+    assert.deepEqual([kimi.price?.input, kimi.price?.output], [0.6, 2.5], "its own price");
+    assert.equal(kimi.images, false, "and images only where known to work");
+    assert.equal(configForModel(config, "deepseek-flash", {}), config, "the configured model: the configuration as it is");
+    const fixed = resolveConfig({ ...base, models: "kimi-k2-test", "context-window": "64000", "max-output-tokens": "4000" }, {});
+    assert.deepEqual([configForModel(fixed, "kimi-k2-test", {}).contextWindow, configForModel(fixed, "kimi-k2-test", {}).maxOutputTokens], [64_000, 4_000], "given for all, kept");
+  });
+
+  it("shows images only to models known to take them, unless INVINCIBLE_AGENT_IMAGES says", () => {
+    const images = (model: string, baseUrl: string, env: Record<string, string> = {}) => resolveConfig({ model, "base-url": baseUrl }, env).images;
+    assert.equal(images("deepseek-flash", "https://api.deepseek.com"), true, "probed: it takes them in tool results");
+    assert.equal(images("deepseek-flash", "https://api.deepseek.com/anthropic"), true);
+    assert.equal(images("deepseek-pro", "https://api.deepseek.com"), false, "not probed");
+    assert.equal(images("claude-opus-5-5", "https://api.anthropic.com"), true);
+    assert.equal(images("gpt-5", "https://api.openai.com/v1"), false, "not probed");
+    assert.equal(images("some-model", "http://127.0.0.1:9"), false);
+    assert.equal(images("some-model", "http://127.0.0.1:9", { INVINCIBLE_AGENT_IMAGES: "on" }), true);
+    assert.equal(images("deepseek-flash", "https://api.deepseek.com", { INVINCIBLE_AGENT_IMAGES: "off" }), false);
+    assert.equal(images("deepseek-flash", "https://api.deepseek.com", { INVINCIBLE_AGENT_IMAGES: "auto" }), true);
+    assert.throws(
+      () => images("m", "http://127.0.0.1:9", { INVINCIBLE_AGENT_IMAGES: "yes" }),
+      (error: Error) => error instanceof UsageError && /INVINCIBLE_AGENT_IMAGES must be on, off or auto, not "yes"/.test(error.message),
+    );
   });
 
   it("takes its defaults from the environment", () => {

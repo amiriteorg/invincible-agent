@@ -1,5 +1,6 @@
 import type { JsonSchema } from "../util/schema.ts";
 import type { ShellSession } from "./shell.ts";
+import type { ImageBlock } from "../providers/types.ts";
 
 /** How ACP shows a tool call. */
 export type ToolKind = "read" | "edit" | "search" | "execute" | "think" | "other";
@@ -41,9 +42,23 @@ export type Permission = "edit" | "command" | "outside";
 export interface PermissionGate {
   /**
    * `title` names the action for a person; `detail` is the call's input. Resolves true to go ahead. `extra` is
-   * what the client may show (a diff).
+   * what the client may show (a diff). `readOnly`: a command that can only read, inside the working directory
+   * (accept-edits mode runs it without asking). `destructive`: what a command destroys ("rm -r", "git push --force"),
+   * and whether it reaches past the session's own folder (a remote, a path outside it, a disk, the machine): ACP asks
+   * before one in every mode but auto, and in auto before one that reaches past the folder.
    */
-  ask(kind: Permission, request: { toolCallId: string; title: string; toolKind: ToolKind; rawInput: unknown; diff?: { path: string; oldText: string | null; newText: string } }): Promise<boolean>;
+  ask(
+    kind: Permission,
+    request: {
+      toolCallId: string;
+      title: string;
+      toolKind: ToolKind;
+      rawInput: unknown;
+      diff?: { path: string; oldText: string | null; newText: string };
+      readOnly?: boolean;
+      destructive?: { what: string; beyond: boolean };
+    },
+  ): Promise<boolean>;
 }
 
 export interface ToolContext {
@@ -59,6 +74,14 @@ export interface ToolContext {
   callId: string;
   /** When the run must end (epoch ms), if it has a time limit: a command's timeout never runs past it. */
   deadline?: number;
+  /** The model takes images: the read tool shows it an image file. */
+  images?: boolean;
+  /** Commands refused whatever the mode (INVINCIBLE_AGENT_BLOCK): each rule the words a command starts with. */
+  blockRules?: readonly (readonly string[])[];
+  /** Secrets are masked in what tools return: the model may hold "[secret masked: …]" in place of a value. */
+  masksSecrets?: boolean;
+  /** A line for the run's record (a `notice` event; a thought in ACP): a destructive command run, say. */
+  onNotice?(kind: string, message: string): void;
   /** The plan changed (ACP shows it). */
   onPlan?(items: PlanItem[]): void;
 }
@@ -66,10 +89,14 @@ export interface ToolContext {
 export interface ToolResult {
   /** What the model is told. */
   content: string;
+  /** Images the model is shown after the content (the read tool's, for a model that takes images). */
+  images?: ImageBlock[];
   isError: boolean;
   /** For ACP and the transcript. */
   exitCode?: number;
   diff?: { path: string; oldText: string | null; newText: string };
+  /** One diff for each file a call changed, when it changed several (apply_patch). */
+  diffs?: { path: string; oldText: string | null; newText: string }[];
   locations?: { path: string; line?: number }[];
 }
 

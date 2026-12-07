@@ -22,6 +22,13 @@ export interface Counters {
   names_repaired: number;
   /** Text-editor calls (view/create/str_replace) translated to read, write, edit. */
   editor_translated: number;
+  /** The way the model chose to change files, by call: edit (old and new strings), write (a whole file), apply_patch
+   * with the *** Begin Patch format, apply_patch with a unified diff, and apply_patch typed into bash. */
+  edits_with_edit: number;
+  edits_with_write: number;
+  edits_with_patch: number;
+  edits_with_diff: number;
+  edits_with_patch_in_bash: number;
   /** Argument names or values repaired. */
   args_repaired: number;
   unknown_tools: number;
@@ -43,6 +50,8 @@ export interface Counters {
   repeated_calls: number;
   compactions: number;
   context_overflows: number;
+  /** Reasoning sent back to a Chat Completions endpoint (reasoning_content), in characters, summed over requests. */
+  reasoning_chars_replayed: number;
 }
 
 export const newCounters = (): Counters => ({
@@ -54,6 +63,11 @@ export const newCounters = (): Counters => ({
   text_tool_calls: 0,
   names_repaired: 0,
   editor_translated: 0,
+  edits_with_edit: 0,
+  edits_with_write: 0,
+  edits_with_patch: 0,
+  edits_with_diff: 0,
+  edits_with_patch_in_bash: 0,
   args_repaired: 0,
   unknown_tools: 0,
   bad_json: 0,
@@ -72,9 +86,10 @@ export const newCounters = (): Counters => ({
   repeated_calls: 0,
   compactions: 0,
   context_overflows: 0,
+  reasoning_chars_replayed: 0,
 });
 
-export type RunStatus = "done" | "max_turns" | "timeout" | "cancelled" | "error" | "refusal";
+export type RunStatus = "done" | "max_turns" | "timeout" | "cancelled" | "error" | "refusal" | "max_budget";
 
 export interface UsageTotals {
   input_tokens: number;
@@ -82,6 +97,13 @@ export interface UsageTotals {
   cache_write_tokens: number;
   output_tokens: number;
   reasoning_tokens: number;
+}
+
+/** Reasoning settings as events record them (see providers/reasoning.ts). */
+export interface ReasoningRecord {
+  thinking: "on" | "off" | null;
+  effort: string | null;
+  budget_tokens: number | null;
 }
 
 export type AgentEvent =
@@ -94,7 +116,15 @@ export type AgentEvent =
       cwd: string;
       max_turns: number;
       timeout_s: number | null;
+      /** The spend ceiling in USD (--max-budget-usd), or null. */
+      max_budget_usd: number | null;
       context_window: number;
+      /** The reasoning settings asked for: null where the endpoint's default applies. */
+      reasoning: ReasoningRecord;
+      /** The project's instruction files the prompt holds, by path from the working directory (cut short: marked so). */
+      instructions: string[];
+      /** Instruction files neither read nor named, with why: "AGENTS.md (links outside the repository)". */
+      instructions_skipped: string[];
       task: string;
     }
   | { type: "assistant"; turn: number; text: string; reasoning?: string }
@@ -116,6 +146,7 @@ export type AgentEvent =
       cost_source: string;
       counters: Counters;
       elapsed_ms: number;
+      reasoning: ReasoningRecord;
     }
   // Transcript only: what was sent and what came back, in full.
   | { type: "system"; prompt: string; tools: unknown }
@@ -177,6 +208,7 @@ export class Transcript implements EventSink {
   private readonly fd: number;
   private seq = 0;
   private readonly started = Date.now();
+  private closed = false;
 
   constructor(path: string) {
     // Readable by its owner only: it holds command output and file contents. A file that was there keeps no
@@ -189,7 +221,10 @@ export class Transcript implements EventSink {
     writeSync(this.fd, `${JSON.stringify({ seq: ++this.seq, t_ms: Date.now() - this.started, ...event })}\n`);
   }
 
+  /** Once: a second close could close another file that has since taken the same descriptor. */
   close(): void {
+    if (this.closed) return;
+    this.closed = true;
     try {
       closeSync(this.fd);
     } catch {
@@ -199,6 +234,12 @@ export class Transcript implements EventSink {
 }
 
 /** Progress for a person, on stderr. */
+/** The reasoning settings in a few words, for the start line: nothing when none was set. */
+function reasoningWords(r: ReasoningRecord): string {
+  const words = [r.thinking ? `thinking ${r.thinking}` : "", r.budget_tokens !== null ? `budget ${formatInt(r.budget_tokens)}` : "", r.effort ? `effort ${r.effort}` : ""].filter(Boolean);
+  return words.length ? ` · ${words.join(", ")}` : "";
+}
+
 export class Pretty implements EventSink {
   private readonly write: (text: string) => void;
 
@@ -209,7 +250,7 @@ export class Pretty implements EventSink {
   emit(event: AgentEvent): void {
     switch (event.type) {
       case "start":
-        this.write(`invincible-agent ${event.version} · ${event.model} (${event.provider}, ${event.base_url}) · ${event.cwd}\n`);
+        this.write(`invincible-agent ${event.version} · ${event.model} (${event.provider}, ${event.base_url})${reasoningWords(event.reasoning)} · ${event.cwd}\n`);
         break;
       case "assistant":
         if (event.text.trim()) this.write(`\n${event.text.trim()}\n\n`);

@@ -4,8 +4,11 @@
  */
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { readMcpConfigs, type McpServerConfig } from "./mcp/config.ts";
 import { modelInfo, type Price } from "./providers/models.ts";
+import { checkReasoning, EFFORTS, type Effort, type Reasoning } from "./providers/reasoning.ts";
 import { DEFAULT_RETRY, type RetryPolicy } from "./providers/retry.ts";
+import { sessionsDir } from "./sessions.ts";
 
 export class UsageError extends Error {}
 
@@ -21,13 +24,29 @@ export interface AgentConfig {
   cwd: string;
   maxTurns: number;
   timeoutS: number | null;
+  /** The run's spend ceiling in USD (--max-budget-usd), for headless runs; null for none. */
+  maxBudgetUsd: number | null;
   allowOutside: boolean;
   contextWindow: number;
   maxOutputTokens: number;
+  /** What --context-window and --max-output-tokens gave, which hold for every model; null where the model's own apply. */
+  given: { contextWindow: number | null; maxOutputTokens: number | null };
+  /** The models an ACP client may switch the session to (--models), the configured one first. */
+  models: string[];
   temperature: number | undefined;
+  /** Thinking, effort and a thinking budget: what's unset isn't sent. */
+  reasoning: Reasoning;
   price: Price | null;
   priceSource: "table" | "env" | "none";
   bashTimeoutS: number;
+  /** Ask once, before a headless run that used tools finishes, for a check of the result as the task's checker will make it. */
+  finalCheck: boolean;
+  /** Read the project's instruction files (AGENTS.md, CLAUDE.md) into the system prompt (INVINCIBLE_AGENT_INSTRUCTIONS). */
+  instructions: boolean;
+  /** Mask credentials in what tools return (INVINCIBLE_AGENT_MASK_SECRETS); null: the mode's default, on in ACP, off headless. */
+  maskSecrets: boolean | null;
+  /** The read tool shows the model images: on for models known to take them in tool results, or as INVINCIBLE_AGENT_IMAGES says. */
+  images: boolean;
   retry: RetryPolicy;
   idleTimeoutMs: number;
   json: boolean;
@@ -39,6 +58,14 @@ export interface AgentConfig {
   hiddenEnv: string[];
   /** Variables passed through to the shell even so (--pass-env). */
   passEnv: string[];
+  /** MCP servers for a headless run (--mcp-config). */
+  mcpServers: McpServerConfig[];
+  /** Commands refused in every mode (INVINCIBLE_AGENT_BLOCK): each rule the words a command starts with. */
+  blockRules: string[][];
+  /** Where ACP sessions are kept for session/load (INVINCIBLE_AGENT_SESSIONS), or null for none. */
+  sessionsDir: string | null;
+  /** Kept sessions not written to in this many days are removed when ACP starts; 0 keeps them all. */
+  sessionsKeepDays: number;
 }
 
 export interface CliValues {
@@ -49,14 +76,20 @@ export interface CliValues {
   cwd?: string | undefined;
   "max-turns"?: string | undefined;
   timeout?: string | undefined;
+  "max-budget-usd"?: string | undefined;
   "allow-outside"?: boolean | undefined;
   "context-window"?: string | undefined;
   "max-output-tokens"?: string | undefined;
+  models?: string | undefined;
   temperature?: string | undefined;
+  thinking?: string | undefined;
+  effort?: string | undefined;
+  "thinking-budget"?: string | undefined;
   json?: boolean | undefined;
   transcript?: string | undefined;
   mode?: string | undefined;
   "pass-env"?: string[] | undefined;
+  "mcp-config"?: string[] | undefined;
 }
 
 /** Where a key for a known host is usually kept, when no --api-key-env is given. */
@@ -93,6 +126,26 @@ function positiveNumber(name: string, raw: string | undefined): number | undefin
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) throw new UsageError(`${name} must be a number above 0, not "${raw}".`);
   return n;
+}
+
+/**
+ * Whether the model is shown images (`auto`): Claude's take them in tool results (documented), and so does DeepSeek's
+ * deepseek-flash (probed, 2026-12-06), on both its endpoints. Others aren't assumed to, OpenAI's included (not probed:
+ * Chat Completions may want a tool message's parts to be text), since a model that refuses them would fail the run.
+ * INVINCIBLE_AGENT_IMAGES=on or off decides instead.
+ */
+function imagesFor(env: NodeJS.ProcessEnv, baseUrl: string, model: string): boolean {
+  const set = env.INVINCIBLE_AGENT_IMAGES?.trim();
+  if (set && set !== "on" && set !== "off" && set !== "auto") throw new UsageError(`INVINCIBLE_AGENT_IMAGES must be on, off or auto, not "${set}".`);
+  if (set === "on" || set === "off") return set === "on";
+  let host = "";
+  try {
+    host = new URL(baseUrl).hostname;
+  } catch {
+    return false;
+  }
+  if (/(^|\.)anthropic\.com$/.test(host)) return true;
+  return /(^|\.)deepseek\.com$/.test(host) && model === "deepseek-flash";
 }
 
 export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = process.env): AgentConfig {
@@ -151,10 +204,44 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
   }
 
   const info = modelInfo(model, env);
+  const maxBudgetUsd = positiveNumber("--max-budget-usd", values["max-budget-usd"]) ?? null;
+  if (maxBudgetUsd !== null && info.priceSource === "none") {
+    throw new UsageError("--max-budget-usd needs the model's price, to stop before a request that could cross it: INVINCIBLE_AGENT_PRICE gives one.");
+  }
   const temperature = values.temperature !== undefined ? Number(values.temperature) : undefined;
   if (temperature !== undefined && (!Number.isFinite(temperature) || temperature < 0 || temperature > 2)) {
     throw new UsageError(`--temperature must be a number from 0 to 2, not "${values.temperature}".`);
   }
+  const givenMaxOutput = positiveInt("--max-output-tokens", values["max-output-tokens"]) ?? null;
+  const givenWindow = positiveInt("--context-window", values["context-window"]) ?? null;
+  const maxOutputTokens = givenMaxOutput ?? info.maxOutputTokens;
+  const listed = (values.models ?? env.INVINCIBLE_AGENT_MODELS ?? "").split(",").map((m) => m.trim()).filter(Boolean);
+  const badModel = listed.find((m) => !/^[\w.:/@+-]{1,200}$/.test(m));
+  if (badModel !== undefined) throw new UsageError(`--models takes model ids separated by commas, not "${badModel}".`);
+  const models = [...new Set([model, ...listed])];
+  const thinking = (values.thinking ?? env.INVINCIBLE_AGENT_THINKING ?? "").trim().toLowerCase();
+  if (thinking && thinking !== "on" && thinking !== "off") throw new UsageError(`--thinking must be on or off, not "${thinking}".`);
+  const images = imagesFor(env, baseUrl, model);
+  const finalCheck = env.INVINCIBLE_AGENT_FINAL_CHECK?.trim();
+  if (finalCheck && finalCheck !== "on" && finalCheck !== "off") throw new UsageError(`INVINCIBLE_AGENT_FINAL_CHECK must be on or off, not "${finalCheck}".`);
+  const instructions = env.INVINCIBLE_AGENT_INSTRUCTIONS?.trim();
+  if (instructions && instructions !== "on" && instructions !== "off") throw new UsageError(`INVINCIBLE_AGENT_INSTRUCTIONS must be on or off, not "${instructions}".`);
+  const maskSecrets = env.INVINCIBLE_AGENT_MASK_SECRETS?.trim();
+  if (maskSecrets && maskSecrets !== "on" && maskSecrets !== "off") throw new UsageError(`INVINCIBLE_AGENT_MASK_SECRETS must be on or off, not "${maskSecrets}".`);
+  const effort = (values.effort ?? env.INVINCIBLE_AGENT_EFFORT ?? "").trim().toLowerCase();
+  if (effort && !(EFFORTS as readonly string[]).includes(effort)) throw new UsageError(`--effort must be one of ${EFFORTS.join(", ")}, not "${effort}".`);
+  const budgetRaw = (values["thinking-budget"] ?? env.INVINCIBLE_AGENT_THINKING_BUDGET ?? "").trim();
+  const reasoning: Reasoning = {
+    thinking: thinking ? (thinking as "on" | "off") : null,
+    effort: effort ? (effort as Effort) : null,
+    budgetTokens: budgetRaw ? positiveInt("--thinking-budget", budgetRaw)! : null,
+  };
+  try {
+    warnings.push(...checkReasoning(reasoning, provider, model, host, maxOutputTokens));
+  } catch (error) {
+    throw new UsageError((error as Error).message);
+  }
+
   const mode = (values.mode ?? env.INVINCIBLE_AGENT_MODE ?? "auto").trim().toLowerCase();
   if (mode !== "auto" && mode !== "ask" && mode !== "accept-edits") throw new UsageError(`--mode must be auto, ask or accept-edits, not "${mode}".`);
 
@@ -166,6 +253,19 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
   const badName = passEnv.find((n) => !ENV_NAME.test(n));
   if (badName !== undefined) throw new UsageError(`--pass-env takes names of environment variables, not "${badName}".`);
   const hiddenEnv = [...new Set([...(apiKeyEnv ? [apiKeyEnv] : []), ...KNOWN_KEY_VARS])].filter((n) => !passEnv.includes(n));
+
+  let mcpServers: McpServerConfig[] = [];
+  try {
+    mcpServers = readMcpConfigs((values["mcp-config"] ?? []).map((path) => resolve(path)), env);
+  } catch (error) {
+    throw new UsageError((error as Error).message);
+  }
+
+  const keepRaw = env.INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS?.trim();
+  const sessionsKeepDays = keepRaw ? Number(keepRaw) : 30;
+  if (!Number.isInteger(sessionsKeepDays) || sessionsKeepDays < 0) {
+    throw new UsageError(`INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS must be a whole number of days (0 keeps sessions forever), not "${keepRaw}".`);
+  }
 
   const seconds = (name: string): number | undefined => positiveNumber(name, env[name]);
   const retry: RetryPolicy = {
@@ -184,13 +284,21 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     cwd,
     maxTurns: positiveInt("--max-turns", values["max-turns"]) ?? 200,
     timeoutS: positiveNumber("--timeout", values.timeout) ?? null,
+    maxBudgetUsd,
     allowOutside: values["allow-outside"] === true,
-    contextWindow: positiveInt("--context-window", values["context-window"]) ?? info.contextWindow,
-    maxOutputTokens: positiveInt("--max-output-tokens", values["max-output-tokens"]) ?? info.maxOutputTokens,
+    contextWindow: givenWindow ?? info.contextWindow,
+    maxOutputTokens,
+    given: { contextWindow: givenWindow, maxOutputTokens: givenMaxOutput },
+    models,
     temperature,
+    reasoning,
     price: info.price,
     priceSource: info.priceSource,
     bashTimeoutS: Math.max(1, Math.round(seconds("INVINCIBLE_AGENT_BASH_TIMEOUT") ?? 120)),
+    finalCheck: finalCheck !== "off",
+    instructions: instructions !== "off",
+    maskSecrets: maskSecrets ? maskSecrets === "on" : null,
+    images,
     retry,
     idleTimeoutMs: (seconds("INVINCIBLE_AGENT_STREAM_IDLE_TIMEOUT") ?? 300) * 1000,
     json: values.json === true,
@@ -199,5 +307,33 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     warnings,
     hiddenEnv,
     passEnv,
+    mcpServers,
+    blockRules: (env.INVINCIBLE_AGENT_BLOCK ?? "")
+      .split(",")
+      .map((rule) => rule.trim().split(/\s+/).filter(Boolean))
+      .filter((rule) => rule.length > 0),
+    sessionsDir: sessionsDir(env),
+    sessionsKeepDays,
+  };
+}
+
+/**
+ * The configuration for another of the --models, on the same endpoint (an ACP client switching a session's model): its
+ * window, output limit, price and whether it takes images, as known for it, unless given for all. Its reasoning
+ * settings must suit it as they suited the first; otherwise this throws, saying why.
+ */
+export function configForModel(config: AgentConfig, model: string, env: NodeJS.ProcessEnv = process.env): AgentConfig {
+  if (model === config.model) return config;
+  const info = modelInfo(model, env);
+  const maxOutputTokens = config.given.maxOutputTokens ?? info.maxOutputTokens;
+  checkReasoning(config.reasoning, config.provider, model, new URL(config.baseUrl).hostname, maxOutputTokens);
+  return {
+    ...config,
+    model,
+    contextWindow: config.given.contextWindow ?? info.contextWindow,
+    maxOutputTokens,
+    price: info.price,
+    priceSource: info.priceSource,
+    images: imagesFor(env, config.baseUrl, model),
   };
 }

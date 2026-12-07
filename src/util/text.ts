@@ -60,6 +60,9 @@ export const formatInt = (n: number): string => Math.round(n).toLocaleString("en
 
 export const plural = (n: number, word: string, many = `${word}s`): string => `${formatInt(n)} ${n === 1 ? word : many}`;
 
+/** Dollars to the millionth at most, and to the cent at least: $0.50, $0.0033, $0.00125. */
+export const formatUsd = (n: number): string => `$${n.toFixed(6).replace(/(\.\d\d\d*?)0+$/, "$1")}`;
+
 function countLines(text: string): number {
   let n = 0;
   for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) n++;
@@ -102,9 +105,12 @@ export function preview(text: string, max = 120): string {
 
 /** A duration in words: "850 ms", "12.3 s", "4 min 5 s". */
 export function formatDuration(ms: number): string {
-  if (ms < 1000) return `${Math.round(ms)} ms`;
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
-  const minutes = Math.floor(ms / 60_000);
-  const seconds = Math.round((ms % 60_000) / 1000);
+  // Each unit's cut-off is where rounding would reach the next one: 999.7 ms is 1.0 s, 59.96 s is 1 min.
+  if (ms < 999.5) return `${Math.round(ms)} ms`;
+  if (ms < 59_950) return `${(ms / 1000).toFixed(1)} s`;
+  // Whole seconds first, then minutes: 239.6 s is 4 min, not 3 min 60 s.
+  const total = Math.round(ms / 1000);
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
   return seconds ? `${minutes} min ${seconds} s` : `${minutes} min`;
 }

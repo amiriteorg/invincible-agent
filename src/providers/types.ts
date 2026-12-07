@@ -16,7 +16,7 @@ export interface ThinkingBlock {
 }
 
 export type ChatMessage =
-  | { role: "user"; content: string }
+  | { role: "user"; content: string; images?: ImageBlock[] }
   | {
       role: "assistant";
       content: string;
@@ -27,7 +27,19 @@ export type ChatMessage =
       /** Thinking blocks (Anthropic Messages): sent back unchanged. */
       thinking?: ThinkingBlock[];
     }
-  | { role: "tool"; toolCallId: string; name: string; content: string; isError?: boolean };
+  | { role: "tool"; toolCallId: string; name: string; content: string; isError?: boolean; images?: ImageBlock[] };
+
+/**
+ * An image a tool showed (the read tool, for a model that takes images), sent after the result's text, or one the
+ * person attached to a request (ACP), sent before its text.
+ */
+export interface ImageBlock {
+  mediaType: "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+  /** The file, base64. */
+  data: string;
+  width: number;
+  height: number;
+}
 
 export interface Usage {
   /** Input tokens not read from a cache. */
@@ -102,6 +114,13 @@ export interface Provider {
   readonly name: "openai" | "anthropic";
   readonly model: string;
   readonly baseUrl: string;
+  /**
+   * The endpoint binds a thinking block to the system prompt, the tools and every message before it, and refuses one
+   * sent back after an edited prefix (Anthropic's API, and the clouds that host Claude): the session drops them when
+   * it edits the history. Elsewhere they are kept: DeepSeek's Anthropic endpoint needs them back and checks no prefix,
+   * and on an unknown host a refusal shows where a silent drop wouldn't.
+   */
+  readonly bindsThinking: boolean;
   complete(request: ModelRequest, handlers?: StreamHandlers): Promise<ModelResponse>;
 }
 

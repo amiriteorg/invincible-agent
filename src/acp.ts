@@ -2,22 +2,27 @@
  * `invincible-agent acp`: the Agent Client Protocol on stdin/stdout, for editors and Invincible Wrangler.
  *
  * - initialize, session/new, session/prompt, session/cancel, session/set_mode, session/close;
+ * - images attached to a prompt, for a model shown images (as the read tool shows image files);
  * - session/update: agent_message_chunk and agent_thought_chunk as the model streams, tool_call and
- *   tool_call_update (with diffs for edits), and plan;
+ *   tool_call_update (with diffs for edits), plan, and usage_update after each model request (the tokens in context,
+ *   the window, and the session's cost so far when the price is known);
  * - session/request_permission before edits and commands when the session's mode asks for it ("ask": both;
- *   "accept-edits": commands only; "auto", the default: neither), and before a file tool touches a path outside the
- *   session's folder unless --allow-outside;
+ *   "accept-edits": commands, except those that only read inside the session's folder; "auto", the default:
+ *   neither), before a destructive command (in auto, only one that reaches past the session's folder: git push
+ *   --force, rm -r outside it, disks), and before a file tool touches a path outside the folder unless --allow-outside;
  * - the client's file system (fs/read_text_file, fs/write_text_file) when it offers it, so edits go through its
  *   buffers;
  * - the MCP servers session/new names (stdio and HTTP; not the older SSE transport): their tools join the session's
- *   as mcp__<server>__<tool>, and their instructions join the system prompt.
+ *   as mcp__<server>__<tool>, and their instructions join the system prompt;
+ * - slash commands, offered with available_commands_update: /compact (the conversation summarized now), /init (an
+ *   AGENTS.md written for the repository) and /review (the changes reviewed).
  *
  * Nothing but the protocol is ever written to stdout: commands write to files, notes go to stderr.
  */
 import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
-import { dirname, isAbsolute } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
@@ -26,34 +31,84 @@ import {
   PROTOCOL_VERSION,
   RequestError,
   type AgentContext,
+  type AvailableCommand,
   type ClientCapabilities,
   type ContentBlock,
   type McpServer,
   type McpServerStdio,
+  type SessionConfigOption,
   type SessionModeState,
   type SessionUpdate,
   type StopReason,
   type ToolCallContent,
 } from "@agentclientprotocol/sdk";
-import type { AgentConfig, PermissionMode } from "./config.ts";
+import { configForModel, type AgentConfig, type PermissionMode } from "./config.ts";
 import { Transcript, type AgentEvent, type EventSink } from "./agent/events.ts";
 import { AgentSession } from "./agent/session.ts";
+import { findInstructions } from "./agent/instructions.ts";
+import { knownSecrets, secretMasker } from "./util/secrets.ts";
+import { initRequest, reviewRequest } from "./agent/prompt.ts";
 import { createProvider } from "./providers/index.ts";
 import { defaultTools } from "./tools/index.ts";
 import { localFiles } from "./tools/paths.ts";
 import { ToolRegistry } from "./tools/registry.ts";
-import { McpConnection, type McpServerSpec } from "./mcp/client.ts";
+import type { McpConnection, McpServerSpec } from "./mcp/client.ts";
+import { connectServers, serverEnv, sseNotice } from "./mcp/connect.ts";
 import { mcpTools } from "./mcp/tools.ts";
+import { keptUsage, page, SessionStore, type RequestUsage, type SessionSummary, type SessionUsage, type StoredSession } from "./sessions.ts";
 import { ShellSession } from "./tools/shell.ts";
 import type { FileAccess, Permission, PermissionGate } from "./tools/types.ts";
-import { formatDuration, preview } from "./util/text.ts";
+import { formatDuration, formatInt, formatUsd, plural, preview } from "./util/text.ts";
+import { imageInfo } from "./util/images.ts";
+import { MAX_IMAGE_BYTES, MAX_IMAGE_SIDE } from "./tools/files.ts";
+import type { ImageBlock } from "./providers/types.ts";
 import { NAME, VERSION } from "./version.ts";
 
 const MODES: SessionModeState["availableModes"] = [
-  { id: "auto", name: "Auto", description: "Edits and commands run without asking." },
-  { id: "accept-edits", name: "Accept edits", description: "Edits run without asking; commands ask first." },
+  { id: "auto", name: "Auto", description: "Edits and commands run without asking, but for destructive ones that reach past the folder (git push --force, rm -r outside it, disks)." },
+  { id: "accept-edits", name: "Accept edits", description: "Edits, and commands that only read inside the folder, run without asking; other commands ask first." },
   { id: "ask", name: "Ask", description: "Edits and commands ask first." },
 ];
+
+/**
+ * The slash commands offered to the client. A prompt that starts with one runs it, the rest of its first text being
+ * the command's input (slashCommand): /init and /review give the model a request written out in full; /compact
+ * compacts the conversation, with no request.
+ */
+const COMMANDS: AvailableCommand[] = [
+  {
+    name: "compact",
+    description: "Summarize the conversation so far, keeping the last reply, to free the context window.",
+    input: { hint: "what the summary should keep (optional)" },
+  },
+  {
+    name: "init",
+    description: "Write an AGENTS.md for this repository: its layout, commands and conventions, for agents to read.",
+    input: { hint: "what else it should cover (optional)" },
+  },
+  {
+    name: "review",
+    description: "Review the changes not committed yet (or the branch's commits) for bugs, without changing anything.",
+    input: { hint: "what to review instead (optional): a commit, a branch, files" },
+  },
+];
+
+/** The requests /init and /review give the model, from the command's input. */
+const COMMAND_REQUESTS: Record<string, (input: string) => string> = { init: initRequest, review: reviewRequest };
+
+/** What the model is told, before the request, at the first prompt after one the agent stopped in the middle of. */
+const INTERRUPTED =
+  "[The previous prompt was interrupted: the agent stopped before it ended. The conversation goes on from the last tool call that started or ended; a call marked interrupted may have done all of its work, part of it, or none. Check where things stand before carrying on.]";
+
+/** The slash command a prompt starts with ("/review the last commit"), and the rest of its first text: its input. */
+export function slashCommand(blocks: readonly ContentBlock[]): { name: string; input: string } | null {
+  const first = blocks[0];
+  if (first?.type !== "text") return null;
+  const match = /^\s*\/([a-z]+)(\s[\s\S]*)?$/i.exec(first.text);
+  const name = match?.[1]!.toLowerCase();
+  if (!name || !COMMANDS.some((c) => c.name === name)) return null;
+  return { name, input: (match![2] ?? "").trim() };
+}
 
 /** An event marked with its session, for a transcript shared by several. */
 const tagged = (event: AgentEvent, session: string): AgentEvent => Object.assign({ session }, event);
@@ -76,11 +131,57 @@ interface AcpSession {
   client: AgentContext | null;
   /** Updates go out in order, and all of them before the prompt's response. */
   updates: Promise<void>;
+  /** What the client was sent (streamed text joined) and the user's prompts, kept for session/load. */
+  record: SessionUpdate[];
+  /** For usage_update, and kept with the session so a loaded one goes on from its total. */
+  usage: SessionUsage;
+  /** The session's model, one of --models (session/set_config_option), and its context window. */
+  model: string;
+  contextWindow: number;
+  /** The session's model is shown images: those attached to a prompt, and image files the read tool reads. */
+  images: boolean;
+  /** The session's spend ceiling in USD (_meta[BUDGET_KEY], else --max-budget-usd), or null for none. */
+  maxBudgetUsd: number | null;
+  created: string;
+  /** Its last prompt was cut off (the agent stopped mid-prompt): its next prompt tells the model so. */
+  interrupted?: boolean;
+  /** Deleted (session/delete): never written again, though a prompt in flight ends after. */
+  deleted?: boolean;
 }
 
-/** The prompt's content blocks as one request. */
+/** Sessions in one page of session/list. */
+const LIST_PAGE = 100;
+
+/** The text of a streamed chunk of the agent's, to join with the next. */
+const chunkText = (u: SessionUpdate): string | null =>
+  (u.sessionUpdate === "agent_message_chunk" || u.sessionUpdate === "agent_thought_chunk") && u.content.type === "text" ? u.content.text : null;
+
+/** The prompt's content blocks as one request, its images left as notes. */
 export function promptText(blocks: readonly ContentBlock[]): string {
+  return promptParts(blocks, false).text;
+}
+
+/** An attached image as the model is shown it, or why it can't be: the read tool's formats and limits hold. */
+function attachedImage(block: { data?: string; mimeType?: string; uri?: string | null }): ImageBlock | string {
+  if (!block.data) return block.uri ? `only a link to it was given (${block.uri})` : "it holds no data";
+  // Every 4 characters of base64 are at most 3 bytes: one too large is refused before it is decoded.
+  const most = Math.floor(block.data.length / 4) * 3;
+  if (most > MAX_IMAGE_BYTES) return `it is about ${formatInt(most)} bytes, more than the ${formatInt(MAX_IMAGE_BYTES)} an image may be`;
+  const bytes = Buffer.from(block.data, "base64");
+  const info = imageInfo(bytes);
+  if (!info) return `it isn't a PNG, JPEG, GIF or WebP image (${block.mimeType ?? "no type given"})`;
+  if (bytes.length > MAX_IMAGE_BYTES) return `it is ${formatInt(bytes.length)} bytes, more than the ${formatInt(MAX_IMAGE_BYTES)} an image may be`;
+  if (info.width > MAX_IMAGE_SIDE || info.height > MAX_IMAGE_SIDE) return `it is ${info.width}×${info.height}, more than ${MAX_IMAGE_SIDE} pixels a side`;
+  return { mediaType: info.mediaType, data: bytes.toString("base64"), width: info.width, height: info.height };
+}
+
+/**
+ * The prompt's content blocks as one request: its text and, for a model shown images, the attached images it can be
+ * shown. An image it can't be shown becomes a note in the text saying why.
+ */
+export function promptParts(blocks: readonly ContentBlock[], showImages: boolean): { text: string; images: ImageBlock[] } {
   const parts: string[] = [];
+  const images: ImageBlock[] = [];
   for (const block of blocks) {
     switch (block.type) {
       case "text":
@@ -101,9 +202,16 @@ export function promptText(blocks: readonly ContentBlock[]): string {
         parts.push(typeof resource.text === "string" ? `<attached uri="${resource.uri}">\n${resource.text}\n</attached>` : `[Attached binary content: ${resource.uri}]`);
         break;
       }
-      case "image":
-        parts.push("[An image was attached; this agent can't see images.]");
+      case "image": {
+        if (!showImages) {
+          parts.push("[An image was attached; this agent can't see images.]");
+          break;
+        }
+        const shown = attachedImage(block);
+        if (typeof shown === "string") parts.push(`[An image was attached that can't be shown: ${shown}.]`);
+        else images.push(shown);
         break;
+      }
       case "audio":
         parts.push("[Audio was attached; this agent can't hear it.]");
         break;
@@ -111,7 +219,20 @@ export function promptText(blocks: readonly ContentBlock[]): string {
         break;
     }
   }
-  return parts.join("\n\n").trim();
+  return { text: parts.join("\n\n").trim(), images };
+}
+
+/** Where a client sets a session's spend ceiling in USD: _meta of session/new, load, resume, or a prompt (to raise it). */
+const BUDGET_KEY = "invincible-agent/maxBudgetUsd";
+
+/** The spend ceiling a request's _meta sets, or undefined for none; one that isn't a number above 0 is refused. */
+function budgetFrom(meta: unknown): number | undefined {
+  const value = ((meta ?? {}) as Record<string, unknown>)[BUDGET_KEY];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    throw RequestError.invalidParams({ [BUDGET_KEY]: value }, `${BUDGET_KEY} must be a number above 0`);
+  }
+  return value;
 }
 
 function stopReason(status: string): StopReason {
@@ -121,6 +242,7 @@ function stopReason(status: string): StopReason {
     case "cancelled":
       return "cancelled";
     case "max_turns":
+    case "max_budget":
       return "max_turn_requests";
     case "refusal":
       return "refusal";
@@ -129,45 +251,24 @@ function stopReason(status: string): StopReason {
   }
 }
 
-/**
- * The environment an MCP server's process gets: ours, without the keys the shell doesn't see either (unless passed
- * through by name), with the variables the client set for it.
- */
-function serverEnv(config: AgentConfig, extra: readonly { name: string; value: string }[]): NodeJS.ProcessEnv {
-  const hidden = new Set(config.hiddenEnv);
-  const passed = new Set(config.passEnv);
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value === undefined) continue;
-    if (!passed.has(key) && (hidden.has(key) || key.startsWith("INVINCIBLE_AGENT_") || (config.apiKey !== undefined && value === config.apiKey))) continue;
-    env[key] = value;
-  }
-  for (const { name, value } of extra) env[name] = value;
-  return env;
-}
-
 export async function runAcp(config: AgentConfig): Promise<number> {
   /** Starts a session's MCP servers, all at once; one that fails is left out and said so. */
   const connectMcpServers = async (servers: readonly McpServer[], cwd: string): Promise<{ connections: McpConnection[]; notices: string[] }> => {
-    const notices: string[] = [];
+    const left: string[] = [];
     const specs: McpServerSpec[] = [];
     for (const server of servers) {
       if ("type" in server && server.type === "sse") {
-        notices.push(`MCP server "${server.name}" uses the SSE transport, which this agent doesn't support (it takes stdio and HTTP servers): left out.`);
+        left.push(sseNotice(server.name));
       } else if ("type" in server && server.type === "http") {
         specs.push({ name: server.name, transport: "http", url: server.url, headers: Object.fromEntries((server.headers ?? []).map((h) => [h.name, h.value])) });
       } else {
         const stdio = server as McpServerStdio;
-        specs.push({ name: stdio.name, transport: "stdio", command: stdio.command, args: stdio.args ?? [], env: serverEnv(config, stdio.env ?? []), cwd });
+        const extra = Object.fromEntries((stdio.env ?? []).map((e) => [e.name, e.value]));
+        specs.push({ name: stdio.name, transport: "stdio", command: stdio.command, args: stdio.args ?? [], env: serverEnv(config, extra), cwd });
       }
     }
-    const settled = await Promise.allSettled(specs.map((spec) => McpConnection.connect(spec)));
-    const connections: McpConnection[] = [];
-    for (const result of settled) {
-      if (result.status === "fulfilled") connections.push(result.value);
-      else notices.push(`${(result.reason as Error).message} Its tools are not available in this session.`);
-    }
-    return { connections, notices };
+    const { connections, notices } = await connectServers(specs, "session");
+    return { connections, notices: [...left, ...notices] };
   };
 
   for (const warning of config.warnings) process.stderr.write(`invincible-agent: ${warning}\n`);
@@ -175,10 +276,130 @@ export async function runAcp(config: AgentConfig): Promise<number> {
   let clientCaps: ClientCapabilities = {};
   const transcript = config.transcript ? new Transcript(config.transcript) : undefined;
 
-  const send = (s: AcpSession, update: SessionUpdate): void => {
+  const store = config.sessionsDir ? new SessionStore(config.sessionsDir) : null;
+  if (store) {
+    try {
+      const { removed, warning } = store.prepare(config.sessionsKeepDays);
+      if (warning) process.stderr.write(`invincible-agent: ${warning}\n`);
+      if (removed) process.stderr.write(`invincible-agent: removed ${removed} kept session${removed === 1 ? "" : "s"} not used in ${config.sessionsKeepDays} days (INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS).\n`);
+    } catch (error) {
+      process.stderr.write(`invincible-agent: couldn't tidy the sessions folder ${store.dir}: ${(error as Error).message}\n`);
+    }
+  }
+  let saveFailed = false;
+  /** Saves the session for session/load. A failure is said once, on stderr; the session goes on. */
+  const persist = (s: AcpSession, running = false): void => {
+    if (!store || s.deleted) return;
+    try {
+      const history = s.agent.snapshot();
+      const title = history.requests[0] ? preview(history.requests[0], 100) : undefined;
+      store.save({
+        version: 1,
+        id: s.id,
+        cwd: s.cwd,
+        mode: s.mode,
+        model: s.model,
+        created: s.created,
+        updated: new Date().toISOString(),
+        ...(title ? { title } : {}),
+        usage: s.usage,
+        // Kept in the middle of a prompt: a session loaded with this still set was cut off there.
+        ...(running ? { running: true as const } : {}),
+        history,
+        updates: s.record,
+      });
+    } catch (error) {
+      if (!saveFailed) process.stderr.write(`invincible-agent: couldn't keep session ${s.id} for session/load: ${(error as Error).message}\n`);
+      saveFailed = true;
+    }
+  };
+  /** Keeps an update for session/load, joining streamed text to the chunk before it. */
+  const remember = (s: AcpSession, update: SessionUpdate): void => {
+    if (!store) return;
+    const last = s.record.at(-1);
+    const lastText = last ? chunkText(last) : null;
+    const text = chunkText(update);
+    if (last && lastText !== null && text !== null && last.sessionUpdate === update.sessionUpdate) {
+      s.record[s.record.length - 1] = { ...last, content: { type: "text", text: lastText + text } } as SessionUpdate;
+    } else s.record.push(update);
+  };
+  const notify = (s: AcpSession, update: SessionUpdate): void => {
     const client = s.client;
     if (!client) return;
     s.updates = s.updates.then(() => client.notify("session/update", { sessionId: s.id, update })).catch(() => {});
+  };
+  const send = (s: AcpSession, update: SessionUpdate): void => {
+    remember(s, update);
+    notify(s, update);
+  };
+  /**
+   * A session's usage as the client sees it: the context against its window, and the cost when it's known; after a
+   * model request, that request's own tokens and cost too, in _meta, for a client (or a log) to check the cost by.
+   */
+  const usageUpdate = (s: AcpSession, request?: RequestUsage): SessionUpdate => {
+    const u = s.usage;
+    // Under a spend ceiling, the ceiling and what the session has spent (null when that isn't known).
+    const meta = {
+      ...(request ? { "invincible-agent/request": request } : {}),
+      ...(s.maxBudgetUsd !== null ? { "invincible-agent/budget": { maxBudgetUsd: s.maxBudgetUsd, spentUsd: u.costUsd } } : {}),
+    };
+    return {
+      sessionUpdate: "usage_update",
+      used: u.used,
+      size: s.contextWindow,
+      ...(u.costUsd !== null ? { cost: { amount: u.costUsd, currency: "USD" } } : {}),
+      ...(Object.keys(meta).length ? { _meta: meta } : {}),
+    };
+  };
+
+  /** The session's model as a config option a client can change (category "model"): one of --models. */
+  const modelOption = (s: AcpSession): SessionConfigOption => ({
+    id: "model",
+    name: "Model",
+    category: "model",
+    type: "select",
+    currentValue: s.model,
+    options: config.models.map((m) => ({ value: m, name: m })),
+  });
+
+  const commandsUpdate: SessionUpdate = { sessionUpdate: "available_commands_update", availableCommands: COMMANDS };
+
+  /** What is left of a session's spend ceiling, or undefined without one; nothing, when its spend so far isn't known. */
+  const budgetLeft = (s: AcpSession): number | undefined =>
+    s.maxBudgetUsd === null ? undefined : s.usage.costUsd === null ? 0 : s.maxBudgetUsd - s.usage.costUsd;
+
+  /** /compact: the conversation compacted now; the reply says what it came to. */
+  const compactNow = async (s: AcpSession, focus: string): Promise<{ stopReason: StopReason }> => {
+    const controller = new AbortController();
+    s.controller = controller;
+    try {
+      let done: Awaited<ReturnType<AgentSession["compact"]>> = null;
+      let reply: string;
+      let kind = "compaction";
+      try {
+        done = await s.agent.compact(controller.signal, focus, budgetLeft(s));
+        if (done) {
+          reply = `Compacted: ${plural(done.summarized, "earlier message")} ${done.summarized === 1 ? "is" : "are"} summarized, and the context is about ${formatInt(done.after)} tokens (it was about ${formatInt(done.before)}).`;
+        } else {
+          reply = "Nothing to compact yet: there is one request and its reply, or less.";
+          kind = "compaction_skipped";
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return { stopReason: "cancelled" };
+        reply = `Couldn't compact the conversation, which is as it was: ${(error as Error).message}`;
+        kind = "compaction_failed";
+      }
+      // The context as it is now, estimated, until the next model request gives it.
+      if (done) s.usage = { ...s.usage, used: done.after };
+      transcript?.emit(tagged({ type: "notice", turn: 0, kind, message: reply }, s.id));
+      send(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } });
+      if (done) notify(s, usageUpdate(s));
+      await s.updates;
+      return { stopReason: "end_turn" };
+    } finally {
+      s.controller = null;
+      persist(s);
+    }
   };
 
   const bridge = (s: AcpSession): EventSink => ({
@@ -207,15 +428,18 @@ export async function runAcp(config: AgentConfig): Promise<number> {
         case "tool_result": {
           const full = s.agent.lastResults.get(event.id);
           const content: ToolCallContent[] = [];
-          if (full?.diff && !event.is_error) content.push({ type: "diff", path: full.diff.path, oldText: full.diff.oldText, newText: full.diff.newText });
+          if (!event.is_error) for (const d of full?.diffs ?? (full?.diff ? [full.diff] : [])) content.push({ type: "diff", path: d.path, oldText: d.oldText, newText: d.newText });
           content.push({ type: "content", content: { type: "text", text: event.content } });
+          // A command's output goes in its raw output too: clients that show commands as such (Invincible Wrangler's
+          // command cards) read it from there, not from the content.
+          const command = s.tools.get(event.name)?.kind === "execute";
           send(s, {
             sessionUpdate: "tool_call_update",
             toolCallId: event.id,
             status: event.is_error ? "failed" : "completed",
             content,
             ...(full?.locations?.length ? { locations: full.locations } : {}),
-            rawOutput: { is_error: event.is_error, ...(event.exit_code !== undefined ? { exit_code: event.exit_code } : {}) },
+            rawOutput: { is_error: event.is_error, ...(event.exit_code !== undefined ? { exit_code: event.exit_code } : {}), ...(command ? { output: event.content } : {}) },
           });
           break;
         }
@@ -228,6 +452,31 @@ export async function runAcp(config: AgentConfig): Promise<number> {
         case "notice":
           send(s, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: `\n[${event.message}]\n` } });
           break;
+        case "usage": {
+          // The request's prompt and its reply are what the context holds now. The cost adds up over the session's
+          // prompts; once a request's price isn't known, neither is the total. Not kept in the record: a loaded
+          // session tells its latest usage once instead.
+          // The request's own tokens and cost are kept with the session (and given in _meta), so the total can be
+          // recomputed from them: the client keeps only the latest usage.
+          const cost = s.usage.costUsd;
+          const request: RequestUsage = {
+            model: s.model,
+            at: new Date().toISOString(),
+            input_tokens: event.input_tokens,
+            cache_read_tokens: event.cache_read_tokens,
+            cache_write_tokens: event.cache_write_tokens,
+            output_tokens: event.output_tokens,
+            reasoning_tokens: event.reasoning_tokens,
+            cost_usd: event.cost_usd,
+          };
+          s.usage = {
+            used: event.input_tokens + event.cache_read_tokens + event.cache_write_tokens + event.output_tokens,
+            costUsd: cost === null || event.cost_usd === null ? null : cost + event.cost_usd,
+            requests: [...(s.usage.requests ?? []), request],
+          };
+          notify(s, usageUpdate(s, request));
+          break;
+        }
         default:
           break;
       }
@@ -236,10 +485,17 @@ export async function runAcp(config: AgentConfig): Promise<number> {
 
   const gate = (s: AcpSession): PermissionGate => ({
     async ask(kind, request) {
-      if (kind === "outside") {
-        if (config.allowOutside) return true;
-      } else if (s.mode === "auto" || (s.mode === "accept-edits" && kind === "edit")) return true;
-      if (s.alwaysAllow.has(kind)) return true;
+      // A destructive command: auto asks only before one that reaches past the session's folder (a remote's history, a
+      // path outside the folder, a disk, the machine), having been given the folder; the other modes ask before every
+      // one. Each time: no "allow all" covers them, and with no client to ask, they don't run.
+      const destructive = kind === "command" ? request.destructive : undefined;
+      const danger = destructive && (s.mode !== "auto" || destructive.beyond) ? destructive : undefined;
+      if (danger === undefined) {
+        if (kind === "outside") {
+          if (config.allowOutside) return true;
+        } else if (s.mode === "auto" || (s.mode === "accept-edits" && (kind === "edit" || request.readOnly === true))) return true;
+        if (s.alwaysAllow.has(kind)) return true;
+      }
       const client = s.client;
       if (!client) return false;
       await s.updates;
@@ -251,7 +507,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
             sessionId: s.id,
             toolCall: {
               toolCallId: request.toolCallId,
-              title: request.title,
+              title: danger ? `${request.title} (destructive: ${danger.what}${danger.beyond ? ", past the session's folder" : ""})` : request.title,
               kind: request.toolKind,
               status: "pending",
               rawInput: request.rawInput,
@@ -259,14 +515,14 @@ export async function runAcp(config: AgentConfig): Promise<number> {
             },
             options: [
               { optionId: "allow_once", name: "Allow", kind: "allow_once" },
-              { optionId: "allow_always", name: always, kind: "allow_always" },
+              ...(danger ? [] : [{ optionId: "allow_always", name: always, kind: "allow_always" as const }]),
               { optionId: "reject_once", name: "Reject", kind: "reject_once" },
             ],
           },
           s.controller ? { cancellationSignal: s.controller.signal } : {},
         );
         if (response.outcome.outcome !== "selected") return false;
-        if (response.outcome.optionId === "allow_always") {
+        if (response.outcome.optionId === "allow_always" && !danger) {
           s.alwaysAllow.add(kind);
           return true;
         }
@@ -296,104 +552,300 @@ export async function runAcp(config: AgentConfig): Promise<number> {
     };
   };
 
+  /** A client's folder for a session: an absolute path to an existing folder, as its real path. */
+  const folder = (path: string): string => {
+    if (!isAbsolute(path) || !existsSync(path) || !statSync(path).isDirectory()) {
+      throw RequestError.invalidParams({ cwd: path }, "cwd must be an absolute path to an existing folder");
+    }
+    return realpathSync(path);
+  };
+
+  /** Sessions being loaded, not open yet. */
+  const loading = new Set<string>();
+
+  /** A session in a folder, with its MCP servers: a new one, or one carrying on from a stored session. */
+  const open = async (id: string, cwd: string, mode: PermissionMode, servers: readonly McpServer[], stored?: StoredSession): Promise<AcpSession> => {
+    // A kept session goes on with the model it had, while that one is still offered.
+    let settings = config;
+    if (stored?.model && stored.model !== config.model && config.models.includes(stored.model)) {
+      try {
+        settings = configForModel(config, stored.model);
+      } catch (error) {
+        process.stderr.write(`invincible-agent: session ${id} goes on with ${config.model}, not ${stored.model}: ${(error as Error).message}\n`);
+      }
+    }
+    const { connections, notices } = await connectMcpServers(servers, cwd);
+    for (const notice of notices) process.stderr.write(`invincible-agent: ${notice}\n`);
+    const shell = new ShellSession({ cwd, hideEnv: config.hiddenEnv, hideValues: config.apiKey ? [config.apiKey] : [], passEnv: config.passEnv });
+    const builtIn = defaultTools({ defaultTimeoutS: config.bashTimeoutS });
+    const tools = connections.length ? new ToolRegistry([...builtIn.tools, ...mcpTools(connections, new Set(builtIn.names))]) : builtIn;
+    const s = {
+      id,
+      cwd,
+      mode,
+      alwaysAllow: new Set<Permission>(),
+      shell,
+      tools,
+      mcp: connections,
+      notices,
+      controller: null,
+      client: null,
+      updates: Promise.resolve(),
+      record: stored ? [...stored.updates] : [],
+      model: settings.model,
+      contextWindow: settings.contextWindow,
+      images: settings.images,
+      maxBudgetUsd: config.maxBudgetUsd,
+      // A new session has cost nothing yet; a kept one from before usage was kept, an unknown amount.
+      usage: stored ? (keptUsage(stored) ?? { used: 0, costUsd: null }) : { used: 0, costUsd: 0 },
+      created: stored?.created ?? new Date().toISOString(),
+    } as unknown as AcpSession;
+    const serverInstructions = Object.fromEntries(connections.filter((c) => c.instructions).map((c) => [c.name, c.instructions!]));
+    s.agent = new AgentSession({
+      provider: createProvider(settings),
+      tools,
+      shell,
+      root: cwd,
+      allowOutside: config.allowOutside,
+      files: files(s),
+      permissions: gate(s),
+      maxTurns: config.maxTurns,
+      contextWindow: settings.contextWindow,
+      reserveTokens: Math.min(settings.maxOutputTokens, Math.floor(settings.contextWindow / 4)),
+      maxOutputTokens: settings.maxOutputTokens,
+      price: settings.price,
+      priceSource: settings.priceSource,
+      interactive: true,
+      defaultTimeoutS: config.bashTimeoutS,
+      images: settings.images,
+      serverInstructions,
+      ...(config.instructions ? { instructions: findInstructions(cwd) } : {}),
+      ...(config.blockRules.length ? { blockRules: config.blockRules } : {}),
+      // On by default here (INVINCIBLE_AGENT_MASK_SECRETS=off doesn't mask).
+      ...(config.maskSecrets !== false ? { maskSecrets: secretMasker(knownSecrets(config.apiKey, config.hiddenEnv)) } : {}),
+      sink: bridge(s),
+      // Kept as each tool call starts and ends, so an agent stopped mid-prompt loses no finished work.
+      onCheckpoint: () => persist(s, true),
+      stream: {
+        onText: (text) => send(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } }),
+        onReasoning: (text) => send(s, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text } }),
+      },
+    });
+    if (stored) s.agent.restore(stored.history);
+    sessions.set(id, s);
+    return s;
+  };
+
+  /**
+   * A kept session opened again, in its own folder. session/load first shows the client the conversation as it was
+   * shown before, and refuses a session that is open; session/resume shows none of it (the client has it) and takes an
+   * open session as it is. Both then say where its usage stands, and the model carries on from it.
+   */
+  const reopen = async (
+    method: "session/load" | "session/resume",
+    params: { sessionId: string; cwd: string; mcpServers?: McpServer[] | null; _meta?: Record<string, unknown> | null },
+    client: AgentContext,
+  ): Promise<{ modes: SessionModeState; configOptions: SessionConfigOption[] }> => {
+    if (!store) throw RequestError.methodNotFound(method);
+    const cwd = folder(params.cwd);
+    const id = params.sessionId;
+    const replay = method === "session/load";
+    const cap = budgetFrom(params._meta);
+    const live = sessions.get(id);
+    if (live && !replay && live.cwd === cwd) {
+      if (cap !== undefined) live.maxBudgetUsd = cap;
+      return { modes: { currentModeId: live.mode, availableModes: MODES }, configOptions: [modelOption(live)] };
+    }
+    if (live || loading.has(id)) throw RequestError.invalidRequest({ sessionId: id }, live && !replay ? `session ${id} is open in ${live.cwd}` : "this session is already open");
+    let stored: StoredSession | null;
+    try {
+      stored = store.load(id);
+    } catch (error) {
+      throw RequestError.internalError({ sessionId: id }, (error as Error).message);
+    }
+    if (!stored) throw RequestError.sessionNotFound(id);
+    if (stored.cwd !== cwd) throw RequestError.invalidParams({ cwd: params.cwd }, `session ${id} was in ${stored.cwd}`);
+    const meta = (params._meta ?? {}) as Record<string, unknown>;
+    const asked = meta.mode ?? meta.permissionMode;
+    loading.add(id);
+    let s: AcpSession;
+    try {
+      s = await open(id, cwd, isMode(asked) ? asked : isMode(stored.mode) ? stored.mode : config.mode, params.mcpServers ?? [], stored);
+    } finally {
+      loading.delete(id);
+    }
+    s.client = client;
+    if (cap !== undefined) s.maxBudgetUsd = cap;
+    if (replay) for (const update of stored.updates) notify(s, update);
+    if (stored.running) {
+      s.interrupted = true;
+      notify(s, {
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "\n[This session's last prompt was interrupted: the agent stopped before it ended. It goes on from where it was kept, as its last tool call started or ended.]\n" },
+      });
+    }
+    if (s.usage.used > 0) notify(s, usageUpdate(s));
+    notify(s, commandsUpdate);
+    await s.updates;
+    return { modes: { currentModeId: s.mode, availableModes: MODES }, configOptions: [modelOption(s)] };
+  };
+
   const app = acpAgent({ name: NAME })
     .onRequest("initialize", ({ params }) => {
       clientCaps = params.clientCapabilities ?? {};
       return {
         protocolVersion: PROTOCOL_VERSION,
         agentCapabilities: {
-          loadSession: false,
-          promptCapabilities: { image: false, audio: false, embeddedContext: true },
+          loadSession: store !== null,
+          promptCapabilities: { image: config.images, audio: false, embeddedContext: true },
           mcpCapabilities: { http: true, sse: false },
-          sessionCapabilities: { close: {} },
+          sessionCapabilities: { close: {}, ...(store ? { list: {}, delete: {}, resume: {} } : {}) },
+          // A spend ceiling per session (_meta[BUDGET_KEY]), held by this agent: a client needn't match on names.
+          _meta: { [BUDGET_KEY]: true },
         },
         agentInfo: { name: NAME, title: "Invincible-agent", version: VERSION },
         authMethods: [],
       };
     })
     .onRequest("authenticate", () => ({}))
-    .onRequest("session/new", async ({ params }) => {
-      if (!isAbsolute(params.cwd) || !existsSync(params.cwd) || !statSync(params.cwd).isDirectory()) {
-        throw RequestError.invalidParams({ cwd: params.cwd }, "cwd must be an absolute path to an existing folder");
-      }
-      const cwd = realpathSync(params.cwd);
+    .onRequest("session/new", async ({ params, client }) => {
+      const cwd = folder(params.cwd);
       const meta = (params._meta ?? {}) as Record<string, unknown>;
       const asked = meta.mode ?? meta.permissionMode;
-      const id = randomUUID();
-      const { connections, notices } = await connectMcpServers(params.mcpServers ?? [], cwd);
-      for (const notice of notices) process.stderr.write(`invincible-agent: ${notice}\n`);
-      const shell = new ShellSession({ cwd, hideEnv: config.hiddenEnv, hideValues: config.apiKey ? [config.apiKey] : [], passEnv: config.passEnv });
-      const builtIn = defaultTools({ defaultTimeoutS: config.bashTimeoutS });
-      const tools = connections.length ? new ToolRegistry([...builtIn.tools, ...mcpTools(connections, new Set(builtIn.names))]) : builtIn;
-      const s = {
-        id,
-        cwd,
-        mode: isMode(asked) ? asked : config.mode,
-        alwaysAllow: new Set<Permission>(),
-        shell,
-        tools,
-        mcp: connections,
-        notices,
-        controller: null,
-        client: null,
-        updates: Promise.resolve(),
-      } as unknown as AcpSession;
-      const serverInstructions = Object.fromEntries(connections.filter((c) => c.instructions).map((c) => [c.name, c.instructions!]));
-      s.agent = new AgentSession({
-        provider: createProvider(config),
-        tools,
-        shell,
-        root: cwd,
-        allowOutside: config.allowOutside,
-        files: files(s),
-        permissions: gate(s),
-        maxTurns: config.maxTurns,
-        contextWindow: config.contextWindow,
-        reserveTokens: Math.min(config.maxOutputTokens, Math.floor(config.contextWindow / 4)),
-        price: config.price,
-        priceSource: config.priceSource,
-        interactive: true,
-        defaultTimeoutS: config.bashTimeoutS,
-        serverInstructions,
-        sink: bridge(s),
-        stream: {
-          onText: (text) => send(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } }),
-          onReasoning: (text) => send(s, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text } }),
-        },
-      });
-      sessions.set(id, s);
-      return { sessionId: id, modes: { currentModeId: s.mode, availableModes: MODES } };
+      const cap = budgetFrom(params._meta);
+      const s = await open(randomUUID(), cwd, isMode(asked) ? asked : config.mode, params.mcpServers ?? []);
+      s.client = client;
+      if (cap !== undefined) s.maxBudgetUsd = cap;
+      persist(s);
+      // Its commands once the client knows its id: just after this answer, which goes out first.
+      setImmediate(() => notify(s, commandsUpdate));
+      return { sessionId: s.id, modes: { currentModeId: s.mode, availableModes: MODES }, configOptions: [modelOption(s)] };
+    })
+    .onRequest("session/load", async ({ params, client }) => reopen("session/load", params, client))
+    .onRequest("session/resume", async ({ params, client }) => reopen("session/resume", params, client))
+    .onRequest("session/list", ({ params }) => {
+      if (!store) throw RequestError.methodNotFound("session/list");
+      let cwd: string | null = null;
+      if (params.cwd) {
+        if (!isAbsolute(params.cwd)) throw RequestError.invalidParams({ cwd: params.cwd }, "cwd must be an absolute path");
+        cwd = existsSync(params.cwd) ? realpathSync(params.cwd) : resolve(params.cwd);
+      }
+      let listed: ReturnType<typeof page<SessionSummary>>;
+      try {
+        listed = page(
+          store.list().filter((x) => cwd === null || x.cwd === cwd),
+          params.cursor,
+          LIST_PAGE,
+        );
+      } catch (error) {
+        throw RequestError.invalidParams({ cursor: params.cursor }, (error as Error).message);
+      }
+      return {
+        sessions: listed.items.map((x) => ({ sessionId: x.id, cwd: x.cwd, updatedAt: x.updated, ...(x.title ? { title: x.title } : {}) })),
+        ...(listed.next ? { nextCursor: listed.next } : {}),
+      };
+    })
+    .onRequest("session/delete", async ({ params }) => {
+      if (!store) throw RequestError.methodNotFound("session/delete");
+      const s = sessions.get(params.sessionId);
+      if (s) {
+        // An open one is closed first, and never written again.
+        s.deleted = true;
+        s.controller?.abort();
+        sessions.delete(s.id);
+        await Promise.all([s.shell.dispose(), ...s.mcp.map((c) => c.close())]);
+      }
+      if (!store.delete(params.sessionId) && !s) throw RequestError.sessionNotFound(params.sessionId);
+      return {};
+    })
+    .onRequest("session/set_config_option", ({ params }) => {
+      const s = sessions.get(params.sessionId);
+      if (!s) throw RequestError.sessionNotFound(params.sessionId);
+      if (params.configId !== "model") throw RequestError.invalidParams({ configId: params.configId }, "unknown config option: this agent has model");
+      const value = (params as { value?: unknown }).value;
+      if (typeof value !== "string" || !config.models.includes(value)) {
+        throw RequestError.invalidParams({ value }, `not one of the models this agent offers: ${config.models.join(", ")}`);
+      }
+      if (s.agent.busy) throw RequestError.invalidRequest(undefined, "a prompt is running in this session: change its model after it");
+      if (value !== s.model) {
+        let next: AgentConfig;
+        try {
+          next = configForModel(config, value);
+        } catch (error) {
+          throw RequestError.invalidParams({ value }, (error as Error).message);
+        }
+        s.agent.switchModel({
+          provider: createProvider(next),
+          contextWindow: next.contextWindow,
+          reserveTokens: Math.min(next.maxOutputTokens, Math.floor(next.contextWindow / 4)),
+          maxOutputTokens: next.maxOutputTokens,
+          price: next.price,
+          priceSource: next.priceSource,
+          images: next.images,
+        });
+        s.model = value;
+        s.contextWindow = next.contextWindow;
+        s.images = next.images;
+        persist(s);
+      }
+      return { configOptions: [modelOption(s)] };
     })
     .onRequest("session/set_mode", ({ params }) => {
       const s = sessions.get(params.sessionId);
       if (!s) throw RequestError.sessionNotFound(params.sessionId);
       if (!isMode(params.modeId)) throw RequestError.invalidParams({ modeId: params.modeId }, "unknown mode");
       s.mode = params.modeId;
+      persist(s);
       return {};
     })
     .onRequest("session/prompt", async ({ params, client }) => {
       const s = sessions.get(params.sessionId);
       if (!s) throw RequestError.sessionNotFound(params.sessionId);
       if (s.agent.busy) throw RequestError.invalidRequest(undefined, "a prompt is already running in this session");
+      // A prompt may set the session's spend ceiling anew (raise it, say, after a prompt that stopped at it).
+      const cap = budgetFrom(params._meta);
+      if (cap !== undefined) s.maxBudgetUsd = cap;
       s.client = client;
       if (s.notices.length) {
         send(s, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: `${s.notices.map((n) => `[${n}]`).join("\n")}\n` } });
         s.notices = [];
       }
-      const request = promptText(params.prompt);
-      if (!request) return { stopReason: "end_turn" };
+      const command = slashCommand(params.prompt);
+      if (command?.name === "compact") {
+        for (const block of params.prompt) remember(s, { sessionUpdate: "user_message_chunk", content: block });
+        return compactNow(s, command.input);
+      }
+      // /init and /review: the client is shown what the user typed, and the model is given the request in full.
+      const blocks = command ? [{ type: "text" as const, text: COMMAND_REQUESTS[command.name]!(command.input) }, ...params.prompt.slice(1)] : params.prompt;
+      const { text: asked, images } = promptParts(blocks, s.images);
+      // After a prompt cut off by the agent stopping, the model is told before the new request.
+      const request = asked && s.interrupted ? `${INTERRUPTED}\n\n${asked}` : asked;
+      if (asked) s.interrupted = false;
+      if (!request && !images.length) return { stopReason: "end_turn" };
+      for (const block of params.prompt) remember(s, { sessionUpdate: "user_message_chunk", content: block });
       const controller = new AbortController();
       s.controller = controller;
       try {
-        const result = await s.agent.run(request, { signal: controller.signal, ...(config.timeoutS ? { timeoutMs: config.timeoutS * 1000 } : {}) });
+        // Under a spend ceiling, the run gets what is left of it: no request starts whose worst case could cross it.
+        const left = budgetLeft(s);
+        const result = await s.agent.run(request, {
+          signal: controller.signal,
+          ...(config.timeoutS ? { timeoutMs: config.timeoutS * 1000 } : {}),
+          ...(images.length ? { images } : {}),
+          ...(left !== undefined ? { maxBudgetUsd: left } : {}),
+        });
         transcript?.emit(tagged({ type: "notice", turn: result.turns, kind: "prompt_done", message: `${result.status}${result.error ? `: ${result.error}` : ""}` }, s.id));
         if (result.status === "error" || result.status === "timeout") {
           send(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `\n\n[${result.status === "timeout" ? "Stopped: time limit" : "Stopped by an error"}: ${result.error ?? "unknown"}]` } });
+        } else if (result.status === "max_budget") {
+          const spent = s.usage.costUsd === null ? "an amount not known" : formatUsd(s.usage.costUsd);
+          send(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `\n\n[Stopped: the next model request could take this session past its spend ceiling (${formatUsd(s.maxBudgetUsd!)}); it has cost ${spent}.]` } });
         }
         await s.updates;
         return { stopReason: stopReason(result.status) };
       } finally {
         s.controller = null;
+        persist(s);
       }
     })
     .onNotification("session/cancel", ({ params }) => {
@@ -409,13 +861,45 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       return {};
     });
 
+  /**
+   * Every session stopped: its prompt, commands, background jobs, terminals and MCP servers. Once: a signal and the
+   * client going at the same moment (an editor closing) wait for the same stop, so neither exits before it's done.
+   */
+  let closing: Promise<void> | null = null;
+  const closeAll = (): Promise<void> =>
+    (closing ??= (async () => {
+      const open = [...sessions.values()];
+      sessions.clear();
+      await Promise.all(
+        open.map(async (s) => {
+          s.controller?.abort();
+          await Promise.all([s.shell.dispose(), ...s.mcp.map((c) => c.close())]);
+        }),
+      );
+    })());
+
+  // Told to stop (an editor closing it, Ctrl-C): the sessions are stopped as when the client goes, then the agent
+  // exits. What they started runs in process groups of their own, so it would outlive an agent that simply died. A
+  // second signal, or a stop taking more than 5 s, exits at once.
+  let stopping = false;
+  const onSignal = (): void => {
+    if (stopping) process.exit(1);
+    stopping = true;
+    setTimeout(() => process.exit(1), 5000).unref();
+    void closeAll().finally(() => {
+      transcript?.close();
+      process.exit(0);
+    });
+  };
+  const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
+  for (const signal of signals) process.on(signal, onSignal);
+
   const stream = ndJsonStream(Writable.toWeb(process.stdout) as WritableStream<Uint8Array>, Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>);
   const connection = app.connect(stream);
   await connection.closed;
-  for (const s of sessions.values()) {
-    s.controller?.abort();
-    await Promise.all([s.shell.dispose(), ...s.mcp.map((c) => c.close())]);
-  }
+  // The handlers stay while the sessions stop: a signal now waits for the same stop.
+  await closeAll();
+  for (const signal of signals) process.off(signal, onSignal);
   transcript?.close();
   return 0;
 }

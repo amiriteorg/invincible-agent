@@ -49,6 +49,7 @@ describe("a terminal session's members", () => {
     pids: () => Object.keys(sessions).map(Number),
     ttyOf: () => null,
     pidsOnTty: () => [],
+    startsOf: (pids) => new Map(pids.filter((pid) => pid in sessions).map((pid) => [pid, "since boot"])),
   });
   const elsewhere = (ttys: Record<number, string>): ProcessProbe => ({
     platform: "darwin",
@@ -60,6 +61,7 @@ describe("a terminal session's members", () => {
       Object.entries(ttys)
         .filter(([, t]) => t === tty)
         .map(([pid]) => Number(pid)),
+    startsOf: (pids) => new Map(pids.filter((pid) => pid in ttys).map((pid) => [pid, "since boot"])),
   });
 
   it("on Linux, are the processes of the session the leader leads", () => {
@@ -82,6 +84,28 @@ describe("a terminal session's members", () => {
     assert.equal(sessionMembers(500, elsewhere({ 100: "ttys001", 500: "ttys001", 501: "ttys001" })), null);
     assert.equal(sessionMembers(500, elsewhere({ 100: "ttys001", 500: "??" })), null);
     assert.equal(sessionMembers(500, elsewhere({ 100: "ttys001" })), null, "a leader that is gone");
+  });
+
+  it("elsewhere, are still listed after they lose the terminal, but not under a pid another process has taken", () => {
+    // The leader (500) and a job (501) on ttys009; then the leader exits, and the job, still running, loses the
+    // terminal (ps -t no longer lists it); then its pid goes to another process.
+    let onTty = [500, 501];
+    let starts = new Map([
+      [500, "Sun Dec  6 04:00:00 2026"],
+      [501, "Sun Dec  6 04:00:01 2026"],
+    ]);
+    const probe: ProcessProbe = {
+      ...elsewhere({ 100: "ttys001", 500: "ttys009" }),
+      pidsOnTty: () => onTty,
+      startsOf: (pids) => new Map(pids.filter((pid) => starts.has(pid)).map((pid) => [pid, starts.get(pid)!])),
+    };
+    const members = sessionMembers(500, probe)!;
+    assert.deepEqual(members(), [500, 501]);
+    onTty = [];
+    starts = new Map([[501, "Sun Dec  6 04:00:01 2026"]]);
+    assert.deepEqual(members(), [501], "the job that outlived the leader");
+    starts = new Map([[501, "Sun Dec  6 04:09:00 2026"]]);
+    assert.deepEqual(members(), [], "pid 501 is someone else's now");
   });
 
   it("never lists 0 or 1", () => {

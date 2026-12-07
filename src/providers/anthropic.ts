@@ -6,6 +6,7 @@
  */
 import { adaptiveCall, joinUrl, mapFinish, tokenCount, type Adaptable, type ProviderConfig } from "./common.ts";
 import { isContextOverflow, postStream, redact } from "./http.ts";
+import { anthropicReasoning } from "./reasoning.ts";
 import { ProviderError, type ChatMessage, type ModelRequest, type ModelResponse, type Provider, type StreamHandlers, type ThinkingBlock, type Usage } from "./types.ts";
 
 type Block = Record<string, unknown> & { type: string };
@@ -32,9 +33,17 @@ export function toAnthropicMessages(messages: readonly ChatMessage[]): Anthropic
     else out.push({ role, content: blocks });
   };
   for (const m of messages) {
-    if (m.role === "user") push("user", [{ type: "text", text: m.content.trim() ? m.content : "(empty)" }]);
+    if (m.role === "user") {
+      // A person's attached images come before the request's text, as Anthropic advises.
+      const images = (m.images ?? []).map((image) => ({ type: "image", source: { type: "base64", media_type: image.mediaType, data: image.data } }) as Block);
+      push("user", [...images, { type: "text", text: m.content.trim() ? m.content : "(empty)" }]);
+    }
     else if (m.role === "tool") {
-      push("user", [{ type: "tool_result", tool_use_id: m.toolCallId, content: m.content || "(no output)", ...(m.isError ? { is_error: true } : {}) }]);
+      const text = m.content || "(no output)";
+      const content = m.images?.length
+        ? [{ type: "text", text }, ...m.images.map((image) => ({ type: "image", source: { type: "base64", media_type: image.mediaType, data: image.data } }))]
+        : text;
+      push("user", [{ type: "tool_result", tool_use_id: m.toolCallId, content, ...(m.isError ? { is_error: true } : {}) }]);
     } else {
       const blocks: Block[] = (m.thinking ?? []).map((t) => ({ ...t }) as Block);
       if (m.content.trim()) blocks.push({ type: "text", text: m.content });
@@ -93,6 +102,16 @@ interface OpenBlock {
   input: unknown;
 }
 
+/** Hosts that bind thinking blocks to their prefix: Anthropic's API, and Claude on Bedrock, Vertex AI and Microsoft Foundry. */
+export function bindsThinkingAt(host: string): boolean {
+  return (
+    host === "api.anthropic.com" ||
+    /^bedrock-runtime(-fips)?\.[\w-]+\.amazonaws\.com$/.test(host) ||
+    /(^|[.-])aiplatform\.googleapis\.com$/.test(host) ||
+    /\.services\.ai\.azure\.com$/.test(host)
+  );
+}
+
 export class AnthropicProvider implements Provider {
   readonly name = "anthropic" as const;
   readonly model: string;
@@ -100,6 +119,7 @@ export class AnthropicProvider implements Provider {
   private readonly config: ProviderConfig;
   private readonly state: Adaptable;
   private readonly official: boolean;
+  readonly bindsThinking: boolean;
 
   constructor(config: ProviderConfig) {
     this.config = config;
@@ -113,6 +133,7 @@ export class AnthropicProvider implements Provider {
       // reported when the request is made
     }
     this.official = host === "api.anthropic.com";
+    this.bindsThinking = bindsThinkingAt(host);
   }
 
   private url(): string {
@@ -150,6 +171,7 @@ export class AnthropicProvider implements Provider {
       messages,
       ...(tools.length ? { tools } : {}),
       ...(this.state.temperature !== undefined ? { temperature: this.state.temperature } : {}),
+      ...(this.config.reasoning ? anthropicReasoning(this.config.reasoning, this.model, maxTokens) : {}),
     };
   }
 

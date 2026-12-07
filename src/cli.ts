@@ -24,15 +24,26 @@ Model:
                              https://api.anthropic.com)
   --api-key-env <NAME>       the environment variable that holds the API key (env INVINCIBLE_AGENT_API_KEY_ENV).
                              A key is never taken as an argument, and never printed.
+  --models <a,b,…>           acp only: the other models a client may switch a session to, on the same endpoint (env
+                             INVINCIBLE_AGENT_MODELS)
   --context-window <tokens>  the model's context window (default: known models, else 128000)
   --max-output-tokens <n>    max_tokens of a reply (default: per model; lowered if the endpoint refuses it)
   --temperature <t>          sampling temperature (default: the endpoint's own)
+  --thinking on|off          the model's thinking: DeepSeek's toggle, Claude's adaptive thinking (env
+                             INVINCIBLE_AGENT_THINKING; default: the endpoint's own)
+  --effort <level>           low, medium, high, xhigh or max: Claude's output_config.effort, reasoning_effort for
+                             Chat Completions (env INVINCIBLE_AGENT_EFFORT; default: the endpoint's own)
+  --thinking-budget <tokens> Claude's older models: think with this budget (budget_tokens, at least 1024; env
+                             INVINCIBLE_AGENT_THINKING_BUDGET)
 
 Run:
   -p, --prompt <task>        the task; "-" reads it from stdin
   --cwd <dir>                the working directory (default: the current one)
   --max-turns <n>            model turns at most (default 200)
   --timeout <seconds>        time limit for the run (default: none)
+  --max-budget-usd <usd>     spend ceiling: a run stops, exit 1, before a model request whose most cost could take
+                             the total past it (in ACP, each session's unless its client sets one); needs the
+                             model's price (default: none)
   --allow-outside            let the file tools read and write outside the working directory
   --pass-env <NAME>          let the shell see this key variable; by default the key in use and every key
                              variable known for a provider are hidden from commands (repeatable; env
@@ -40,6 +51,9 @@ Run:
   --json                     JSON lines on stdout: start, assistant, tool_call, tool_result, usage, retry,
                              notice, plan, final
   --transcript <file>        write a full JSONL transcript of the run
+  --mcp-config <file>        MCP servers for the run, as {"mcpServers": {"<name>": {"command": "…", "args": [],
+                             "env": {}} or {"url": "…", "headers": {}}}}; "\${NAME}" in a value takes that
+                             environment variable (repeatable)
   --mode <mode>              acp only: auto (default), accept-edits or ask: which actions ask the client's
                              permission first (env INVINCIBLE_AGENT_MODE)
 
@@ -76,6 +90,7 @@ async function main(argv: string[]): Promise<number> {
     if (positionals.length > 1) throw new UsageError(`Unexpected argument: ${positionals[1]}`);
     if (values.prompt !== undefined) throw new UsageError("-p doesn't go with acp: in ACP mode the client sends the prompts.");
     if (values.json) process.stderr.write(`${NAME}: --json is ignored in ACP mode (stdout carries the protocol).\n`);
+    if (values["mcp-config"]?.length) throw new UsageError("--mcp-config is for headless runs: in ACP mode the client names each session's MCP servers.");
     const config = resolveConfig(cli);
     const { runAcp } = await import("./acp.ts");
     return runAcp({ ...config, json: false });
@@ -98,14 +113,20 @@ const OPTIONS = {
   "api-key-env": { type: "string" },
   "max-turns": { type: "string" },
   timeout: { type: "string" },
+  "max-budget-usd": { type: "string" },
   json: { type: "boolean" },
   transcript: { type: "string" },
   "allow-outside": { type: "boolean" },
   "context-window": { type: "string" },
   "max-output-tokens": { type: "string" },
+  models: { type: "string" },
   temperature: { type: "string" },
+  thinking: { type: "string" },
+  effort: { type: "string" },
+  "thinking-budget": { type: "string" },
   mode: { type: "string" },
   "pass-env": { type: "string", multiple: true },
+  "mcp-config": { type: "string", multiple: true },
   help: { type: "boolean", short: "h" },
   version: { type: "boolean", short: "v" },
 } as const;

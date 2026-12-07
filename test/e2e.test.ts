@@ -5,8 +5,11 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { lastToolResult, openAIMessages, startFakeModel, type FakeTurn, type Script } from "./helpers/fake-model.ts";
+import { lastToolResult, openAIMessages, startFakeModel, type FakeTurn, type RecordedRequest, type Script } from "./helpers/fake-model.ts";
+import { png } from "./helpers/images.ts";
+import { startHttpMcp, STDIO_FIXTURE } from "./helpers/mcp.ts";
 import { expectExit, modelArgs, runCli, tempDir, testEnv } from "./helpers/run.ts";
+import { FAKE } from "./helpers/secrets.ts";
 
 type Ev = Record<string, unknown>;
 const ofType = (events: Ev[], type: string): Ev[] => events.filter((e) => e.type === type);
@@ -58,7 +61,7 @@ describe("headless runs", () => {
       assert.equal(first.headers.authorization, "Bearer sk-test-not-a-real-key-0123456789");
       assert.deepEqual(
         (first.body.tools as { function: { name: string } }[]).map((t) => t.function.name),
-        ["bash", "read", "edit", "write", "glob", "grep", "plan", "bash_output", "bash_kill", "terminal_start", "terminal_send", "terminal_close"],
+        ["bash", "read", "edit", "apply_patch", "write", "glob", "grep", "plan", "bash_output", "bash_kill", "terminal_start", "terminal_send", "terminal_close"],
       );
       assert.match(lastToolResult(model.requests[1]!), /\[turn 1 of 200\]/);
       // The key never reaches stdout or stderr.
@@ -306,6 +309,199 @@ describe("headless runs", () => {
     }
   });
 
+  it("stops before a model request that could cross the spend ceiling, with exit code 1, and shows the model what it has spent", async () => {
+    const work = join(dir.path, "budget");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    // Input next to free and output $2 per million tokens, with replies of at most 100 tokens: a request's worst case is
+    // $0.0002, and each request here costs $0.0001 (the fake model's 50 tokens out).
+    const model = await startFakeModel("openai", Array.from({ length: 6 }, () => ({ toolCalls: [{ name: "bash", arguments: { command: "true" } }] })));
+    try {
+      const run = await runCli(["-p", "Loop.", "--cwd", work, "--json", "--max-budget-usd", "0.00045", "--max-output-tokens", "100", ...modelArgs(model.url)], {
+        env: testEnv({ INVINCIBLE_AGENT_PRICE: "0.000001,2" }),
+      });
+      assert.equal(run.code, 1, run.stderr);
+      assert.equal(ofType(run.events, "start")[0]!.max_budget_usd, 0.00045, "the start event gives the ceiling");
+      const end = final(run.events);
+      assert.equal(end.status, "max_budget");
+      assert.equal(end.exit_code, 1);
+      assert.equal(model.requests.length, 3, "$0.0003 spent: a fourth could pass $0.00045");
+      assert.match(String(end.error), /The spend ceiling \(\$0\.00045\) could be crossed by the next request: the run cost \$0\.0003, and the next could cost up to \$0\.0002\./);
+      assert.ok(Number(end.cost_usd) <= 0.00045 && Math.abs(Number(end.cost_usd) - 0.0003) < 1e-8, `cost_usd ${end.cost_usd}`);
+      assert.match(lastToolResult(model.requests[1]!), /\[turn 1 of 200, \$0\.0001 of \$0\.00045 spent: little budget is left/);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("runs a destructive command as before, with a notice for the record", async () => {
+    const work = join(dir.path, "destroyed");
+    await import("node:fs").then((fs) => fs.mkdirSync(join(work, "junk", "a"), { recursive: true }));
+    const model = await startFakeModel("openai", [{ toolCalls: [{ name: "bash", arguments: { command: "rm -r junk" } }] }, { text: "Removed." }]);
+    try {
+      const run = await runCli(["-p", "Remove junk.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      assert.equal(run.code, 0, run.stderr);
+      assert.equal(existsSync(join(work, "junk")), false);
+      assert.deepEqual(
+        ofType(run.events, "notice")
+          .filter((e) => e.kind === "destructive")
+          .map((e) => e.message),
+        ["Destructive (rm -r, in the working folder): rm -r junk"],
+      );
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("refuses a command a block rule names, run with bash, in a terminal or typed into one, and the run goes on", async () => {
+    const work = join(dir.path, "blocked");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const blocked = /^This command is blocked by the rule "touch" \(INVINCIBLE_AGENT_BLOCK\)/;
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "bash", arguments: { command: "sudo -n touch a.txt || touch a.txt" } }] },
+      (req) => {
+        assert.match(lastToolResult(req), blocked);
+        return { toolCalls: [{ name: "terminal_start", arguments: { command: "touch b.txt" } }] };
+      },
+      (req) => {
+        assert.match(lastToolResult(req), blocked);
+        return { toolCalls: [{ name: "terminal_start", arguments: { command: "printf 'ready\\n'; cat" } }] };
+      },
+      (req) => {
+        assert.match(lastToolResult(req), /ready/);
+        return { toolCalls: [{ name: "terminal_send", arguments: { id: "term1", input: "touch c.txt<Enter>" } }] };
+      },
+      (req) => {
+        assert.match(lastToolResult(req), blocked);
+        return { toolCalls: [{ name: "bash", arguments: { command: "ls" } }] };
+      },
+      (req) => {
+        assert.match(lastToolResult(req), /\[exit code 0\]/, "what no rule names runs");
+        return { text: "No file could be made." };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "Make three files.", "--cwd", work, "--json", ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_BLOCK: "touch, git push" }) });
+      assert.equal(run.code, 0, run.stderr);
+      if (model.errors.length) throw model.errors[0];
+      for (const file of ["a.txt", "b.txt", "c.txt"]) assert.equal(existsSync(join(work, file)), false, file);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("masks credentials in what tools return when asked (INVINCIBLE_AGENT_MASK_SECRETS=on); headless runs don't by default", async () => {
+    const work = join(dir.path, "secrets");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    writeFileSync(join(work, "config.env"), `GITHUB_TOKEN=${FAKE.github}\nAWS_KEY=${FAKE.aws}\n`);
+    for (const [setting, masked] of [
+      [undefined, false],
+      ["on", true],
+    ] as const) {
+      const model = await startFakeModel("openai", [
+        { toolCalls: [{ name: "bash", arguments: { command: "cat config.env" } }] },
+        (req) => {
+          const result = lastToolResult(req);
+          if (masked) assert.match(result, /^GITHUB_TOKEN=\[secret masked: GitHub token\]\nAWS_KEY=\[secret masked: AWS access key id\]\n/);
+          assert.equal(result.includes(FAKE.github), !masked, "what the model is shown");
+          return { text: "Read it." };
+        },
+      ]);
+      try {
+        const run = await runCli(["-p", "Read config.env.", "--cwd", work, "--json", ...modelArgs(model.url)], { env: testEnv(setting ? { INVINCIBLE_AGENT_MASK_SECRETS: setting } : {}) });
+        assert.equal(run.code, 0, run.stderr);
+        if (model.errors.length) throw model.errors[0];
+        assert.equal(JSON.stringify(ofType(run.events, "tool_result")).includes(FAKE.github), !masked, "and the events");
+      } finally {
+        await model.close();
+      }
+    }
+  });
+
+  it("won't write a masked secret back: a write, edit or patch that holds the placeholder is refused, an edit around it works", async () => {
+    const work = join(dir.path, "secrets-write");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const config = join(work, "config.env");
+    writeFileSync(config, `GITHUB_TOKEN=${FAKE.github}\nDEBUG=false\n`);
+    const placeholder = "GITHUB_TOKEN=[secret masked: GitHub token]";
+    const refused = (req: RecordedRequest, what: string): void => {
+      const result = lastToolResult(req);
+      assert.match(result, /a secret you can't see/, `${what}: ${result}`);
+      assert.equal(readFileSync(config, "utf8"), `GITHUB_TOKEN=${FAKE.github}\nDEBUG=false\n`, `${what}: the file is as it was`);
+    };
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "read", arguments: { path: "config.env" } }] },
+      (req) => {
+        assert.match(lastToolResult(req), /GITHUB_TOKEN=\[secret masked: GitHub token\]/);
+        return { toolCalls: [{ name: "write", arguments: { path: "config.env", content: `${placeholder}\nDEBUG=true\n` } }] };
+      },
+      (req) => {
+        refused(req, "write");
+        return { toolCalls: [{ name: "edit", arguments: { path: "config.env", old_string: `${placeholder}\nDEBUG=false`, new_string: `${placeholder}\nDEBUG=true` } }] };
+      },
+      (req) => {
+        refused(req, "edit");
+        return { toolCalls: [{ name: "apply_patch", arguments: { input: `*** Begin Patch\n*** Update File: config.env\n@@\n ${placeholder}\n-DEBUG=false\n+DEBUG=true\n*** End Patch` } }] };
+      },
+      (req) => {
+        refused(req, "apply_patch");
+        return { toolCalls: [{ name: "bash", arguments: { command: `cat > config.env <<'EOF'\n${placeholder}\nDEBUG=true\nEOF` } }] };
+      },
+      (req) => {
+        refused(req, "a heredoc");
+        return { toolCalls: [{ name: "terminal_start", arguments: { command: `printf '${placeholder}\\n' > config.env` } }] };
+      },
+      (req) => {
+        refused(req, "a terminal's command");
+        return { toolCalls: [{ name: "terminal_start", arguments: { command: "printf 'ready\\n'; cat" } }] };
+      },
+      (req) => {
+        assert.match(lastToolResult(req), /ready/);
+        return { toolCalls: [{ name: "terminal_send", arguments: { id: "term1", input: `printf '${placeholder}\\n' > config.env<Enter>` } }] };
+      },
+      (req) => {
+        refused(req, "a line typed into a terminal");
+        return { toolCalls: [{ name: "edit", arguments: { path: "config.env", old_string: "DEBUG=false", new_string: "DEBUG=true" } }] };
+      },
+      (req) => {
+        assert.doesNotMatch(lastToolResult(req), /a secret you can't see/, "an edit of another line");
+        return { toolCalls: [{ name: "bash", arguments: { command: "grep DEBUG config.env" } }] };
+      },
+      (req) => {
+        assert.match(lastToolResult(req), /DEBUG=true/);
+        return { text: "DEBUG is on." };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "Turn DEBUG on in config.env.", "--cwd", work, "--json", ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_MASK_SECRETS: "on" }) });
+      if (model.errors.length) throw model.errors[0];
+      assert.equal(run.code, 0, run.stderr);
+      assert.equal(model.requests.length, 11, "every turn was played");
+      assert.equal(readFileSync(config, "utf8"), `GITHUB_TOKEN=${FAKE.github}\nDEBUG=true\n`, "the real token kept, DEBUG on");
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("runs a command holding the placeholder's text when nothing is masked (headless, by default)", async () => {
+    const work = join(dir.path, "secrets-unmasked");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "bash", arguments: { command: "cat > note.txt <<'EOF'\nGITHUB_TOKEN=[secret masked: GitHub token]\nEOF" } }] },
+      (req) => {
+        assert.match(lastToolResult(req), /\[exit code 0\]/);
+        return { text: "Written." };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "Write the note.", "--cwd", work, "--json", ...modelArgs(model.url)], { env: testEnv() });
+      if (model.errors.length) throw model.errors[0];
+      assert.equal(run.code, 0, run.stderr);
+      assert.equal(readFileSync(join(work, "note.txt"), "utf8"), "GITHUB_TOKEN=[secret masked: GitHub token]\n");
+    } finally {
+      await model.close();
+    }
+  });
+
   it("lowers max_tokens when the endpoint refuses it", async () => {
     const work = join(dir.path, "maxtokens");
     await import("node:fs").then((fs) => fs.mkdirSync(work));
@@ -320,6 +516,31 @@ describe("headless runs", () => {
       const run = await runCli(["-p", "Hi.", "--cwd", work, "--json", "--max-output-tokens", "32000", ...modelArgs(model.url)]);
       expectExit(run, 0, model);
       assert.equal(counters(run.events).max_tokens_reduced, 1);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("reads the project's instruction files into the system prompt, the repository's root first, unless told not to", async () => {
+    const repo = join(dir.path, "instructed");
+    const pkg = join(repo, "pkg");
+    await import("node:fs").then((fs) => fs.mkdirSync(join(repo, ".git"), { recursive: true }) && fs.mkdirSync(pkg, { recursive: true }));
+    writeFileSync(join(repo, "AGENTS.md"), "ROOT-RULE: run the tests with `make check`.\n");
+    writeFileSync(join(pkg, "CLAUDE.md"), "PKG-RULE: never edit pkg/generated/.\n");
+    const systemOf = (req: RecordedRequest): string => String(openAIMessages(req)[0]!.content);
+    const model = await startFakeModel("openai", [{ text: "Nothing to do." }, { text: "Nothing to do." }]);
+    try {
+      const run = await runCli(["-p", "Say whether there is anything to do.", "--cwd", pkg, "--json", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
+      const system = systemOf(model.requests[0]!);
+      assert.match(system, /^# Project instructions$/m);
+      assert.ok(system.indexOf("ROOT-RULE") > 0 && system.indexOf("ROOT-RULE") < system.indexOf("PKG-RULE"), "the root's first, then the working directory's");
+      assert.deepEqual(ofType(run.events, "start")[0]!.instructions, ["../AGENTS.md", "CLAUDE.md"]);
+      assert.deepEqual(ofType(run.events, "start")[0]!.instructions_skipped, []);
+      const off = await runCli(["-p", "Say whether there is anything to do.", "--cwd", pkg, "--json", ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_INSTRUCTIONS: "off" }) });
+      expectExit(off, 0, model);
+      assert.doesNotMatch(systemOf(model.requests[1]!), /ROOT-RULE|PKG-RULE|Project instructions/);
+      assert.deepEqual(ofType(off.events, "start")[0]!.instructions, []);
     } finally {
       await model.close();
     }
@@ -458,6 +679,62 @@ describe("headless runs", () => {
     }
   });
 
+  it("asks once, before it finishes, for a check of the result as the task's checker would make it", async () => {
+    const work = join(dir.path, "final-check");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "bash", arguments: { command: "echo hi > out.txt" } }] },
+      { text: "Done." },
+      (req) => {
+        const last = openAIMessages(req).at(-1)!;
+        assert.equal(last.role, "user");
+        assert.match(String(last.content), /^Before you finish, check your result the way the task's checker will/);
+        return { toolCalls: [{ name: "bash", arguments: { command: "cat out.txt" } }] };
+      },
+      { text: "Checked: out.txt holds hi. Done." },
+    ]);
+    try {
+      const run = await runCli(["-p", "Write hi to out.txt.", "--cwd", work, "--json", ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_FINAL_CHECK: "on" }) });
+      expectExit(run, 0, model);
+      const f = final(run.events);
+      assert.equal(f.status, "done");
+      assert.equal(f.turns, 4);
+      assert.equal(f.summary, "Checked: out.txt holds hi. Done.");
+      assert.equal(ofType(run.events, "notice").filter((n) => n.kind === "final_check").length, 1);
+      const bad = await runCli(["-p", "x", "--cwd", work, ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_FINAL_CHECK: "maybe" }) });
+      assert.equal(bad.code, 2);
+      assert.match(bad.stderr, /INVINCIBLE_AGENT_FINAL_CHECK must be on or off, not "maybe"/);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("shows the model an image it reads, inside the tool result, and keeps it out of the event log", async () => {
+    const work = join(dir.path, "image");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const file = png(24, 12);
+    writeFileSync(join(work, "shot.png"), file);
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "read", arguments: { path: "shot.png" } }] },
+      (req) => {
+        const result = openAIMessages(req).find((m) => m.role === "tool")!;
+        assert.deepEqual(result.content, [
+          { type: "text", text: `shot.png: a 24×12 PNG image (${file.length} bytes), shown below.\n\n[turn 1 of 200]` },
+          { type: "image_url", image_url: { url: `data:image/png;base64,${file.toString("base64")}` } },
+        ]);
+        return { text: "It is a red rectangle." };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "What is in shot.png?", "--cwd", work, "--json", ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_IMAGES: "on" }) });
+      expectExit(run, 0, model);
+      assert.equal(final(run.events).summary, "It is a red rectangle.");
+      assert.doesNotMatch(run.stdout, new RegExp(file.toString("base64").slice(0, 40).replace(/[+/]/g, "\\$&")), "no base64 in the events");
+    } finally {
+      await model.close();
+    }
+  });
+
   it("ends at the time limit, stopping the command in flight", async () => {
     const work = join(dir.path, "timeout");
     await import("node:fs").then((fs) => fs.mkdirSync(work));
@@ -470,6 +747,9 @@ describe("headless runs", () => {
       assert.equal(f.status, "timeout");
       assert.match(String(f.error), /time limit \(1\.0 s\)/);
       assert.ok(Date.now() - started < 10_000, "the sleep was stopped, not waited out");
+      // The model was told the limit up front.
+      const system = openAIMessages(model.requests[0]!).find((m) => m.role === "system");
+      assert.match(String(system?.content), /^- Time limit: 1\.0 s for the whole task/m);
     } finally {
       await model.close();
     }
@@ -569,6 +849,162 @@ describe("headless runs", () => {
       const c = counters(run.events);
       assert.equal(c.names_repaired, 1, "send_keys");
       assert.equal(c.args_repaired, 1, "session, keys, duration");
+      assert.equal(c.tool_errors, 0);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("uses the MCP servers --mcp-config names, says which it couldn't start, and stops them at the end", async () => {
+    const http = await startHttpMcp();
+    const log = join(dir.path, "mcp-fixture.log");
+    const config = join(dir.path, "mcp.json");
+    writeFileSync(
+      config,
+      JSON.stringify({
+        mcpServers: {
+          calc: { command: process.execPath, args: [STDIO_FIXTURE], env: { FIXTURE_GREETING: "${GREETING}", MCP_FIXTURE_CHILD: "1", MCP_FIXTURE_LOG: log } },
+          remote: { type: "http", url: http.url, headers: { authorization: "Bearer ${REMOTE_TOKEN}" } },
+          legacy: { type: "sse", url: "http://127.0.0.1:9/sse" },
+          broken: { command: "/no/such/mcp-server" },
+        },
+      }),
+    );
+    const toolResults = (req: RecordedRequest): string[] =>
+      openAIMessages(req)
+        .filter((m) => m.role === "tool")
+        .map((m) => String(m.content).replace(/\n\n\[turn.*\]$/, ""));
+    const model = await startFakeModel("openai", [
+      (req) => {
+        const tools = (req.body.tools as { function: { name: string } }[]).map((t) => t.function.name);
+        for (const name of ["mcp__calc__add", "mcp__calc__keys", "mcp__remote__echo"]) assert.ok(tools.includes(name), `${name} is offered`);
+        assert.match(String(openAIMessages(req)[0]!.content), /# MCP servers[^]*## calc\nUse add for any arithmetic\./, "the server's instructions are in the system prompt");
+        return {
+          toolCalls: [
+            { name: "mcp__calc__add", arguments: { a: 2, b: 3 } },
+            { name: "mcp__remote__echo", arguments: { text: "hi" } },
+            { name: "mcp__calc__greet", arguments: {} },
+            { name: "mcp__calc__keys", arguments: {} },
+          ],
+        };
+      },
+      (req) => {
+        // "none": the stdio server doesn't see the API key's variable, nor the agent's own settings.
+        assert.deepEqual(toolResults(req), ["5", "echo: hi", "hello from the config", "none"]);
+        return { text: "2 + 3 is 5." };
+      },
+    ]);
+    const alive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    let child = 0;
+    try {
+      const run = await runCli(["-p", "What is 2 + 3?", "--cwd", dir.path, "--json", "--mcp-config", config, ...modelArgs(model.url)], {
+        env: testEnv({ GREETING: "hello from the config", REMOTE_TOKEN: "test-token" }),
+      });
+      expectExit(run, 0, model);
+      const notices = ofType(run.events, "notice")
+        .filter((e) => e.kind === "mcp")
+        .map((e) => String(e.message));
+      assert.equal(notices.length, 2, notices.join("\n"));
+      assert.match(notices[0]!, /MCP server "legacy" uses the SSE transport/);
+      assert.match(notices[1]!, /MCP server "broken" didn't start: could not run \/no\/such\/mcp-server.* Its tools are not available in this run\./);
+      assert.ok(http.requests.some((r) => r.headers.authorization === "Bearer test-token"), "the header took the variable's value");
+      assert.ok(http.requests.some((r) => r.method === "DELETE"), "the HTTP server's session ended with the run");
+      child = Number(/^child (\d+)$/m.exec(readFileSync(log, "utf8"))![1]);
+      for (let waited = 0; alive(child) && waited < 3000; waited += 50) await new Promise((r) => setTimeout(r, 50));
+      assert.equal(alive(child), false, "the stdio server was stopped with the run, and what it started too");
+    } finally {
+      if (child && alive(child)) process.kill(child, "SIGKILL");
+      await model.close();
+      await http.close();
+    }
+  });
+
+  it("sends the reasoning settings it's given, from flags or the environment, and records them in start and final", async () => {
+    const model = await startFakeModel("openai", [{ text: "Done." }, { text: "Done." }, { text: "Done." }]);
+    try {
+      const set = await runCli(["-p", "Say done.", "--cwd", dir.path, "--json", "--thinking", "off", "--effort", "high", ...modelArgs(model.url)]);
+      expectExit(set, 0, model);
+      const asked = { thinking: "off", effort: "high", budget_tokens: null };
+      assert.deepEqual(ofType(set.events, "start")[0]!.reasoning, asked);
+      assert.deepEqual(final(set.events).reasoning, asked);
+      assert.deepEqual(model.requests[0]!.body.thinking, { type: "disabled" });
+      assert.equal(model.requests[0]!.body.reasoning_effort, "high");
+
+      const fromEnv = await runCli(["-p", "Say done.", "--cwd", dir.path, "--json", ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_EFFORT: "low" }) });
+      expectExit(fromEnv, 0, model);
+      assert.deepEqual(final(fromEnv.events).reasoning, { thinking: null, effort: "low", budget_tokens: null });
+      assert.equal(model.requests[1]!.body.reasoning_effort, "low");
+      assert.equal("thinking" in model.requests[1]!.body, false, "unset: not sent");
+
+      const plain = await runCli(["-p", "Say done.", "--cwd", dir.path, "--json", ...modelArgs(model.url)]);
+      expectExit(plain, 0, model);
+      assert.deepEqual(final(plain.events).reasoning, { thinking: null, effort: null, budget_tokens: null });
+      assert.equal("reasoning_effort" in model.requests[2]!.body, false);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("sends reasoning back with every turn that had it, a reply without tool calls too, and counts it", async () => {
+    const work = join(dir.path, "replay");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const [first, second] = ["a".repeat(10), "b".repeat(20)];
+    const model = await startFakeModel("openai", [
+      { reasoning: first, toolCalls: [{ name: "write", arguments: { path: "a.txt", content: "hi\n" } }] },
+      // It means to stop without checking: the agent objects, and the next request carries this reply back.
+      { reasoning: second, text: "Done." },
+      (req) => {
+        const done = openAIMessages(req).find((m) => m.role === "assistant" && m.content === "Done.") as { reasoning_content?: string } | undefined;
+        assert.equal(done?.reasoning_content, second, "the reply without tool calls goes back with its reasoning");
+        return { toolCalls: [{ name: "bash", arguments: { command: "cat a.txt" } }] };
+      },
+      { text: "Checked." },
+    ]);
+    try {
+      const run = await runCli(["-p", "Write a.txt.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
+      // Each request sends the history back: none, then the first turn's, then both, then both again.
+      assert.equal(counters(run.events).reasoning_chars_replayed, 0 + 10 + 30 + 30);
+      assert.equal(model.requests.length, 4);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("counts the way the model chose to change files: edit, write, a patch, a diff, or apply_patch typed into bash", async () => {
+    const work = join(dir.path, "formats");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const model = await startFakeModel("openai", [
+      {
+        toolCalls: [
+          { name: "apply_patch", arguments: { input: "*** Begin Patch\n*** Add File: a.txt\n+one\n*** End Patch" } },
+          { name: "apply_patch", arguments: { input: "--- /dev/null\n+++ b/b.txt\n@@ -0,0 +1 @@\n+bee\n" } },
+          { name: "bash", arguments: { command: "apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: c.txt\n+sea\n*** End Patch\nEOF" } },
+          { name: "edit", arguments: { path: "a.txt", old_string: "one", new_string: "uno" } },
+          { name: "write", arguments: { path: "d.txt", content: "dee\n" } },
+        ],
+      },
+      { toolCalls: [{ name: "bash", arguments: { command: "cat a.txt b.txt c.txt d.txt" } }] },
+      (req) => {
+        assert.match(lastToolResult(req), /uno\nbee\nsea\ndee/);
+        return { text: "Done." };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "Make the four files.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
+      const c = counters(run.events);
+      assert.deepEqual(
+        [c.edits_with_patch, c.edits_with_diff, c.edits_with_patch_in_bash, c.edits_with_edit, c.edits_with_write],
+        [1, 1, 1, 1, 1],
+      );
       assert.equal(c.tool_errors, 0);
     } finally {
       await model.close();

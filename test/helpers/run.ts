@@ -25,6 +25,8 @@ export function testEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     INVINCIBLE_AGENT_RETRY_BASE: "0.01",
     INVINCIBLE_AGENT_RETRY_MAX_WAIT: "0.05",
     INVINCIBLE_AGENT_RETRY_BUDGET: "5",
+    // Scripted conversations end where their script does; the final check has tests of its own.
+    INVINCIBLE_AGENT_FINAL_CHECK: "off",
     ...extra,
   };
 }

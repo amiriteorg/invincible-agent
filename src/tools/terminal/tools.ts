@@ -3,7 +3,9 @@
  * a screen. For what bash can't do: REPLs, editors, full-screen programs, anything that asks on its terminal (a
  * password, a confirmation, ssh), a VM's console.
  */
+import { writesMaskedSecret } from "../../util/secrets.ts";
 import { formatDuration, preview, truncateMiddle } from "../../util/text.ts";
+import { blockedBy, blockedNote, destroyedNote, destructive } from "../approval.ts";
 import { fail, ok, type Tool, type ToolContext } from "../types.ts";
 import { describeInput, keyBytes, textToBytes } from "./keys.ts";
 import type { PtySession, WaitOutcome } from "./pty.ts";
@@ -110,8 +112,20 @@ export const terminalStartTool: Tool = {
       return fail("No terminal can be opened here: this system has neither util-linux script, BSD script nor python3's pty module. Use bash, with the program's non-interactive options.");
     }
     const command = typeof args.command === "string" ? args.command : "";
-    const allowed = await ctx.permissions.ask("command", { toolCallId: ctx.callId, title: `Start a terminal: ${preview(command || "interactive shell", 200)}`, toolKind: "execute", rawInput: args });
+    const masked = ctx.masksSecrets ? writesMaskedSecret(command) : null;
+    if (masked) return fail(masked);
+    const rule = blockedBy(command, ctx.blockRules ?? []);
+    if (rule) return fail(blockedNote(rule));
+    const danger = destructive(command, ctx.shell.cwd, ctx.root);
+    const allowed = await ctx.permissions.ask("command", {
+      toolCallId: ctx.callId,
+      title: `Start a terminal: ${preview(command || "interactive shell", 200)}`,
+      toolKind: "execute",
+      rawInput: args,
+      ...(danger ? { destructive: danger } : {}),
+    });
     if (!allowed) return fail("The user declined to start this terminal. Don't start it again; choose another approach or explain what you need.");
+    if (danger) ctx.onNotice?.("destructive", destroyedNote(danger, command));
     let session: PtySession;
     try {
       session = await ctx.shell.terminals.start(command, typeof args.rows === "number" ? args.rows : DEFAULT_ROWS, typeof args.cols === "number" ? args.cols : DEFAULT_COLS);
@@ -202,8 +216,28 @@ export const terminalSendTool: Tool = {
     const input = typeof args.input === "string" ? args.input : "";
     if (input) {
       if (session.done) return fail(`${session.id} has exited; it takes no more input.\n${renderTerminal(session)}`);
-      const allowed = await ctx.permissions.ask("command", { toolCallId: ctx.callId, title: `Type into ${session.id}: ${preview(describeInput(input), 200)}`, toolKind: "execute", rawInput: args });
+      const masked = ctx.masksSecrets ? writesMaskedSecret(input) : null;
+      if (masked) return fail(`${masked}\n${renderTerminal(session)}`);
+      // Each line typed (to Enter) as a command a shell may run: a rule holds there too, and so does the destructive set.
+      const typed = textToBytes(input, false)
+        .split(/[\r\n]/)
+        .map((line) => line.replace(/[\x00-\x1f\x7f]/g, ""));
+      for (const line of typed) {
+        const rule = blockedBy(line, ctx.blockRules ?? []);
+        if (rule) return fail(`${blockedNote(rule)}\n${renderTerminal(session)}`);
+      }
+      // The folder a terminal's shell is in isn't known here: paths are judged from "/", so a relative one is outside.
+      const dangers = typed.map((line) => destructive(line, "/", ctx.root)).filter((d) => d !== null);
+      const danger = dangers.find((d) => d.beyond) ?? dangers[0];
+      const allowed = await ctx.permissions.ask("command", {
+        toolCallId: ctx.callId,
+        title: `Type into ${session.id}: ${preview(describeInput(input), 200)}`,
+        toolKind: "execute",
+        rawInput: args,
+        ...(danger ? { destructive: danger } : {}),
+      });
       if (!allowed) return fail("The user declined this input. Don't send it again; choose another approach or explain what you need.");
+      if (danger) ctx.onNotice?.("destructive", destroyedNote(danger, describeInput(input)));
     }
     const pattern = typeof args.wait_for === "string" && args.wait_for ? args.wait_for : undefined;
     const since = session.outputMark();

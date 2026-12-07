@@ -8,30 +8,54 @@
 import type { ToolSpec } from "../tools/registry.ts";
 import { adaptiveCall, joinUrl, mapFinish, tokenCount, type Adaptable, type ProviderConfig } from "./common.ts";
 import { isContextOverflow, postStream, redact } from "./http.ts";
-import { ProviderError, type ChatMessage, type ModelRequest, type ModelResponse, type Provider, type StreamHandlers, type Usage } from "./types.ts";
+import { openAIReasoning } from "./reasoning.ts";
+import { ProviderError, type ChatMessage, type ModelRequest, type ModelResponse, type Provider, type StreamHandlers, type Usage, type ImageBlock } from "./types.ts";
 
+type ContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
 type OpenAIMessage =
-  | { role: "system" | "user"; content: string }
+  | { role: "system"; content: string }
+  | { role: "user"; content: string | ContentPart[] }
   | {
       role: "assistant";
       content: string | null;
       reasoning_content?: string;
       tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[];
     }
-  | { role: "tool"; tool_call_id: string; content: string };
+  | { role: "tool"; tool_call_id: string; content: string | ContentPart[] };
+
+const imagePart = (image: ImageBlock): ContentPart => ({ type: "image_url", image_url: { url: `data:${image.mediaType};base64,${image.data}` } });
+
+/**
+ * The reasoning an assistant turn is sent back with: on every turn that came with reasoning_content, tool calls or
+ * not. DeepSeek's docs require it whenever a request carries tools, and ignore it otherwise; a turn without it would
+ * be a 400 the day they enforce that.
+ */
+export const replayedReasoning = (m: ChatMessage): string | null =>
+  m.role === "assistant" && m.reasoning && m.reasoningField === "reasoning_content" ? m.reasoning : null;
+
+/** How much reasoning a request sends back, in characters: it is paid for as input. */
+export const replayedReasoningChars = (messages: readonly ChatMessage[]): number => messages.reduce((n, m) => n + (replayedReasoning(m)?.length ?? 0), 0);
 
 export function toOpenAIMessages(system: string, messages: readonly ChatMessage[]): OpenAIMessage[] {
   const out: OpenAIMessage[] = [{ role: "system", content: system }];
   for (const m of messages) {
-    if (m.role === "user") out.push({ role: "user", content: m.content });
-    else if (m.role === "tool") out.push({ role: "tool", tool_call_id: m.toolCallId, content: m.content || "(no output)" });
+    // A person's attached images come before the request's text.
+    if (m.role === "user") out.push({ role: "user", content: m.images?.length ? [...m.images.map(imagePart), { type: "text", text: m.content }] : m.content });
+    else if (m.role === "tool") {
+      const text = m.content || "(no output)";
+      // Images go in the tool message itself, as parts after its text (DeepSeek and OpenAI take them there).
+      const content = m.images?.length
+        ? [{ type: "text" as const, text }, ...m.images.map(imagePart)]
+        : text;
+      out.push({ role: "tool", tool_call_id: m.toolCallId, content });
+    }
     else {
       const calls = m.toolCalls ?? [];
+      const reasoning = replayedReasoning(m);
       out.push({
         role: "assistant",
         content: m.content || (calls.length ? null : ""),
-        // Reasoning models (DeepSeek's thinking mode) want their reasoning back within a tool loop.
-        ...(calls.length && m.reasoning && m.reasoningField === "reasoning_content" ? { reasoning_content: m.reasoning } : {}),
+        ...(reasoning !== null ? { reasoning_content: reasoning } : {}),
         ...(calls.length ? { tool_calls: calls.map((c) => ({ id: c.id, type: "function" as const, function: { name: c.name, arguments: c.arguments } })) } : {}),
       });
     }
@@ -81,6 +105,8 @@ export class OpenAIProvider implements Provider {
   readonly name = "openai" as const;
   readonly model: string;
   readonly baseUrl: string;
+  /** Chat Completions sends no thinking blocks; the reasoning it sends back (reasoning_content) is never dropped. */
+  readonly bindsThinking = false;
   private readonly config: ProviderConfig;
   private readonly state: Adaptable;
   private ids = 0;
@@ -106,6 +132,7 @@ export class OpenAIProvider implements Provider {
       ...(request.tools.length ? { tools: request.tools.map((t: ToolSpec) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } })) } : {}),
       max_tokens: maxTokens,
       ...(this.state.temperature !== undefined ? { temperature: this.state.temperature } : {}),
+      ...(this.config.reasoning ? openAIReasoning(this.config.reasoning) : {}),
     };
   }
 

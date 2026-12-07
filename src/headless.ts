@@ -1,18 +1,26 @@
 /**
  * `invincible-agent -p "<task>"`: one run to completion. Exit code 0 when the model finished believing the task is
- * done, 1 when it gave up or failed (turn or time limit, an error, cancelled). Background jobs it started are left
- * running (a server the task asked for must outlive the agent); they are listed before the final event.
+ * done, 1 when it gave up or failed (turn or time limit, spend ceiling, an error, cancelled). Background jobs it
+ * started are left running (a server the task asked for must outlive the agent); they are listed before the final
+ * event. The MCP servers --mcp-config names start before the run, within its time limit, and stop after it.
  */
 import type { AgentConfig } from "./config.ts";
+import type { McpConnection, McpServerSpec } from "./mcp/client.ts";
+import { connectServers, serverEnv, sseNotice } from "./mcp/connect.ts";
+import { mcpTools } from "./mcp/tools.ts";
 import { FanOut, JsonLines, Pretty, Transcript, type EventSink } from "./agent/events.ts";
 import { AgentSession, usageTotals, type RunResult } from "./agent/session.ts";
+import { findInstructions } from "./agent/instructions.ts";
+import { knownSecrets, secretMasker } from "./util/secrets.ts";
 import { createProvider } from "./providers/index.ts";
 import { emptyUsage } from "./providers/types.ts";
 import { defaultTools } from "./tools/index.ts";
 import { localFiles } from "./tools/paths.ts";
+import { ToolRegistry } from "./tools/registry.ts";
 import { ShellSession } from "./tools/shell.ts";
 import type { PermissionGate } from "./tools/types.ts";
 import { newCounters } from "./agent/events.ts";
+import { reasoningRecord } from "./providers/reasoning.ts";
 import { preview } from "./util/text.ts";
 import { VERSION } from "./version.ts";
 
@@ -23,6 +31,21 @@ export const headlessPermissions: PermissionGate = {
   },
 };
 
+/** Starts the run's MCP servers, all at once, within the time left; one that fails is left out and said so. */
+async function startMcpServers(config: AgentConfig, startedAt: number): Promise<{ connections: McpConnection[]; notices: string[] }> {
+  if (!config.mcpServers.length) return { connections: [], notices: [] };
+  const left: string[] = [];
+  const specs: McpServerSpec[] = [];
+  for (const server of config.mcpServers) {
+    if (server.transport === "sse") left.push(sseNotice(server.name));
+    else if (server.transport === "http") specs.push({ name: server.name, transport: "http", url: server.url, headers: server.headers });
+    else specs.push({ name: server.name, transport: "stdio", command: server.command, args: server.args, env: serverEnv(config, server.env), cwd: config.cwd });
+  }
+  const remaining = config.timeoutS ? config.timeoutS * 1000 - (Date.now() - startedAt) : Infinity;
+  const { connections, notices } = await connectServers(specs, "run", { timeoutMs: Math.max(1, Math.min(30_000, remaining)) });
+  return { connections, notices: [...left, ...notices] };
+}
+
 function writeOut(text: string): void {
   try {
     process.stdout.write(text);
@@ -32,6 +55,7 @@ function writeOut(text: string): void {
 }
 
 export async function runHeadless(config: AgentConfig, task: string): Promise<number> {
+  const startedAt = Date.now();
   const sinks: EventSink[] = [config.json ? new JsonLines(writeOut) : new Pretty((t) => process.stderr.write(t))];
   let transcript: Transcript | undefined;
   if (config.transcript) {
@@ -41,13 +65,27 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
   const sink = new FanOut(sinks);
   for (const warning of config.warnings) process.stderr.write(`invincible-agent: ${warning}\n`);
 
+  const controller = new AbortController();
+  let interrupts = 0;
+  const onSignal = (): void => {
+    interrupts++;
+    if (interrupts > 1) process.exit(1);
+    controller.abort();
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+
   const shell = new ShellSession({
     cwd: config.cwd,
     hideEnv: config.hiddenEnv,
     hideValues: config.apiKey ? [config.apiKey] : [],
     passEnv: config.passEnv,
   });
-  const tools = defaultTools({ defaultTimeoutS: config.bashTimeoutS });
+  const builtIn = defaultTools({ defaultTimeoutS: config.bashTimeoutS });
+  const mcp = await startMcpServers(config, startedAt);
+  const tools = mcp.connections.length ? new ToolRegistry([...builtIn.tools, ...mcpTools(mcp.connections, new Set(builtIn.names))]) : builtIn;
+  const serverInstructions = Object.fromEntries(mcp.connections.filter((c) => c.instructions).map((c) => [c.name, c.instructions!]));
+  const instructions = config.instructions ? findInstructions(config.cwd) : { files: [], unread: [], nested: [], skipped: [] };
   const session = new AgentSession({
     provider: createProvider(config),
     tools,
@@ -59,10 +97,19 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     maxTurns: config.maxTurns,
     contextWindow: config.contextWindow,
     reserveTokens: Math.min(config.maxOutputTokens, Math.floor(config.contextWindow / 4)),
+    maxOutputTokens: config.maxOutputTokens,
     price: config.price,
     priceSource: config.priceSource,
     interactive: false,
     defaultTimeoutS: config.bashTimeoutS,
+    ...(config.timeoutS ? { timeLimitS: config.timeoutS } : {}),
+    finalCheck: config.finalCheck,
+    images: config.images,
+    ...(mcp.connections.length ? { serverInstructions } : {}),
+    instructions,
+    ...(config.blockRules.length ? { blockRules: config.blockRules } : {}),
+    // Off by default here: a task may need to see or move a key it is given (INVINCIBLE_AGENT_MASK_SECRETS=on masks).
+    ...(config.maskSecrets === true ? { maskSecrets: secretMasker(knownSecrets(config.apiKey, config.hiddenEnv)) } : {}),
     sink,
   });
   sink.emit({ type: "system", prompt: session.system, tools: tools.specs() });
@@ -75,23 +122,23 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     cwd: config.cwd,
     max_turns: config.maxTurns,
     timeout_s: config.timeoutS,
+    max_budget_usd: config.maxBudgetUsd,
     context_window: config.contextWindow,
+    reasoning: reasoningRecord(config.reasoning),
+    instructions: instructions.files.map((f) => (f.truncated ? `${f.path} (cut short)` : f.path)),
+    instructions_skipped: instructions.skipped,
     task,
   });
-
-  const controller = new AbortController();
-  let interrupts = 0;
-  const onSignal = (): void => {
-    interrupts++;
-    if (interrupts > 1) process.exit(1);
-    controller.abort();
-  };
-  process.on("SIGINT", onSignal);
-  process.on("SIGTERM", onSignal);
+  for (const notice of mcp.notices) sink.emit({ type: "notice", turn: 0, kind: "mcp", message: notice });
 
   let result: RunResult;
   try {
-    result = await session.run(task, { signal: controller.signal, ...(config.timeoutS ? { timeoutMs: config.timeoutS * 1000 } : {}) });
+    result = await session.run(task, {
+      signal: controller.signal,
+      startedAt,
+      ...(config.timeoutS ? { timeoutMs: config.timeoutS * 1000 } : {}),
+      ...(config.maxBudgetUsd !== null ? { maxBudgetUsd: config.maxBudgetUsd } : {}),
+    });
   } catch (error) {
     result = {
       status: "error",
@@ -109,7 +156,8 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     process.off("SIGTERM", onSignal);
   }
 
-  const running = shell.jobList.filter((job) => !job.done);
+  // A command moved to the background is stopped with the shell, as a foreground one would be: it isn't left running.
+  const running = shell.jobList.filter((job) => !job.done && !job.moved);
   if (running.length) {
     sink.emit({
       type: "notice",
@@ -118,7 +166,7 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
       message: `Left running: ${running.map((job) => `${job.id} (pid ${job.pid}, log ${job.logPath}): ${preview(job.command, 80)}`).join("; ")}`,
     });
   }
-  await shell.dispose({ keepBackground: true });
+  await Promise.all([shell.dispose({ keepBackground: true }), ...mcp.connections.map((c) => c.close())]);
 
   const exitCode = result.status === "done" ? 0 : 1;
   sink.emit({
@@ -133,6 +181,7 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     cost_source: result.costSource,
     counters: result.counters,
     elapsed_ms: result.elapsedMs,
+    reasoning: reasoningRecord(config.reasoning),
   });
   if (!config.json && result.summary) writeOut(`${result.summary}\n`);
   transcript?.close();
