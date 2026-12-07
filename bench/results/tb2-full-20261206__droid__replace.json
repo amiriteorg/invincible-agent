@@ -1,0 +1,69 @@
+{
+  "main_job": "tb2-full-20261206__droid__deepseek-deepseek-flash__all",
+  "rerun_job": "tb2-full-20261206-infra__droid__deepseek-deepseek-flash__named8",
+  "n": 89,
+  "measured": {
+    "passed": 65,
+    "passed_adjusted": 64,
+    "passed_adjusted_grade_a": 64
+  },
+  "with_reruns": {
+    "passed": 72,
+    "passed_adjusted": 69,
+    "passed_adjusted_grade_a": 69
+  },
+  "replaced": [
+    {
+      "task": "torch-pipeline-parallelism",
+      "passed": true,
+      "never_started_again": false,
+      "exception": null
+    },
+    {
+      "task": "torch-tensor-parallelism",
+      "passed": true,
+      "never_started_again": false,
+      "exception": "AgentTimeoutError"
+    },
+    {
+      "task": "train-fasttext",
+      "passed": false,
+      "never_started_again": false,
+      "exception": "AgentTimeoutError"
+    },
+    {
+      "task": "tune-mjcf",
+      "passed": true,
+      "never_started_again": false,
+      "exception": "AgentTimeoutError"
+    },
+    {
+      "task": "video-processing",
+      "passed": true,
+      "never_started_again": false,
+      "exception": null
+    },
+    {
+      "task": "vulnerable-secret",
+      "passed": true,
+      "never_started_again": false,
+      "exception": null
+    },
+    {
+      "task": "winning-avg-corewars",
+      "passed": true,
+      "never_started_again": false,
+      "exception": null
+    },
+    {
+      "task": "write-compressor",
+      "passed": true,
+      "never_started_again": false,
+      "exception": null
+    }
+  ],
+  "not_rerun": [
+    "qemu-alpine-ssh",
+    "qemu-startup"
+  ]
+}

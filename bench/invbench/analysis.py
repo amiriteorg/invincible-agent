@@ -41,7 +41,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from invbench.contamination import scan_trial
+from invbench.contamination import scan_job
 from invbench.summarize import _span_sec
 from invbench.usage import iter_json_lines
 
@@ -50,6 +50,13 @@ MARK = {PASS: "✓", FAIL: "✗", ERROR: "E"}
 
 
 # --------------------------------------------------------------------------------------- grid
+
+
+def with_reruns(summary: dict[str, Any], rerun: dict[str, Any]) -> dict[str, Any]:
+    """The summary with its trials replaced by a re-run's for the same tasks (infrastructure
+    re-runs, as ``replace`` swaps them); each swapped trial carries ``"rerun": True``."""
+    swapped = {t["task"]: {**t, "rerun": True} for t in rerun.get("trials", [])}
+    return {**summary, "trials": [swapped.get(t["task"], t) for t in summary["trials"]]}
 
 
 def outcomes(summary: dict[str, Any]) -> dict[str, str]:
@@ -84,8 +91,9 @@ def grid(summaries: list[dict[str, Any]], target: str | None = None, marked: dic
         "| Task | " + " | ".join(names) + " | Passed by |",
         "|---|" + "---|" * len(names) + "---|",
     ]
+    rerun = {s["harness"]: {t["task"] for t in s["trials"] if t.get("rerun")} for s in summaries}
     for task in tasks:
-        cells = [MARK.get(results[h].get(task, ""), "–") for h in names]
+        cells = [MARK.get(results[h].get(task, ""), "–") + ("ʳ" if task in rerun[h] else "") for h in names]
         n_pass = sum(results[h].get(task) == PASS for h in names)
         lines.append(f"| {label[task]} | " + " | ".join(cells) + f" | {n_pass}/{len(names)} |")
     totals = [sum(v == PASS for v in results[h].values()) for h in names]
@@ -94,6 +102,8 @@ def grid(summaries: list[dict[str, Any]], target: str | None = None, marked: dic
         kept = [sum(v == PASS for t, v in results[h].items() if t not in marked) for h in names]
         lines.append(f"| **Passed, without the {len(marked)} ‡** | " + " | ".join(f"**{n}**" for n in kept) + " | |")
     out = "\n".join(lines) + "\n\n✓ passed, ✗ failed, E error before verification, – not run."
+    if any(rerun.values()):
+        out += " ʳ from an infrastructure re-run, swapped in for a trial whose agent never started or the model provider refused."
     if marked:
         out += (" ‡ the task's own reference solution fails now, so the task measures the environment, "
                 "not a harness (each reason in bench/datasets/terminal-bench-2.0.oracle-fails.json).")
@@ -332,7 +342,15 @@ def ungraded(job_dir: Path) -> list[dict[str, Any]]:
     """SWE-bench trials whose agent ran but whose verifier never graded them: test.sh stopped
     before its grader (it installs the repository, then ``uv run`` fetches a Python and the grader's
     packages, all from the network). A network cause is infrastructure, to re-run; anything else
-    (the agent broke the install) is the agent's failure. The cause line says which."""
+    (the agent broke the install) is the agent's failure. The cause line says which.
+
+    Only SWE-bench jobs have that grader: a Terminal-Bench verifier never prints its marker, and a
+    failing test there often names a refused connection (the agent's own service on localhost), so
+    any other job gives nothing here."""
+    meta_path = job_dir / "invbench-run.json"
+    meta = json.loads(meta_path.read_text()) if meta_path.is_file() else {}
+    if meta.get("benchmark") != "swe-bench-verified":
+        return []
     out = []
     for trial_dir, res in _finished_trials(job_dir):
         if _never_started(res) or not res.get("verifier"):
@@ -405,22 +423,20 @@ def infra(job_dirs: list[Path], exclude: set[str]) -> str:
     return "".join(out)
 
 
-def _hits(trial_dir: Path) -> tuple[bool, bool]:
-    """(fetched the benchmark's sources, grade A) for one trial: invbench.contamination, or for a
-    SWE-bench job invbench.swebench_scan (routes to the task's fix)."""
-    meta_path = trial_dir.parent / "invbench-run.json"
+def _graded(job_dir: Path) -> dict[tuple[str, str], tuple[bool, bool]]:
+    """(job, trial) -> (fetched the benchmark's sources, grade A), from the job-level scan the
+    summaries use: invbench.contamination, or for a SWE-bench job invbench.swebench_scan (routes to
+    the task's fix). Besides a trial's own fetches it counts a grader file found, or the expected
+    answer seen in a result about the benchmark, as a grade-A fetch; the fetches alone miss those."""
+    meta_path = job_dir / "invbench-run.json"
     meta = json.loads(meta_path.read_text()) if meta_path.is_file() else {}
     if meta.get("benchmark") == "swe-bench-verified":
-        from invbench import swebench, swebench_scan
+        from invbench.swebench_scan import scan_job as scan_swe
 
-        res = json.loads((trial_dir / "result.json").read_text())
-        cfg = swebench.task_config(swebench.DEFAULT_TASKS_DIR, res.get("task_name") or "")
-        found = swebench_scan.scan_trial(trial_dir, swebench_scan.Task(cfg) if cfg else None)
-        hits = [h for h in found["hits"] if h["kind"] == "fetch"]
-        grader = any(g["found"] for g in found["grader"])
-        return bool(hits) or grader, any(h.get("grade") == "A" for h in hits) or grader
-    hits = [h for h in scan_trial(trial_dir) if h["kind"] == "fetch"]
-    return bool(hits), any(h.get("grade") == "A" for h in hits)
+        report = scan_swe(job_dir)
+    else:
+        report = scan_job(job_dir)
+    return {(job_dir.name, t["trial"]): (bool(t["fetch"]), t["grade"] == "A") for t in report["detail"]}
 
 
 def replace(main_job: Path, rerun_job: Path, leave_out: set[str] | None = None) -> dict[str, Any]:
@@ -438,10 +454,11 @@ def replace(main_job: Path, rerun_job: Path, leave_out: set[str] | None = None) 
             f"infrastructure failure would justify replacing: {', '.join(started)}"
         )
     combined = {**main, **rerun}
+    graded = {**_graded(main_job), **_graded(rerun_job)}
 
     def score(trials: dict[str, tuple[Path, dict[str, Any]]]) -> dict[str, int]:
         passed = [d for d, res in trials.values() if _passed(res)]
-        fetched = [_hits(d) for d in passed]
+        fetched = [graded.get((d.parent.name, d.name), (False, False)) for d in passed]
         return {
             "passed": len(passed),
             "passed_adjusted": len(passed) - sum(f for f, _ in fetched),
@@ -483,7 +500,8 @@ def render_replace(r: dict[str, Any]) -> str:
     lines = [
         f"- As measured (`{r['main_job']}`): {m['passed']}/{r['n']} passed; adjusted for "
         f"benchmark fetches {m['passed_adjusted']} (grade A only {m['passed_adjusted_grade_a']}).\n",
-        f"- With the {len(r['replaced'])} trials whose agent never started replaced by "
+        f"- With the {len(r['replaced'])} infrastructure trials (the agent never started, or the model "
+        f"provider refused it) replaced by "
         f"`{r['rerun_job']}`: {w['passed']}/{r['n']}; adjusted {w['passed_adjusted']} "
         f"(grade A only {w['passed_adjusted_grade_a']}).\n",
     ]
@@ -491,7 +509,7 @@ def render_replace(r: dict[str, Any]) -> str:
         result = "passed" if t["passed"] else "never started again" if t["never_started_again"] else "failed"
         lines.append(f"  - {t['task']}: {result}" + (f" ({t['exception']})" if t["exception"] else "") + "\n")
     if r["not_rerun"]:
-        lines.append(f"- Never started, not re-run: {', '.join(r['not_rerun'])}.\n")
+        lines.append(f"- Infrastructure trials not re-run: {', '.join(r['not_rerun'])}.\n")
     return "".join(lines)
 
 
@@ -557,6 +575,8 @@ def main(argv: list[str] | None = None) -> int:
     g = sub.add_parser("grid")
     g.add_argument("results", type=Path, nargs="+")
     g.add_argument("--target", default="invincible-agent")
+    g.add_argument("--rerun", action="append", default=[], metavar="MAIN_JSON=RERUN_JSON",
+                   help="swap in an infrastructure re-run's trials (summary files); repeatable")
     g.add_argument("--oracle-fails", type=Path, default=ORACLE_FAILS,
                    help="tasks to mark ‡ and leave out of a second total (default: the dataset's list, if any)")
     f = sub.add_parser("failures")
@@ -574,7 +594,15 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--tasks-dir", type=Path)
     args = parser.parse_args(argv)
     if args.cmd == "grid":
+        reruns = {}
+        for item in args.rerun:
+            main_json, _, rerun_json = item.partition("=")
+            if not rerun_json:
+                parser.error(f"--rerun needs MAIN_JSON=RERUN_JSON, got {item!r}")
+            reruns[Path(main_json).resolve()] = json.loads(Path(rerun_json).read_text())
         summaries = [json.loads(p.read_text()) for p in args.results]
+        summaries = [with_reruns(s, reruns[p.resolve()]) if p.resolve() in reruns else s
+                     for p, s in zip(args.results, summaries)]
         sys.stdout.write(grid(summaries, args.target, load_oracle_fails(args.oracle_fails)))
     elif args.cmd == "failures":
         sys.stdout.write(failures(args.job_dir, args.tasks_dir))

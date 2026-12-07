@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -33,6 +34,16 @@ class GridTest(unittest.TestCase):
         self.assertIn("(1 tasks)", out)                       # only a: c has one rival pass
         self.assertIn("| a | 2: claude-code, goose |", out)
         self.assertIn("Passed only by invincible-agent: d.", out)
+
+    def test_a_rerun_swapped_in_and_marked(self):
+        main = summary("droid", {"a": "p", "b": "f", "c": "f"})
+        rerun = summary("droid", {"b": "p"})
+        out = analysis.grid([summary("invincible-agent", {"a": "p", "b": "p", "c": "p"}),
+                             analysis.with_reruns(main, rerun)], "invincible-agent")
+        self.assertIn("| b | ✓ | ✓ʳ | 2/2 |", out)
+        self.assertIn("| **Passed** | **3** | **2** | |", out)
+        self.assertIn("ʳ from an infrastructure re-run", out)
+        self.assertNotIn("ʳ", analysis.grid([main], "droid"))
 
     def test_drifted_tasks_marked_and_left_out_of_a_second_total(self):
         s = [summary("invincible-agent", {"a": "f", "b": "p", "c": "f", "d": "p"}),
@@ -157,6 +168,37 @@ class InfraTest(unittest.TestCase):
         self.assertEqual(r["measured_excluding"], {"passed": 1, "passed_adjusted": 0, "passed_adjusted_grade_a": 0})
         self.assertEqual(r["with_reruns_excluding"], {"passed": 1, "passed_adjusted": 0, "passed_adjusted_grade_a": 0})
         self.assertNotIn("left_out", analysis.replace(self.main, self.rerun))
+
+    def test_replace_grades_contamination_as_the_summaries_do(self):
+        """The job-level scan also counts a grader file found, or the expected answer seen in a result
+        about the benchmark, as a grade-A fetch; a trial's own fetches alone miss it."""
+        trial(self.rerun, "c", passed=True)
+        real = analysis.scan_job
+
+        def scan(job_dir, *args, **kwargs):
+            report = real(job_dir, *args, **kwargs)
+            if job_dir == self.rerun:
+                report["detail"] = [{"trial": d.name, "fetch": 1, "grade": "A"}
+                                    for d in self.rerun.iterdir() if d.name.startswith("c__")]
+            return report
+
+        with mock.patch.object(analysis, "scan_job", side_effect=scan):
+            r = analysis.replace(self.main, self.rerun)
+        self.assertEqual(r["with_reruns"], {"passed": 3, "passed_adjusted": 1, "passed_adjusted_grade_a": 1})
+        self.assertEqual(r["measured"], {"passed": 2, "passed_adjusted": 1, "passed_adjusted_grade_a": 1})
+
+    def test_a_terminal_bench_test_failure_is_not_ungraded(self):
+        """A Terminal-Bench verifier never prints SWE-bench's marker; a failing test that names a
+        refused connection is the agent's failure, not infrastructure."""
+        d = next(self.main.glob("b__*"))
+        (d / "verifier").mkdir(exist_ok=True)
+        (d / "verifier" / "test-stdout.txt").write_text("E   ConnectionRefusedError: [Errno 111] Connection refused\n")
+        res = json.loads((d / "result.json").read_text())
+        res["verifier"] = {"started_at": "2026-12-06T08:00:00Z"}
+        (d / "result.json").write_text(json.dumps(res))
+        self.assertEqual(analysis.ungraded(self.main), [])
+        trial(self.rerun, "c", passed=True)
+        self.assertNotIn("b", analysis.replace(self.main, self.rerun)["not_rerun"])
 
     def test_replace_refuses_a_task_whose_agent_ran(self):
         trial(self.rerun, "b", passed=True)

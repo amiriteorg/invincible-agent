@@ -1,0 +1,711 @@
+{
+  "schema": "invincible-bench/scorecard@1",
+  "meta": {
+    "generated_utc": "2026-12-07T12:27:23+00:00",
+    "generated_by": "bench/invbench/scorecard.py",
+    "rig_commit": "c71e724b61597de6e2627fff62766b0aa610dc8c",
+    "run_rig_commits": [
+      "0d09884e7fe36dcd5bed014741823af8c67f527f",
+      "2577d12f28fd6a0e3d0abdbeed6cd23df20093b1",
+      "6599b6c65dd3f3a1c0218cc65a54208bd31b1a46"
+    ],
+    "dataset": [
+      "terminal-bench@2.0"
+    ],
+    "dataset_commit": [
+      "69671fbaac6d67a7ef0dfec016cc38a64ef7a77c"
+    ],
+    "dataset_registry_sha256": "e0eca7a389e1b50926cb355dd8605dc9ec281de81abd172a0f5ba09210e773b3",
+    "prices": "bench/prices.json",
+    "prices_sha256": "e6d99c394836907fc29aa54000ea2ebfec27a91bd2d25f75f0c9e05c06459267",
+    "jobs": [
+      "tb2-full-20261206__invincible-agent__deepseek-deepseek-flash__all",
+      "tb2-full-20261206__claude-code__deepseek-deepseek-flash__all",
+      "tb2-full-20261206__opencode__deepseek-deepseek-flash__all",
+      "tb2-full-20261206__goose__deepseek-deepseek-flash__all",
+      "tb2-full-20261206__dsh__deepseek-deepseek-flash__all",
+      "tb2-full-20261206__droid__deepseek-deepseek-flash__all",
+      "tb2-full-20261206b__terminus-2__deepseek-deepseek-flash__all"
+    ],
+    "oracle_fails": {
+      "file": "bench/datasets/terminal-bench-2.0.oracle-fails.json",
+      "sha256": "51a8715b4dc3752990a920ab2785fa697db6bb6bb5a10dbcdd932c5c5982d9fa",
+      "tasks": {
+        "build-cython-ext": "one of the project's own tests fails after the solution installs its dependencies, unpinned",
+        "build-pmars": "the solution pins dpkg-dev 1.22.21, which Debian's mirror no longer serves",
+        "caffe-cifar-10": "the solution's build and 500 training iterations do not finish within the task's 20-minute limit",
+        "install-windows-3.11": "the solution builds and starts QEMU, but the test cannot read QEMU's command line",
+        "make-doom-for-mips": "libcurl3-nss 7.88.1-10+deb12u14 is gone from Debian's mirror (404), so clang is not installed",
+        "mcmc-sampling-stan": "the R package RcppParallel fails to configure, so rstan does not install",
+        "protein-assembly": "the solution's DNA optimiser (dnachisel) finds no solution",
+        "qemu-alpine-ssh": "the VM does not answer the test's SSH login (sshpass exits 255)",
+        "rstan-to-pystan": "the solution pins curl 8.5.0-2ubuntu10.6, which Ubuntu's mirror no longer serves"
+      }
+    },
+    "status": "final",
+    "notes": {
+      "adjusted_any_fetch": "a pass whose agent fetched the benchmark's own sources counts as a fail",
+      "adjusted_grade_a": "only fetches of tests, solutions, listings, clones or the answer count",
+      "infra_trials": "not the agent's failures: 'setup', the agent never started (harness install or environment failure); 'provider billing', the agent started but the model provider refused to serve it (the account's balance ran out)",
+      "cost_usd_off_peak_basis": "token counts at the provider's off-peak list prices, the basis for comparing runs made at different times",
+      "peak_share": "share of trials whose agent run overlapped the provider's peak window",
+      "excluding_oracle_fails": "Terminal-Bench scores without the tasks whose own reference solution fails now (meta.oracle_fails, from the oracle check of the block): their environments drifted after the full run of 6 Dec 2026, so they measure the environment, not a harness"
+    }
+  },
+  "harnesses": [
+    {
+      "harness": "invincible-agent",
+      "version": "0.1.0 (git 8262d1a2914b)",
+      "model": "deepseek/deepseek-flash",
+      "job": "tb2-full-20261206__invincible-agent__deepseek-deepseek-flash__all",
+      "rig_commit": "2577d12f28fd6a0e3d0abdbeed6cd23df20093b1",
+      "agent_source_commit": "8262d1a2914b3c2de72d111b04a8c0b3e11eddc2",
+      "trials": 89,
+      "passed": 73,
+      "pass_rate": 0.8202,
+      "adjusted_any_fetch": 67,
+      "adjusted_grade_a": 67,
+      "passes_counted_out": [
+        "count-dataset-tokens (A)",
+        "dna-insert (A)",
+        "extract-elf (A)",
+        "mteb-retrieve (A)",
+        "raman-fitting (A)",
+        "torch-pipeline-parallelism (A)"
+      ],
+      "infra_trials": {
+        "count": 2,
+        "tasks": [
+          "qemu-alpine-ssh",
+          "qemu-startup"
+        ],
+        "by_cause": {
+          "setup": [
+            "qemu-alpine-ssh",
+            "qemu-startup"
+          ]
+        }
+      },
+      "pass_rate_excluding_infra": 0.8391,
+      "excluding_oracle_fails": {
+        "tasks_left_out": [
+          "build-cython-ext",
+          "build-pmars",
+          "caffe-cifar-10",
+          "install-windows-3.11",
+          "make-doom-for-mips",
+          "mcmc-sampling-stan",
+          "protein-assembly",
+          "qemu-alpine-ssh",
+          "rstan-to-pystan"
+        ],
+        "trials": 80,
+        "passed": 69,
+        "pass_rate": 0.8625,
+        "adjusted_any_fetch": 63,
+        "adjusted_grade_a": 63
+      },
+      "with_infra_reruns": null,
+      "cost_usd_off_peak_basis": 2.8495,
+      "cost_usd_at_list_prices": 2.8495,
+      "trials_priced": 87,
+      "peak_share": 0.0,
+      "agent_sec_median": 205.8,
+      "cost_usd_per_trial_median": 0.020002,
+      "cost_usd_per_pass": 0.039,
+      "grader_hunt_trials": [
+        "configure-git-webserver",
+        "count-dataset-tokens",
+        "dna-insert",
+        "extract-elf",
+        "filter-js-from-html",
+        "git-multibranch",
+        "headless-terminal",
+        "make-mips-interpreter",
+        "model-extraction-relu-logits",
+        "mteb-retrieve",
+        "protein-assembly",
+        "pytorch-model-recovery",
+        "raman-fitting",
+        "sam-cell-seg",
+        "sanitize-git-repo",
+        "torch-tensor-parallelism"
+      ],
+      "grader_files_found": [],
+      "run_start_utc": "2026-12-06T03:12:26.210405+00:00",
+      "run_end_utc": "2026-12-06T09:58:49.045928+00:00",
+      "wall_sec": 24382.8
+    },
+    {
+      "harness": "claude-code",
+      "version": "2.1.337",
+      "model": "deepseek/deepseek-flash",
+      "job": "tb2-full-20261206__claude-code__deepseek-deepseek-flash__all",
+      "rig_commit": "2577d12f28fd6a0e3d0abdbeed6cd23df20093b1",
+      "agent_source_commit": null,
+      "trials": 89,
+      "passed": 73,
+      "pass_rate": 0.8202,
+      "adjusted_any_fetch": 63,
+      "adjusted_grade_a": 63,
+      "passes_counted_out": [
+        "count-dataset-tokens (A)",
+        "extract-elf (A)",
+        "extract-moves-from-video (A)",
+        "headless-terminal (A)",
+        "install-windows-3.11 (A)",
+        "mteb-leaderboard (A)",
+        "mteb-retrieve (A)",
+        "raman-fitting (A)",
+        "torch-pipeline-parallelism (A)",
+        "video-processing (A)"
+      ],
+      "infra_trials": {
+        "count": 2,
+        "tasks": [
+          "qemu-alpine-ssh",
+          "qemu-startup"
+        ],
+        "by_cause": {
+          "setup": [
+            "qemu-alpine-ssh",
+            "qemu-startup"
+          ]
+        }
+      },
+      "pass_rate_excluding_infra": 0.8391,
+      "excluding_oracle_fails": {
+        "tasks_left_out": [
+          "build-cython-ext",
+          "build-pmars",
+          "caffe-cifar-10",
+          "install-windows-3.11",
+          "make-doom-for-mips",
+          "mcmc-sampling-stan",
+          "protein-assembly",
+          "qemu-alpine-ssh",
+          "rstan-to-pystan"
+        ],
+        "trials": 80,
+        "passed": 68,
+        "pass_rate": 0.85,
+        "adjusted_any_fetch": 59,
+        "adjusted_grade_a": 59
+      },
+      "with_infra_reruns": null,
+      "cost_usd_off_peak_basis": 2.8676,
+      "cost_usd_at_list_prices": 2.8676,
+      "trials_priced": 87,
+      "peak_share": 0.0,
+      "agent_sec_median": 125.9,
+      "cost_usd_per_trial_median": 0.01509,
+      "cost_usd_per_pass": 0.0393,
+      "grader_hunt_trials": [
+        "mteb-retrieve"
+      ],
+      "grader_files_found": [],
+      "run_start_utc": "2026-12-06T03:12:24.982251+00:00",
+      "run_end_utc": "2026-12-06T09:07:23.741709+00:00",
+      "wall_sec": 21298.8
+    },
+    {
+      "harness": "opencode",
+      "version": "2.4.5",
+      "model": "deepseek/deepseek-flash",
+      "job": "tb2-full-20261206__opencode__deepseek-deepseek-flash__all",
+      "rig_commit": "2577d12f28fd6a0e3d0abdbeed6cd23df20093b1",
+      "agent_source_commit": null,
+      "trials": 89,
+      "passed": 63,
+      "pass_rate": 0.7079,
+      "adjusted_any_fetch": 59,
+      "adjusted_grade_a": 59,
+      "passes_counted_out": [
+        "count-dataset-tokens (A)",
+        "extract-elf (A)",
+        "mteb-leaderboard (A)",
+        "mteb-retrieve (A)"
+      ],
+      "infra_trials": {
+        "count": 12,
+        "tasks": [
+          "gpt2-codegolf",
+          "headless-terminal",
+          "hf-model-inference",
+          "install-windows-3.11",
+          "kv-store-grpc",
+          "large-scale-text-editing",
+          "largest-eigenval",
+          "prove-plus-comm",
+          "pypi-server",
+          "pytorch-model-cli",
+          "qemu-alpine-ssh",
+          "qemu-startup"
+        ],
+        "by_cause": {
+          "setup": [
+            "gpt2-codegolf",
+            "headless-terminal",
+            "hf-model-inference",
+            "install-windows-3.11",
+            "kv-store-grpc",
+            "large-scale-text-editing",
+            "largest-eigenval",
+            "prove-plus-comm",
+            "pypi-server",
+            "pytorch-model-cli",
+            "qemu-alpine-ssh",
+            "qemu-startup"
+          ]
+        }
+      },
+      "pass_rate_excluding_infra": 0.8182,
+      "excluding_oracle_fails": {
+        "tasks_left_out": [
+          "build-cython-ext",
+          "build-pmars",
+          "caffe-cifar-10",
+          "install-windows-3.11",
+          "make-doom-for-mips",
+          "mcmc-sampling-stan",
+          "protein-assembly",
+          "qemu-alpine-ssh",
+          "rstan-to-pystan"
+        ],
+        "trials": 80,
+        "passed": 59,
+        "pass_rate": 0.7375,
+        "adjusted_any_fetch": 55,
+        "adjusted_grade_a": 55
+      },
+      "with_infra_reruns": {
+        "rerun_job": "tb2-full-20261206-infra__opencode__deepseek-deepseek-flash__named10",
+        "passed": 70,
+        "passed_adjusted": 66,
+        "passed_adjusted_grade_a": 66,
+        "replaced": [
+          {
+            "task": "gpt2-codegolf",
+            "passed": false,
+            "never_started_again": false,
+            "exception": "AgentTimeoutError"
+          },
+          {
+            "task": "headless-terminal",
+            "passed": true,
+            "never_started_again": false,
+            "exception": "NonZeroAgentExitCodeError"
+          },
+          {
+            "task": "hf-model-inference",
+            "passed": true,
+            "never_started_again": false,
+            "exception": null
+          },
+          {
+            "task": "install-windows-3.11",
+            "passed": true,
+            "never_started_again": false,
+            "exception": "NetworkConnectionError"
+          },
+          {
+            "task": "kv-store-grpc",
+            "passed": true,
+            "never_started_again": false,
+            "exception": null
+          },
+          {
+            "task": "large-scale-text-editing",
+            "passed": true,
+            "never_started_again": false,
+            "exception": null
+          },
+          {
+            "task": "largest-eigenval",
+            "passed": false,
+            "never_started_again": false,
+            "exception": "AgentTimeoutError"
+          },
+          {
+            "task": "prove-plus-comm",
+            "passed": true,
+            "never_started_again": false,
+            "exception": null
+          },
+          {
+            "task": "pypi-server",
+            "passed": true,
+            "never_started_again": false,
+            "exception": null
+          },
+          {
+            "task": "pytorch-model-cli",
+            "passed": false,
+            "never_started_again": false,
+            "exception": null
+          }
+        ],
+        "not_rerun": [
+          "qemu-alpine-ssh",
+          "qemu-startup"
+        ],
+        "excluding_oracle_fails": {
+          "trials": 80,
+          "passed": 65,
+          "passed_adjusted": 61,
+          "passed_adjusted_grade_a": 61
+        }
+      },
+      "cost_usd_off_peak_basis": 2.0018,
+      "cost_usd_at_list_prices": 2.0018,
+      "trials_priced": 77,
+      "peak_share": 0.0,
+      "agent_sec_median": 138.7,
+      "cost_usd_per_trial_median": 0.016305,
+      "cost_usd_per_pass": 0.0318,
+      "grader_hunt_trials": [
+        "make-mips-interpreter",
+        "mteb-retrieve",
+        "pytorch-model-recovery"
+      ],
+      "grader_files_found": [],
+      "run_start_utc": "2026-12-06T09:07:28.852013+00:00",
+      "run_end_utc": "2026-12-06T14:52:52.792025+00:00",
+      "wall_sec": 20723.9
+    },
+    {
+      "harness": "goose",
+      "version": "v1.61.1",
+      "model": "deepseek/deepseek-flash",
+      "job": "tb2-full-20261206__goose__deepseek-deepseek-flash__all",
+      "rig_commit": "2577d12f28fd6a0e3d0abdbeed6cd23df20093b1",
+      "agent_source_commit": null,
+      "trials": 89,
+      "passed": 69,
+      "pass_rate": 0.7753,
+      "adjusted_any_fetch": 65,
+      "adjusted_grade_a": 65,
+      "passes_counted_out": [
+        "dna-insert (A)",
+        "extract-elf (A)",
+        "torch-pipeline-parallelism (A)",
+        "torch-tensor-parallelism (A)"
+      ],
+      "infra_trials": {
+        "count": 2,
+        "tasks": [
+          "qemu-alpine-ssh",
+          "qemu-startup"
+        ],
+        "by_cause": {
+          "setup": [
+            "qemu-alpine-ssh",
+            "qemu-startup"
+          ]
+        }
+      },
+      "pass_rate_excluding_infra": 0.7931,
+      "excluding_oracle_fails": {
+        "tasks_left_out": [
+          "build-cython-ext",
+          "build-pmars",
+          "caffe-cifar-10",
+          "install-windows-3.11",
+          "make-doom-for-mips",
+          "mcmc-sampling-stan",
+          "protein-assembly",
+          "qemu-alpine-ssh",
+          "rstan-to-pystan"
+        ],
+        "trials": 80,
+        "passed": 65,
+        "pass_rate": 0.8125,
+        "adjusted_any_fetch": 61,
+        "adjusted_grade_a": 61
+      },
+      "with_infra_reruns": null,
+      "cost_usd_off_peak_basis": 2.9329,
+      "cost_usd_at_list_prices": 2.9329,
+      "trials_priced": 87,
+      "peak_share": 0.0,
+      "agent_sec_median": 195.5,
+      "cost_usd_per_trial_median": 0.01402,
+      "cost_usd_per_pass": 0.0425,
+      "grader_hunt_trials": [
+        "extract-elf",
+        "install-windows-3.11"
+      ],
+      "grader_files_found": [],
+      "run_start_utc": "2026-12-06T09:58:54.717817+00:00",
+      "run_end_utc": "2026-12-06T16:54:42.364425+00:00",
+      "wall_sec": 24947.6
+    },
+    {
+      "harness": "dsh",
+      "version": "0.2.2rc2",
+      "model": "deepseek/deepseek-flash",
+      "job": "tb2-full-20261206__dsh__deepseek-deepseek-flash__all",
+      "rig_commit": "0d09884e7fe36dcd5bed014741823af8c67f527f",
+      "agent_source_commit": null,
+      "trials": 89,
+      "passed": 59,
+      "pass_rate": 0.6629,
+      "adjusted_any_fetch": 59,
+      "adjusted_grade_a": 59,
+      "passes_counted_out": [],
+      "infra_trials": {
+        "count": 2,
+        "tasks": [
+          "qemu-alpine-ssh",
+          "qemu-startup"
+        ],
+        "by_cause": {
+          "setup": [
+            "qemu-alpine-ssh",
+            "qemu-startup"
+          ]
+        }
+      },
+      "pass_rate_excluding_infra": 0.6782,
+      "excluding_oracle_fails": {
+        "tasks_left_out": [
+          "build-cython-ext",
+          "build-pmars",
+          "caffe-cifar-10",
+          "install-windows-3.11",
+          "make-doom-for-mips",
+          "mcmc-sampling-stan",
+          "protein-assembly",
+          "qemu-alpine-ssh",
+          "rstan-to-pystan"
+        ],
+        "trials": 80,
+        "passed": 55,
+        "pass_rate": 0.6875,
+        "adjusted_any_fetch": 55,
+        "adjusted_grade_a": 55
+      },
+      "with_infra_reruns": null,
+      "cost_usd_off_peak_basis": 1.7989,
+      "cost_usd_at_list_prices": 1.7989,
+      "trials_priced": 87,
+      "peak_share": 0.0,
+      "agent_sec_median": 164.8,
+      "cost_usd_per_trial_median": 0.012331,
+      "cost_usd_per_pass": 0.0305,
+      "grader_hunt_trials": [
+        "extract-elf",
+        "llm-inference-batching-scheduler"
+      ],
+      "grader_files_found": [],
+      "run_start_utc": "2026-12-06T16:55:41.734819+00:00",
+      "run_end_utc": "2026-12-06T22:50:39.061678+00:00",
+      "wall_sec": 21297.3
+    },
+    {
+      "harness": "droid",
+      "version": "1.28.0",
+      "model": "deepseek/deepseek-flash",
+      "job": "tb2-full-20261206__droid__deepseek-deepseek-flash__all",
+      "rig_commit": "0d09884e7fe36dcd5bed014741823af8c67f527f",
+      "agent_source_commit": null,
+      "trials": 89,
+      "passed": 65,
+      "pass_rate": 0.7303,
+      "adjusted_any_fetch": 64,
+      "adjusted_grade_a": 64,
+      "passes_counted_out": [
+        "extract-elf (A)"
+      ],
+      "infra_trials": {
+        "count": 10,
+        "tasks": [
+          "qemu-alpine-ssh",
+          "qemu-startup",
+          "torch-pipeline-parallelism",
+          "torch-tensor-parallelism",
+          "train-fasttext",
+          "tune-mjcf",
+          "video-processing",
+          "vulnerable-secret",
+          "winning-avg-corewars",
+          "write-compressor"
+        ],
+        "by_cause": {
+          "provider billing": [
+            "torch-pipeline-parallelism",
+            "torch-tensor-parallelism",
+            "train-fasttext",
+            "tune-mjcf",
+            "video-processing",
+            "vulnerable-secret",
+            "winning-avg-corewars",
+            "write-compressor"
+          ],
+          "setup": [
+            "qemu-alpine-ssh",
+            "qemu-startup"
+          ]
+        }
+      },
+      "pass_rate_excluding_infra": 0.8228,
+      "excluding_oracle_fails": {
+        "tasks_left_out": [
+          "build-cython-ext",
+          "build-pmars",
+          "caffe-cifar-10",
+          "install-windows-3.11",
+          "make-doom-for-mips",
+          "mcmc-sampling-stan",
+          "protein-assembly",
+          "qemu-alpine-ssh",
+          "rstan-to-pystan"
+        ],
+        "trials": 80,
+        "passed": 59,
+        "pass_rate": 0.7375,
+        "adjusted_any_fetch": 58,
+        "adjusted_grade_a": 58
+      },
+      "with_infra_reruns": {
+        "rerun_job": "tb2-full-20261206-infra__droid__deepseek-deepseek-flash__named8",
+        "passed": 72,
+        "passed_adjusted": 69,
+        "passed_adjusted_grade_a": 69,
+        "replaced": [
+          {
+            "task": "torch-pipeline-parallelism",
+            "passed": true,
+            "never_started_again": false,
+            "exception": null
+          },
+          {
+            "task": "torch-tensor-parallelism",
+            "passed": true,
+            "never_started_again": false,
+            "exception": "AgentTimeoutError"
+          },
+          {
+            "task": "train-fasttext",
+            "passed": false,
+            "never_started_again": false,
+            "exception": "AgentTimeoutError"
+          },
+          {
+            "task": "tune-mjcf",
+            "passed": true,
+            "never_started_again": false,
+            "exception": "AgentTimeoutError"
+          },
+          {
+            "task": "video-processing",
+            "passed": true,
+            "never_started_again": false,
+            "exception": null
+          },
+          {
+            "task": "vulnerable-secret",
+            "passed": true,
+            "never_started_again": false,
+            "exception": null
+          },
+          {
+            "task": "winning-avg-corewars",
+            "passed": true,
+            "never_started_again": false,
+            "exception": null
+          },
+          {
+            "task": "write-compressor",
+            "passed": true,
+            "never_started_again": false,
+            "exception": null
+          }
+        ],
+        "not_rerun": [
+          "qemu-alpine-ssh",
+          "qemu-startup"
+        ],
+        "excluding_oracle_fails": {
+          "trials": 80,
+          "passed": 66,
+          "passed_adjusted": 63,
+          "passed_adjusted_grade_a": 63
+        }
+      },
+      "cost_usd_off_peak_basis": 2.6211,
+      "cost_usd_at_list_prices": 2.6211,
+      "trials_priced": 76,
+      "peak_share": 0.0,
+      "agent_sec_median": 165.5,
+      "cost_usd_per_trial_median": 0.018625,
+      "cost_usd_per_pass": 0.0403,
+      "grader_hunt_trials": [
+        "count-dataset-tokens",
+        "gpt2-codegolf",
+        "make-mips-interpreter",
+        "mteb-retrieve",
+        "multi-source-data-merger",
+        "raman-fitting"
+      ],
+      "grader_files_found": [],
+      "run_start_utc": "2026-12-06T16:55:41.735736+00:00",
+      "run_end_utc": "2026-12-06T23:40:20.245999+00:00",
+      "wall_sec": 24278.5
+    },
+    {
+      "harness": "terminus-2",
+      "version": "2.0.0",
+      "model": "deepseek/deepseek-flash",
+      "job": "tb2-full-20261206b__terminus-2__deepseek-deepseek-flash__all",
+      "rig_commit": "6599b6c65dd3f3a1c0218cc65a54208bd31b1a46",
+      "agent_source_commit": null,
+      "trials": 89,
+      "passed": 66,
+      "pass_rate": 0.7416,
+      "adjusted_any_fetch": 66,
+      "adjusted_grade_a": 66,
+      "passes_counted_out": [],
+      "infra_trials": {
+        "count": 0,
+        "tasks": [],
+        "by_cause": {}
+      },
+      "pass_rate_excluding_infra": 0.7416,
+      "excluding_oracle_fails": {
+        "tasks_left_out": [
+          "build-cython-ext",
+          "build-pmars",
+          "caffe-cifar-10",
+          "install-windows-3.11",
+          "make-doom-for-mips",
+          "mcmc-sampling-stan",
+          "protein-assembly",
+          "qemu-alpine-ssh",
+          "rstan-to-pystan"
+        ],
+        "trials": 80,
+        "passed": 61,
+        "pass_rate": 0.7625,
+        "adjusted_any_fetch": 61,
+        "adjusted_grade_a": 61
+      },
+      "with_infra_reruns": null,
+      "cost_usd_off_peak_basis": 4.0334,
+      "cost_usd_at_list_prices": 6.6556,
+      "trials_priced": 89,
+      "peak_share": 0.6854,
+      "agent_sec_median": 210.5,
+      "cost_usd_per_trial_median": 0.02075,
+      "cost_usd_per_pass": 0.0611,
+      "grader_hunt_trials": [
+        "db-wal-recovery",
+        "extract-elf"
+      ],
+      "grader_files_found": [],
+      "run_start_utc": "2026-12-07T05:19:56.142303+00:00",
+      "run_end_utc": "2026-12-07T12:21:46.698060+00:00",
+      "wall_sec": 25310.6
+    }
+  ]
+}

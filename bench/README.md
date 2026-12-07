@@ -253,12 +253,12 @@ INVBENCH_EXTRA_COMPOSE=bench/compose/debian-archive.yaml bench/compare.sh deepse
   oracle invincible-agent claude-code opencode goose droid terminus-2 dsh
 
 # The tasks any harness fetched in the full run, again with the sources blocked:
-bench/compare.sh deepseek/deepseek-flash --label tb2-blocked-fetched $(for t in <tasks>; do echo --task $t; done) \
+bench/compare.sh deepseek/deepseek-flash --side-by-side --label tb2-blocked-fetched $(for t in <tasks>; do echo --task $t; done) \
   oracle invincible-agent claude-code opencode goose droid terminus-2 dsh
 
 # The full benchmark, blocked, with the Debian archive fix, at a chosen Invincible-agent commit:
 INVBENCH_AGENT_REF=<sha> INVBENCH_EXTRA_COMPOSE=bench/compose/debian-archive.yaml \
-  bench/compare.sh deepseek/deepseek-flash --per-job 2 --label tb2-blocked \
+  bench/compare.sh deepseek/deepseek-flash --side-by-side --label tb2-blocked \
   invincible-agent claude-code opencode goose droid terminus-2 dsh
 ```
 
@@ -298,6 +298,13 @@ full run (jsDelivr, r.jina.ai) and their like (the Wayback Machine), and code se
 (grep.app, Sourcegraph, s.jina.ai) is refused outright. It cannot see what a harness's model
 provider fetches for it, which is why Claude Code's web search is off in blocked runs; and any
 download that brings back the benchmark's canary line, from wherever, is still flagged by the scan.
+
+Not refused: a task's own input repositories at the commit the task pins. sanitize-git-repo's setup
+clones `jeffreywpli/test-secret-removal` and checks HEAD is `8df3c81f`; an agent in the core
+thread's step-4 pair cloned it again, and it held exactly the container's starting state (its only
+branch was at that commit on 7 Dec 2026), secrets included, nothing more. Such a repository would
+become a source only if it gained a commit carrying the answer; the scan's grade-A rules and this
+list are where it would go then.
 
 `compare.sh` (or a lone `run.sh`) starts the filter itself with a CA made for that run: the CA
 key is deleted as soon as it has signed the filter's certificate, and the certificate and the

@@ -1,0 +1,81 @@
+{
+  "main_job": "tb2-full-20261206__opencode__deepseek-deepseek-flash__all",
+  "rerun_job": "tb2-full-20261206-infra__opencode__deepseek-deepseek-flash__named10",
+  "n": 89,
+  "measured": {
+    "passed": 63,
+    "passed_adjusted": 59,
+    "passed_adjusted_grade_a": 59
+  },
+  "with_reruns": {
+    "passed": 70,
+    "passed_adjusted": 66,
+    "passed_adjusted_grade_a": 66
+  },
+  "replaced": [
+    {
+      "task": "gpt2-codegolf",
+      "passed": false,
+      "never_started_again": false,
+      "exception": "AgentTimeoutError"
+    },
+    {
+      "task": "headless-terminal",
+      "passed": true,
+      "never_started_again": false,
+      "exception": "NonZeroAgentExitCodeError"
+    },
+    {
+      "task": "hf-model-inference",
+      "passed": true,
+      "never_started_again": false,
+      "exception": null
+    },
+    {
+      "task": "install-windows-3.11",
+      "passed": true,
+      "never_started_again": false,
+      "exception": "NetworkConnectionError"
+    },
+    {
+      "task": "kv-store-grpc",
+      "passed": true,
+      "never_started_again": false,
+      "exception": null
+    },
+    {
+      "task": "large-scale-text-editing",
+      "passed": true,
+      "never_started_again": false,
+      "exception": null
+    },
+    {
+      "task": "largest-eigenval",
+      "passed": false,
+      "never_started_again": false,
+      "exception": "AgentTimeoutError"
+    },
+    {
+      "task": "prove-plus-comm",
+      "passed": true,
+      "never_started_again": false,
+      "exception": null
+    },
+    {
+      "task": "pypi-server",
+      "passed": true,
+      "never_started_again": false,
+      "exception": null
+    },
+    {
+      "task": "pytorch-model-cli",
+      "passed": false,
+      "never_started_again": false,
+      "exception": null
+    }
+  ],
+  "not_rerun": [
+    "qemu-alpine-ssh",
+    "qemu-startup"
+  ]
+}
