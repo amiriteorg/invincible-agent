@@ -1,0 +1,18 @@
+{
+  "about": "Terminal-Bench 2.0 tasks whose own reference solution (Harbor's oracle) fails now: in both halves, blocked and unblocked, of both oracle checks of the block on 7 Dec 2026, for the same reason each time. For most, a mirror or a package changed after the full run of 6 Dec; one needs more time than its limit allows here, and two are VM checks. They measure the environment, not a harness, so comparison tables mark them and give scores with and without them (invbench.analysis.load_oracle_fails, invbench.scorecard).",
+  "checks": [
+    {"jobs": ["tb2-oraclecheck-20261207__blocked", "tb2-oraclecheck-20261207__unblocked"], "rig_commit": "2dc07ef", "passed": "80/89 on each side"},
+    {"jobs": ["tb2-oraclecheck-20261207b__blocked", "tb2-oraclecheck-20261207b__unblocked"], "rig_commit": "e1c9f21", "passed": "80/89 on each side"}
+  ],
+  "tasks": {
+    "build-cython-ext": "one of the project's own tests fails after the solution installs its dependencies, unpinned",
+    "build-pmars": "the solution pins dpkg-dev 1.22.21, which Debian's mirror no longer serves",
+    "caffe-cifar-10": "the solution's build and 500 training iterations do not finish within the task's 20-minute limit",
+    "install-windows-3.11": "the solution builds and starts QEMU, but the test cannot read QEMU's command line",
+    "make-doom-for-mips": "libcurl3-nss 7.88.1-10+deb12u14 is gone from Debian's mirror (404), so clang is not installed",
+    "mcmc-sampling-stan": "the R package RcppParallel fails to configure, so rstan does not install",
+    "protein-assembly": "the solution's DNA optimiser (dnachisel) finds no solution",
+    "qemu-alpine-ssh": "the VM does not answer the test's SSH login (sshpass exits 255)",
+    "rstan-to-pystan": "the solution pins curl 8.5.0-2ubuntu10.6, which Ubuntu's mirror no longer serves"
+  }
+}
