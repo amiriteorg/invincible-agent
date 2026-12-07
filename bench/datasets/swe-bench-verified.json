@@ -1,0 +1,15 @@
+{
+  "schema": "invincible-bench/dataset-pin@1",
+  "benchmark": "swe-bench-verified",
+  "harbor_dataset": "swe-bench/swe-bench-verified",
+  "version": "sha256:b934b0cc3dc800fe945eaf9f1623329db97ee3133c706d20644524c7759fb341",
+  "tasks": 500,
+  "task_name_prefix": "swe-bench/",
+  "checked": "2026-12-06",
+  "source": "Harbor's package registry (harbor datasets list --json); this version was swe-bench/swe-bench-verified@latest on 2026-12-06. A version is the digest of its content, so this pins every task file.",
+  "not_used": {
+    "sha256:235d6032d549851a936db3b5fe08807c4d385c12ee10e7be9c9786a1ff60563c": "the older revision: its tests/test.sh runs `git clean -fd` before applying the test patch, which deletes any new source file a fix adds (the pinned version removes only the files the test patch touches)"
+  },
+  "order": "swe-bench-verified.order",
+  "images": "swe-bench-verified.images.json"
+}

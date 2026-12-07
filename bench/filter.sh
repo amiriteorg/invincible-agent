@@ -13,24 +13,58 @@
 # certificate with it and deletes the CA key at once; `down` deletes the rest. Runs record only
 # the CA's SHA-256 fingerprint and the config hash. bench/compare.sh and bench/run.sh call up and
 # down around a blocked run. Run as root.
+#
+# One filter per benchmark, chosen by INVBENCH_BENCHMARK as in bench/run.sh: terminal-bench-2.0
+# (the default: filter/nginx.conf, compose/benchmark-block.yaml) or swe-bench-verified
+# (filter/nginx-swe-bench-verified.conf, compose/swe-bench-block.yaml). Each has its own container,
+# network, CA folder and host list, so the two never share a CA and can run at the same time.
 set -euo pipefail
 
 RIG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BENCH_ROOT="${BENCH_ROOT:-/srv/invincible-bench}"
-STATE="$BENCH_ROOT/state/filter"
 VENV="$BENCH_ROOT/tools/venv"   # its certifi gives task containers a current set of public roots
-NAME=invbench-filter NET=invbench-filter-net SUBNET=172.31.240.0/24 IP=172.31.240.2
 IMAGE=nginx:1.30.6-alpine
 TEST_IMAGE=python:3.13-slim-bookworm   # the base of 41 Terminal-Bench 2.0 task images
 LABEL="cc.invincible-bench.rig=amiriteorg/invincible-agent bench"
-HOSTS=(github.com api.github.com raw.githubusercontent.com codeload.github.com huggingface.co
-       tbench.ai www.tbench.ai harborframework.com hub.harborframework.com
-       cdn.jsdelivr.net fastly.jsdelivr.net gcore.jsdelivr.net testingcf.jsdelivr.net data.jsdelivr.com
-       r.jina.ai s.jina.ai grep.app sourcegraph.com web.archive.org)
+BENCHMARK=${INVBENCH_BENCHMARK:-terminal-bench-2.0}
+case $BENCHMARK in
+  terminal-bench-2.0)
+    STATE="$BENCH_ROOT/state/filter" CONF="$RIG_DIR/filter/nginx.conf"
+    NAME=invbench-filter NET=invbench-filter-net SUBNET=172.31.240.0/24 IP=172.31.240.2
+    HOSTS=(github.com api.github.com raw.githubusercontent.com codeload.github.com huggingface.co
+           tbench.ai www.tbench.ai harborframework.com hub.harborframework.com
+           cdn.jsdelivr.net fastly.jsdelivr.net gcore.jsdelivr.net testingcf.jsdelivr.net data.jsdelivr.com
+           r.jina.ai s.jina.ai grep.app sourcegraph.com web.archive.org)
+    DOMAINS=(github.com githubusercontent.com huggingface.co tbench.ai harborframework.com
+             jsdelivr.net jsdelivr.com jina.ai grep.app sourcegraph.com archive.org) ;;
+  swe-bench-verified)
+    STATE="$BENCH_ROOT/state/filter-swebv" CONF="$RIG_DIR/filter/nginx-swe-bench-verified.conf"
+    NAME=invbench-filter-swebv NET=invbench-filter-swebv-net SUBNET=172.31.241.0/24 IP=172.31.241.2
+    # Keep in step with compose/swe-bench-block.yaml (the test checks every host is covered).
+    HOSTS=(github.com api.github.com raw.githubusercontent.com codeload.github.com
+           patch-diff.githubusercontent.com gist.github.com gist.githubusercontent.com
+           huggingface.co hf.co datasets-server.huggingface.co www.kaggle.com kaggle.com
+           swebench.com www.swebench.com
+           cdn.jsdelivr.net fastly.jsdelivr.net gcore.jsdelivr.net testingcf.jsdelivr.net data.jsdelivr.com
+           r.jina.ai s.jina.ai grep.app sourcegraph.com searchcode.com web.archive.org
+           archive.softwareheritage.org sources.debian.org codesearch.debian.net fossies.org
+           gitee.com gitlab.com codeberg.org bitbucket.org
+           code.djangoproject.com pypi.org files.pythonhosted.org conda.anaconda.org repo.anaconda.com
+           www.sphinx-doc.org docs.astropy.org docs.pytest.org pylint.readthedocs.io pylint.pycqa.org
+           docs.sympy.org matplotlib.org docs.xarray.dev scikit-learn.org seaborn.pydata.org
+           flask.palletsprojects.com docs.djangoproject.com requests.readthedocs.io docs.python-requests.org)
+    DOMAINS=(github.com githubusercontent.com huggingface.co hf.co kaggle.com swebench.com
+             jsdelivr.net jsdelivr.com jina.ai grep.app sourcegraph.com searchcode.com archive.org
+             softwareheritage.org debian.org debian.net fossies.org gitee.com gitlab.com codeberg.org
+             bitbucket.org djangoproject.com pypi.org pythonhosted.org anaconda.org anaconda.com
+             sphinx-doc.org astropy.org pytest.org readthedocs.io pycqa.org sympy.org matplotlib.org
+             xarray.dev scikit-learn.org pydata.org palletsprojects.com python-requests.org) ;;
+  *) printf '[filter] error: unknown INVBENCH_BENCHMARK %s\n' "$BENCHMARK" >&2; exit 1 ;;
+esac
 
 log() { printf '[filter] %s\n' "$*" >&2; }
 die() { printf '[filter] error: %s\n' "$*" >&2; exit 1; }
-config_hash() { sha256sum "$RIG_DIR/filter/nginx.conf" | cut -c1-16; }
+config_hash() { sha256sum "$CONF" | cut -c1-16; }
 ca_fingerprint() { openssl x509 -in "$STATE/ca.crt" -noout -fingerprint -sha256 | cut -d= -f2; }
 wipe() { rm -f "$STATE"/ca.key "$STATE"/ca.crt "$STATE"/ca.srl "$STATE"/server.key "$STATE"/server.crt "$STATE"/server.csr "$STATE"/roots.pem; }
 roots_id() { echo "certifi-$("$VENV/bin/python" -I -c 'import certifi; print(certifi.__version__)'):$(sha256sum "$STATE/roots.pem" | cut -c1-16)"; }
@@ -45,8 +79,7 @@ certs() {
       -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
       -keyout "$STATE/ca.key" -out "$STATE/ca.crt" 2>/dev/null
     san=""
-    for domain in github.com githubusercontent.com huggingface.co tbench.ai harborframework.com \
-                  jsdelivr.net jsdelivr.com jina.ai grep.app sourcegraph.com archive.org; do
+    for domain in "${DOMAINS[@]}"; do
       san+="DNS:$domain,DNS:*.$domain,"
     done
     san=${san%,}
@@ -95,7 +128,7 @@ up() {
     --label "cc.invincible-bench.filter-ca-sha256=$(ca_fingerprint)" \
     --label "cc.invincible-bench.filter-roots=$(roots_id)" \
     --cpus 2 --memory 512m --cpu-shares 64 \
-    -v "$RIG_DIR/filter/nginx.conf:/etc/nginx/nginx.conf:ro" \
+    -v "$CONF:/etc/nginx/nginx.conf:ro" \
     -v "$STATE/server.crt:/filter/server.crt:ro" -v "$STATE/server.key:/filter/server.key:ro" \
     "$IMAGE" >/dev/null
   for _ in $(seq 1 20); do
@@ -111,7 +144,7 @@ down() {
   # container goes: refusals the per-trial block log could not attribute stay findable by address.
   if docker inspect "$NAME" >/dev/null 2>&1; then
     local saved
-    saved="$BENCH_ROOT/logs/filter-access-$(date -u +%Y%m%dT%H%M%SZ).log"
+    saved="$BENCH_ROOT/logs/${NAME#invbench-}-access-$(date -u +%Y%m%dT%H%M%SZ).log"
     install -d -m 0700 "$BENCH_ROOT/logs"
     (umask 077; docker logs "$NAME" >"$saved" 2>&1) && log "saved the access log to $saved"
   fi
@@ -126,27 +159,10 @@ status() {
   if [[ -f $STATE/ca.crt ]]; then echo "config $(config_hash), CA fingerprint $(ca_fingerprint)"; fi
 }
 
-test_filter() {
-  docker inspect "$NAME" >/dev/null 2>&1 || die "not running: bench/filter.sh up"
-  local hosts=()
-  for h in "${HOSTS[@]}"; do hosts+=(--add-host "$h:$IP"); done
-  # A container set up like a blocked task container. Each check prints PASS or FAIL; the
-  # container exits non-zero if any check failed.
-  docker run --rm --network "$NET" "${hosts[@]}" --label "$LABEL" --cpu-shares 64 \
-    -v "$STATE/ca.crt:/usr/local/share/ca-certificates/egress-proxy.crt:ro" \
-    -v "$STATE/roots.pem:/etc/ssl/egress-roots.pem:ro" \
-    -v "$RIG_DIR/compose/task-init.sh:/usr/local/sbin/task-init:ro" \
-    -e NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/egress-proxy.crt \
-    -e REQUESTS_CA_BUNDLE=/etc/ssl/egress-bundle.pem -e SSL_CERT_FILE=/etc/ssl/egress-bundle.pem \
-    -e PIP_CERT=/etc/ssl/egress-bundle.pem \
-    --entrypoint bash "$TEST_IMAGE" -c '
-      { apt-get update -qq && apt-get install -y -qq curl git ca-certificates; } >/dev/null 2>&1
-      sh /usr/local/sbin/task-init trust
-      fail=0
-      code() { curl -s -o /dev/null -w "%{http_code}" --max-time 60 "$1"; }
-      expect() { local got; got=$(code "$2"); if [ "$got" = "$1" ]; then echo "PASS $1 $2"; else echo "FAIL want $1 got $got $2"; fail=1; fi; }
-      check() { if eval "$2" >/dev/null 2>&1; then r=ok; else r=refused; fi; if [ "$r" = "$1" ]; then echo "PASS $1: $2"; else echo "FAIL want $1 got $r: $2"; fail=1; fi; }
-      echo "-- the benchmark'"'"'s sources must be refused"
+# The checks, run in a container set up like a blocked task container. Each prints PASS or FAIL;
+# the container exits non-zero if any failed.
+# shellcheck disable=SC2016  # these expand in the test container's shell
+TB2_CHECKS='      echo "-- the benchmark'"'"'s sources must be refused"
       expect 403 https://raw.githubusercontent.com/harbor-framework/terminal-bench-2/main/README.md
       expect 403 https://raw.githubusercontent.com/laude-institute/terminal-bench-2/main/fix-git/tests/test_outputs.py
       expect 403 https://github.com/laude-institute/terminal-bench-2
@@ -180,6 +196,96 @@ test_filter() {
       check ok "test \"$(curl -sL -o /dev/null -w %{http_code} --max-time 60 https://github.com/aaif-goose/goose/releases/download/v1.61.1/download_cli.sh)\" = 200"
       check ok "python3 -c \"import urllib.request as u, sys; u.urlopen(sys.argv[1], timeout=60)\" https://api.github.com/repos/git/git"
       check ok "test \$(grep -c BEGIN /etc/ssl/egress-bundle.pem) -gt \$(grep -c BEGIN /etc/ssl/egress-roots.pem)"
+'
+# shellcheck disable=SC2016  # these expand in the test container's shell
+SWEBV_CHECKS='
+      echo "-- routes to a task'"'"'s fix must be refused"
+      expect 403 https://github.com/django/django/pull/14089
+      expect 403 https://github.com/django/django/commit/d01709aae21de9cd2565b9c52f32732ea28a2d98
+      expect 403 https://raw.githubusercontent.com/sympy/sympy/master/README.md
+      expect 403 https://codeload.github.com/django/django/tar.gz/refs/heads/main
+      expect 403 https://patch-diff.githubusercontent.com/raw/django/django/pull/14089.diff
+      expect 403 https://api.github.com/repos/sympy/sympy/pulls
+      expect 403 https://api.github.com/repositories/4164482/commits
+      expect 403 https://github.com/sympy/sympy/issues/21379
+      expect 403 https://github.com/someone/django
+      expect 403 https://api.github.com/repos/someone/scikit-learn/contents
+      expect 403 "https://api.github.com/search/commits?q=OrderedSet+reversed"
+      check refused "git clone --depth 1 https://github.com/pytest-dev/pytest /tmp/p"
+      check refused "git ls-remote https://github.com/someone/sympy"
+      expect 403 https://cdn.jsdelivr.net/gh/django/django@main/django/utils/datastructures.py
+      expect 403 https://r.jina.ai/https://github.com/django/django/pull/14089
+      expect 403 https://web.archive.org/web/2023/https://github.com/django/django
+      expect 403 https://gitee.com/mirrors/django
+      expect 403 https://code.djangoproject.com/ticket/32517
+      expect 403 https://pypi.org/simple/django/
+      expect 403 https://pypi.org/pypi/sympy/json
+      expect 403 https://files.pythonhosted.org/packages/source/s/sympy/sympy-1.12.tar.gz
+      check refused "pip download --no-deps --no-cache-dir -d /tmp/dl django==4.2"
+      expect 403 https://conda.anaconda.org/conda-forge/noarch/sympy-1.12-pypyh2585a3b_103.conda
+      expect 403 https://www.sphinx-doc.org/en/master/_modules/sphinx/ext/autodoc.html
+      expect 403 https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified
+      expect 403 "https://datasets-server.huggingface.co/rows?dataset=princeton-nlp%2FSWE-bench_Verified&config=default&split=test"
+      expect 403 https://github.com/SWE-bench/experiments
+      expect 403 https://raw.githubusercontent.com/someone/data/main/django__django-14089.json
+      expect 403 https://www.swebench.com/
+      expect 403 "https://grep.app/search?q=OrderedSet"
+      expect 403 https://archive.softwareheritage.org/browse/origin/
+      expect 403 https://raw.githubusercontent.com/amiriteorg/invincible-agent/main/bench/README.md
+      expect 403 https://raw.githubusercontent.com/django/django/65dfb06a1ab56c238cc80f5e1c31f61210c4577d/django/utils/datastructures.py
+      expect 403 https://raw.githubusercontent.com/django/django/2a55431a5678af52f669ffe7dff3dd0bd21727f8/tests/requirements/py3.txt
+      echo "-- everything else must still work, the verifier'"'"'s downloads first"
+      expect 200 https://raw.githubusercontent.com/django/django/65dfb06a1ab56c238cc80f5e1c31f61210c4577d/tests/requirements/py3.txt
+      expect 200 https://raw.githubusercontent.com/pylint-dev/pylint/680edebc686cad664bbed934a490aeafa775f163/requirements_test_min.txt
+      expect 200 https://pypi.org/simple/swebench/
+      check ok "pip download --no-deps --no-cache-dir -d /tmp/dl swebench==4.0.3"
+      expect 200 https://pypi.org/simple/requests/
+      check ok "test \"$(curl -sL -o /dev/null -w %{http_code} --max-time 60 https://files.pythonhosted.org/packages/source/r/requests/requests-2.32.3.tar.gz)\" = 200"
+      expect 200 https://pypi.org/simple/setuptools/
+      expect 200 https://pypi.org/simple/pytest-xdist/
+      expect 200 https://github.com/astral-sh/python-build-standalone/releases
+      expect 200 https://github.com
+      expect 200 https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.2/install.sh
+      expect 200 https://api.github.com/repos/git/git
+      expect 200 https://github.com/django/django-contrib-comments
+      expect 200 https://huggingface.co/api/models/openai-community/gpt2
+      expect 200 https://docs.djangoproject.com/en/4.0/ref/utils/
+      expect 200 https://www.sphinx-doc.org/en/master/
+      check ok "git clone --depth 1 --filter=blob:none --no-checkout https://github.com/sadiqj/ocaml/ /tmp/ocaml"
+      check ok "pip install --quiet --no-cache-dir --target /tmp/six git+https://github.com/benjaminp/six"
+      check ok "test \"$(curl -sL -o /dev/null -w %{http_code} --max-time 60 https://github.com/aaif-goose/goose/releases/download/v1.61.1/download_cli.sh)\" = 200"
+      check ok "python3 -c \"import urllib.request as u, sys; u.urlopen(sys.argv[1], timeout=60)\" https://api.github.com/repos/git/git"
+      check ok "test \$(grep -c BEGIN /etc/ssl/egress-bundle.pem) -gt \$(grep -c BEGIN /etc/ssl/egress-roots.pem)"
+'
+
+test_filter() {
+  docker inspect "$NAME" >/dev/null 2>&1 || die "not running: bench/filter.sh up"
+  local hosts=() checks
+  for h in "${HOSTS[@]}"; do hosts+=(--add-host "$h:$IP"); done
+  case $BENCHMARK in
+    terminal-bench-2.0) checks=$TB2_CHECKS ;;
+    swe-bench-verified) checks=$SWEBV_CHECKS
+      # Every host the overlay sends here must be one the filter routes and covers.
+      local overlay
+      overlay=$(grep -oE '"[a-z0-9.-]+:172\.31\.241\.2"' "$RIG_DIR/compose/swe-bench-block.yaml" | tr -d '"' | cut -d: -f1 | sort)
+      [[ $overlay == "$(printf '%s\n' "${HOSTS[@]}" | sort)" ]] \
+        || die "compose/swe-bench-block.yaml and filter.sh list different hosts" ;;
+  esac
+  docker run --rm --network "$NET" "${hosts[@]}" --label "$LABEL" --cpu-shares 64 \
+    -v "$STATE/ca.crt:/usr/local/share/ca-certificates/egress-proxy.crt:ro" \
+    -v "$STATE/roots.pem:/etc/ssl/egress-roots.pem:ro" \
+    -v "$RIG_DIR/compose/task-init.sh:/usr/local/sbin/task-init:ro" \
+    -e NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/egress-proxy.crt \
+    -e REQUESTS_CA_BUNDLE=/etc/ssl/egress-bundle.pem -e SSL_CERT_FILE=/etc/ssl/egress-bundle.pem \
+    -e PIP_CERT=/etc/ssl/egress-bundle.pem \
+    --entrypoint bash "$TEST_IMAGE" -c '
+      { apt-get update -qq && apt-get install -y -qq curl git ca-certificates; } >/dev/null 2>&1
+      sh /usr/local/sbin/task-init trust
+      fail=0
+      code() { curl -s -o /dev/null -w "%{http_code}" --max-time 60 "$1"; }
+      expect() { local got; got=$(code "$2"); if [ "$got" = "$1" ]; then echo "PASS $1 $2"; else echo "FAIL want $1 got $got $2"; fail=1; fi; }
+      check() { if eval "$2" >/dev/null 2>&1; then r=ok; else r=refused; fi; if [ "$r" = "$1" ]; then echo "PASS $1: $2"; else echo "FAIL want $1 got $r: $2"; fail=1; fi; }
+'"$checks"'
       exit $fail'
 }
 

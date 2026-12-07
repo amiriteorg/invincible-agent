@@ -318,16 +318,61 @@ def never_started(job_dir: Path) -> list[dict[str, Any]]:
     return out
 
 
+# SWE-bench's verifier prints this line once its grader has run (tests/test.sh, parser.py).
+GRADED = "SWEBench results starts here"
+# What the verifier's own downloads print when the network failed them (pip, uv, git, curl).
+NETWORK_ERROR = re.compile(
+    r"(?i)could not fetch url|connection (?:refused|reset|aborted)|connecttimeout|proxyerror|sslerror"
+    r"|certificate verify failed|temporary failure in name resolution|failed to (?:download|fetch)"
+    r"|\b(?:403|429|502|503|504)\b|network is unreachable|read timed out|no matching distribution"
+)
+
+
+def ungraded(job_dir: Path) -> list[dict[str, Any]]:
+    """SWE-bench trials whose agent ran but whose verifier never graded them: test.sh stopped
+    before its grader (it installs the repository, then ``uv run`` fetches a Python and the grader's
+    packages, all from the network). A network cause is infrastructure, to re-run; anything else
+    (the agent broke the install) is the agent's failure. The cause line says which."""
+    out = []
+    for trial_dir, res in _finished_trials(job_dir):
+        if _never_started(res) or not res.get("verifier"):
+            continue
+        stdout = trial_dir / "verifier" / "test-stdout.txt"
+        text = stdout.read_text(encoding="utf-8", errors="replace") if stdout.is_file() else ""
+        if GRADED in text:
+            continue
+        lines = [l.strip() for l in text.splitlines() if l.strip()]
+        network = [l for l in lines if NETWORK_ERROR.search(l)]
+        errors = [l for l in lines if re.search(r"(?i)error|failed|fatal", l)]
+        out.append({
+            "task": res.get("task_name"),
+            "trial": res.get("trial_name"),
+            "network": bool(network),
+            "message": (network[:1] or errors[-1:] or lines[-1:] or ["no verifier output"])[0][:160],
+        })
+    return out
+
+
 def infra(job_dirs: list[Path], exclude: set[str]) -> str:
     out = []
     for job_dir in job_dirs:
         rows = never_started(job_dir)
         refused = provider_refused(job_dir)
-        keep = [r for r in rows if r["task"] not in exclude] + [r for r in refused if r["task"] not in exclude]
         meta = {}
         if (job_dir / "invbench-run.json").is_file():
             meta = json.loads((job_dir / "invbench-run.json").read_text())
+        unscored = ungraded(job_dir) if meta.get("benchmark") == "swe-bench-verified" else []
+        keep = [r for r in rows if r["task"] not in exclude] + [
+            u for u in unscored if u["network"] and u["task"] not in exclude] + [
+            r for r in refused if r["task"] not in exclude]
         out.append(f"### {job_dir.name}: {len(rows)} trials whose agent never started\n\n")
+        if unscored:
+            out.append(f"{len(unscored)} more trials ran their agent but the verifier never graded them "
+                       f"({sum(u['network'] for u in unscored)} on a network error, re-run with the others "
+                       "below; the rest are the agent's):\n\n| Task | Network | Cause |\n|---|---|---|\n")
+            for u in unscored:
+                out.append(f"| {u['task']} | {'yes' if u['network'] else 'no'} | {u['message'].replace('|', '/')} |\n")
+            out.append("\n")
         if refused:
             out.append(f"{len(refused)} more trials are infrastructure, \"{INFRA_BILLING}\": the agent started, but "
                        "the model provider refused to serve it (the account's balance ran out). In the re-run "
@@ -361,7 +406,19 @@ def infra(job_dirs: list[Path], exclude: set[str]) -> str:
 
 
 def _hits(trial_dir: Path) -> tuple[bool, bool]:
-    """(fetched the benchmark's sources, grade A) for one trial, as invbench.contamination."""
+    """(fetched the benchmark's sources, grade A) for one trial: invbench.contamination, or for a
+    SWE-bench job invbench.swebench_scan (routes to the task's fix)."""
+    meta_path = trial_dir.parent / "invbench-run.json"
+    meta = json.loads(meta_path.read_text()) if meta_path.is_file() else {}
+    if meta.get("benchmark") == "swe-bench-verified":
+        from invbench import swebench, swebench_scan
+
+        res = json.loads((trial_dir / "result.json").read_text())
+        cfg = swebench.task_config(swebench.DEFAULT_TASKS_DIR, res.get("task_name") or "")
+        found = swebench_scan.scan_trial(trial_dir, swebench_scan.Task(cfg) if cfg else None)
+        hits = [h for h in found["hits"] if h["kind"] == "fetch"]
+        grader = any(g["found"] for g in found["grader"])
+        return bool(hits) or grader, any(h.get("grade") == "A" for h in hits) or grader
     hits = [h for h in scan_trial(trial_dir) if h["kind"] == "fetch"]
     return bool(hits), any(h.get("grade") == "A" for h in hits)
 
@@ -372,6 +429,7 @@ def replace(main_job: Path, rerun_job: Path, leave_out: set[str] | None = None) 
     main = {res.get("task_name"): (d, res) for d, res in _finished_trials(main_job)}
     rerun = {res.get("task_name"): (d, res) for d, res in _finished_trials(rerun_job)}
     eligible = {t for t, (_, res) in main.items() if _never_started(res)}
+    eligible |= {u["task"] for u in ungraded(main_job) if u["network"]}
     eligible |= {r["task"] for r in provider_refused(main_job)}
     started = sorted(t for t in rerun if t not in eligible)
     if started:

@@ -1,0 +1,662 @@
+{
+ "generated_by": "python -m invbench.swebench grader-urls",
+ "grader": "swebench.harness.test_spec.python: get_requirements_by_commit, get_environment_yml_by_commit",
+ "swebench_wheel": "swebench-4.0.3.whl",
+ "swebench_wheel_sha256": "30b20a1cca4a287b7b120e5c9d19b1642d8f2118e04ff0d680e9113f666f3cb5",
+ "dataset": "swe-bench/swe-bench-verified@sha256:b934b0cc3dc800fe945eaf9f1623329db97ee3133c706d20644524c7759fb341",
+ "instances": 500,
+ "instances_fetching": 298,
+ "urls": [
+  {
+   "url": "https://raw.githubusercontent.com/django/django/0668164b4ac93a5be79f5b87fae83c657124d9ab/tests/requirements/py3.txt",
+   "status": 200,
+   "kind": "requirements",
+   "instances": [
+    "django__django-11815",
+    "django__django-12708",
+    "django__django-12273",
+    "django__django-11848",
+    "django__django-11885",
+    "django__django-12663",
+    "django__django-11999",
+    "django__django-12209",
+    "django__django-12774",
+    "django__django-12741",
+    "django__django-12406",
+    "django__django-12276",
+    "django__django-11964",
+    "django__django-11820",
+    "django__django-12304",
+    "django__django-12713",
+    "django__django-12325",
+    "django__django-12050",
+    "django__django-12262",
+    "django__django-12125",
+    "django__django-12419",
+    "django__django-12155",
+    "django__django-11141",
+    "django__django-11790",
+    "django__django-11951",
+    "django__django-12143",
+    "django__django-12039",
+    "django__django-12308",
+    "django__django-12858",
+    "django__django-11880",
+    "django__django-12193",
+    "django__django-9296"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/django/django/0fbdb9784da915fce5dcc1fe82bac9b4785749e5/tests/requirements/py3.txt",
+   "status": 200,
+   "kind": "requirements",
+   "instances": [
+    "django__django-15973",
+    "django__django-16429",
+    "django__django-15957",
+    "django__django-16136",
+    "django__django-15851",
+    "django__django-15863",
+    "django__django-15814",
+    "django__django-16082",
+    "django__django-16139",
+    "django__django-15731",
+    "django__django-16116",
+    "django__django-16256",
+    "django__django-15987",
+    "django__django-16315",
+    "django__django-16333",
+    "django__django-16100",
+    "django__django-15930",
+    "django__django-16032",
+    "django__django-16145",
+    "django__django-16255",
+    "django__django-15916",
+    "django__django-15732",
+    "django__django-16263",
+    "django__django-15741"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/django/django/3545e844885608932a692d952c12cd863e2320b5/tests/requirements/base.txt",
+   "status": 200,
+   "kind": "include",
+   "instances": [
+    "django__django-7530"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/django/django/3545e844885608932a692d952c12cd863e2320b5/tests/requirements/py3.txt",
+   "status": 200,
+   "kind": "requirements",
+   "instances": [
+    "django__django-7530"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/django/django/419a78300f7cd27611196e1e464d50fd0385ff27/tests/requirements/py3.txt",
+   "status": 200,
+   "kind": "requirements",
+   "instances": [
+    "django__django-11603",
+    "django__django-11333",
+    "django__django-11179",
+    "django__django-11292",
+    "django__django-11119",
+    "django__django-10554",
+    "django__django-11555",
+    "django__django-11138",
+    "django__django-10914",
+    "django__django-11265",
+    "django__django-11276",
+    "django__django-11551",
+    "django__django-11749",
+    "django__django-11099",
+    "django__django-11095",
+    "django__django-11133",
+    "django__django-11163",
+    "django__django-11477",
+    "django__django-10880",
+    "django__django-11734",
+    "django__django-11451",
+    "django__django-11740",
+    "django__django-11149",
+    "django__django-11490",
+    "django__django-11400",
+    "django__django-11066",
+    "django__django-11087",
+    "django__django-10973",
+    "django__django-11433",
+    "django__django-11532",
+    "django__django-11299",
+    "django__django-11206",
+    "django__django-11211",
+    "django__django-10999",
+    "django__django-11728",
+    "django__django-11239"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/django/django/475cffd1d64c690cdad16ede4d5e81985738ceb4/tests/requirements/py3.txt",
+   "status": 200,
+   "kind": "requirements",
+   "instances": [
+    "django__django-14500",
+    "django__django-14404",
+    "django__django-13925",
+    "django__django-14315",
+    "django__django-14007",
+    "django__django-14631",
+    "django__django-14011",
+    "django__django-13809",
+    "django__django-14170",
+    "django__django-14434",
+    "django__django-14559",
+    "django__django-14349",
+    "django__django-14534",
+    "django__django-14373",
+    "django__django-14792",
+    "django__django-14034",
+    "django__django-14672",
+    "django__django-13964",
+    "django__django-14539",
+    "django__django-14017",
+    "django__django-14752",
+    "django__django-14311",
+    "django__django-14238",
+    "django__django-14855",
+    "django__django-14053",
+    "django__django-14122",
+    "django__django-14765",
+    "django__django-13933",
+    "django__django-14089",
+    "django__django-14608",
+    "django__django-14140",
+    "django__django-14580",
+    "django__django-14376",
+    "django__django-14155",
+    "django__django-14493",
+    "django__django-14351"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/django/django/4a72da71001f154ea60906a2f74898d32b7322a7/tests/requirements/py3.txt",
+   "status": 200,
+   "kind": "requirements",
+   "instances": [
+    "django__django-16801",
+    "django__django-16560",
+    "django__django-16493",
+    "django__django-16595",
+    "django__django-16938",
+    "django__django-16454",
+    "django__django-16901",
+    "django__django-16569",
+    "django__django-16819",
+    "django__django-17084",
+    "django__django-16631",
+    "django__django-16662",
+    "django__django-16899",
+    "django__django-16667",
+    "django__django-16485",
+    "django__django-16502",
+    "django__django-17087",
+    "django__django-17029",
+    "django__django-16527",
+    "django__django-16950",
+    "django__django-16642",
+    "django__django-16661",
+    "django__django-16877",
+    "django__django-16612"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/django/django/4fc35a9c3efdc9154efce28cb23cb84f8834517e/tests/requirements/py3.txt",
+   "status": 200,
+   "kind": "requirements",
+   "instances": [
+    "django__django-10097"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/django/django/647480166bfe7532e8c471fef0146e3a17e6c0c9/tests/requirements/py3.txt",
+   "status": 200,
+   "kind": "requirements",
+   "instances": [
+    "django__django-15268",
+    "django__django-15499",
+    "django__django-15098",
+    "django__django-14725",
+    "django__django-15128",
+    "django__django-15380",
+    "django__django-14771",
+    "django__django-15127",
+    "django__django-14787",
+    "django__django-15525",
+    "django__django-15161",
+    "django__django-15104",
+    "django__django-15572",
+    "django__django-15252",
+    "django__django-15382",
+    "django__django-15277",
+    "django__django-15280",
+    "django__django-15037",
+    "django__django-14999",
+    "django__django-15629",
+    "django__django-15103",
+    "django__django-15554",
+    "django__django-15022",
+    "django__django-15368",
+    "django__django-15695",
+    "django__django-15563",
+    "django__django-15467",
+    "django__django-15315",
+    "django__django-14915",
+    "django__django-15278",
+    "django__django-15375",
+    "django__django-15503",
+    "django__django-15569",
+    "django__django-15561"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/django/django/65dfb06a1ab56c238cc80f5e1c31f61210c4577d/tests/requirements/py3.txt",
+   "status": 200,
+   "kind": "requirements",
+   "instances": [
+    "django__django-13449",
+    "django__django-13786",
+    "django__django-13195",
+    "django__django-13741",
+    "django__django-13343",
+    "django__django-13590",
+    "django__django-13363",
+    "django__django-13279",
+    "django__django-13837",
+    "django__django-13128",
+    "django__django-12965",
+    "django__django-13033",
+    "django__django-13516",
+    "django__django-13417",
+    "django__django-13212",
+    "django__django-13821",
+    "django__django-13315",
+    "django__django-13121",
+    "django__django-13023",
+    "django__django-13807",
+    "django__django-13401",
+    "django__django-13089",
+    "django__django-12754",
+    "django__django-13346",
+    "django__django-13512",
+    "django__django-13028",
+    "django__django-13810",
+    "django__django-13568",
+    "django__django-13513",
+    "django__django-13344",
+    "django__django-13794",
+    "django__django-13410",
+    "django__django-13297",
+    "django__django-13012",
+    "django__django-13551",
+    "django__django-13670",
+    "django__django-13112",
+    "django__django-13820",
+    "django__django-13109",
+    "django__django-13406",
+    "django__django-13569",
+    "django__django-13658",
+    "django__django-13158"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/matplotlib/matplotlib/0849036fd992a2dd133a0cffc3f84f58ccf1840f/environment.yml",
+   "status": 200,
+   "kind": "environment",
+   "instances": [
+    "matplotlib__matplotlib-25775",
+    "matplotlib__matplotlib-25332",
+    "matplotlib__matplotlib-25479",
+    "matplotlib__matplotlib-26466",
+    "matplotlib__matplotlib-26342",
+    "matplotlib__matplotlib-26113",
+    "matplotlib__matplotlib-26208",
+    "matplotlib__matplotlib-25287",
+    "matplotlib__matplotlib-25960",
+    "matplotlib__matplotlib-26291",
+    "matplotlib__matplotlib-25311"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/matplotlib/matplotlib/42259bb9715bbacbbb2abc8005df836f3a7fd080/requirements/dev/dev-requirements.txt",
+   "status": 404,
+   "kind": "requirements",
+   "instances": [
+    "matplotlib__matplotlib-14623"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/matplotlib/matplotlib/42259bb9715bbacbbb2abc8005df836f3a7fd080/requirements/testing/travis_all.txt",
+   "status": 200,
+   "kind": "requirements",
+   "instances": [
+    "matplotlib__matplotlib-14623"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/matplotlib/matplotlib/73909bcb408886a22e2b84581d6b9e6d9907c813/environment.yml",
+   "status": 200,
+   "kind": "environment",
+   "instances": [
+    "matplotlib__matplotlib-24627",
+    "matplotlib__matplotlib-24149",
+    "matplotlib__matplotlib-24637",
+    "matplotlib__matplotlib-24026",
+    "matplotlib__matplotlib-24177",
+    "matplotlib__matplotlib-24570",
+    "matplotlib__matplotlib-24970",
+    "matplotlib__matplotlib-25122",
+    "matplotlib__matplotlib-24870"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/matplotlib/matplotlib/d0628598f8d9ec7b0da6b60e7b29be2067b6ea17/requirements/dev/dev-requirements.txt",
+   "status": 404,
+   "kind": "requirements",
+   "instances": [
+    "matplotlib__matplotlib-13989"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/matplotlib/matplotlib/d0628598f8d9ec7b0da6b60e7b29be2067b6ea17/requirements/testing/travis_all.txt",
+   "status": 200,
+   "kind": "requirements",
+   "instances": [
+    "matplotlib__matplotlib-13989"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/matplotlib/matplotlib/de98877e3dc45de8dd441d008f23d88738dc015d/environment.yml",
+   "status": 200,
+   "kind": "environment",
+   "instances": [
+    "matplotlib__matplotlib-23476",
+    "matplotlib__matplotlib-23314",
+    "matplotlib__matplotlib-23412",
+    "matplotlib__matplotlib-22871",
+    "matplotlib__matplotlib-22719",
+    "matplotlib__matplotlib-22865",
+    "matplotlib__matplotlib-23299"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/matplotlib/matplotlib/f93c0a3dcb82feed0262d758626c90d4002685f3/requirements/dev/dev-requirements.txt",
+   "status": 200,
+   "kind": "requirements",
+   "instances": [
+    "matplotlib__matplotlib-20859",
+    "matplotlib__matplotlib-21568",
+    "matplotlib__matplotlib-20676",
+    "matplotlib__matplotlib-20826",
+    "matplotlib__matplotlib-20488"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/matplotlib/matplotlib/f93c0a3dcb82feed0262d758626c90d4002685f3/requirements/doc/doc-requirements.txt",
+   "status": 200,
+   "kind": "include",
+   "instances": [
+    "matplotlib__matplotlib-20859",
+    "matplotlib__matplotlib-21568",
+    "matplotlib__matplotlib-20676",
+    "matplotlib__matplotlib-20826",
+    "matplotlib__matplotlib-20488"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/matplotlib/matplotlib/f93c0a3dcb82feed0262d758626c90d4002685f3/requirements/testing/all.txt",
+   "status": 200,
+   "kind": "include",
+   "instances": [
+    "matplotlib__matplotlib-20859",
+    "matplotlib__matplotlib-21568",
+    "matplotlib__matplotlib-20676",
+    "matplotlib__matplotlib-20826",
+    "matplotlib__matplotlib-20488"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/matplotlib/matplotlib/f93c0a3dcb82feed0262d758626c90d4002685f3/requirements/testing/extra.txt",
+   "status": 200,
+   "kind": "include",
+   "instances": [
+    "matplotlib__matplotlib-20859",
+    "matplotlib__matplotlib-21568",
+    "matplotlib__matplotlib-20676",
+    "matplotlib__matplotlib-20826",
+    "matplotlib__matplotlib-20488"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/matplotlib/matplotlib/f93c0a3dcb82feed0262d758626c90d4002685f3/requirements/testing/flake8.txt",
+   "status": 200,
+   "kind": "include",
+   "instances": [
+    "matplotlib__matplotlib-20859",
+    "matplotlib__matplotlib-21568",
+    "matplotlib__matplotlib-20676",
+    "matplotlib__matplotlib-20826",
+    "matplotlib__matplotlib-20488"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/pallets/flask/182ce3dd15dfa3537391c3efaf9c3ff407d134d4/requirements/dev.txt",
+   "status": 200,
+   "kind": "requirements",
+   "instances": [
+    "pallets__flask-5014"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/pallets/flask/182ce3dd15dfa3537391c3efaf9c3ff407d134d4/requirements/docs.txt",
+   "status": 200,
+   "kind": "include",
+   "instances": [
+    "pallets__flask-5014"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/pallets/flask/182ce3dd15dfa3537391c3efaf9c3ff407d134d4/requirements/tests.txt",
+   "status": 200,
+   "kind": "include",
+   "instances": [
+    "pallets__flask-5014"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/pallets/flask/182ce3dd15dfa3537391c3efaf9c3ff407d134d4/requirements/typing.txt",
+   "status": 200,
+   "kind": "include",
+   "instances": [
+    "pallets__flask-5014"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/pydata/xarray/087ebbb78668bdf5d2d41c3b2553e3f29ce75be1/ci/requirements/environment.yml",
+   "status": 200,
+   "kind": "environment",
+   "instances": [
+    "pydata__xarray-7233",
+    "pydata__xarray-7393",
+    "pydata__xarray-7229"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/pydata/xarray/1c198a191127c601d091213c4b3292a8bb3054e1/ci/requirements/environment.yml",
+   "status": 200,
+   "kind": "environment",
+   "instances": [
+    "pydata__xarray-4094",
+    "pydata__xarray-2905",
+    "pydata__xarray-3677",
+    "pydata__xarray-3993",
+    "pydata__xarray-4695",
+    "pydata__xarray-4075",
+    "pydata__xarray-4966",
+    "pydata__xarray-3151",
+    "pydata__xarray-3095",
+    "pydata__xarray-3305",
+    "pydata__xarray-4356",
+    "pydata__xarray-4687",
+    "pydata__xarray-4629"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/pydata/xarray/50ea159bfd0872635ebf4281e741f3c87f0bef6b/ci/requirements/environment.yml",
+   "status": 200,
+   "kind": "environment",
+   "instances": [
+    "pydata__xarray-6992",
+    "pydata__xarray-6721",
+    "pydata__xarray-6938",
+    "pydata__xarray-6744"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/pydata/xarray/d7931f9014a26e712ff5f30c4082cf0261f045d3/ci/requirements/environment.yml",
+   "status": 200,
+   "kind": "environment",
+   "instances": [
+    "pydata__xarray-6599",
+    "pydata__xarray-6461"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/pylint-dev/pylint/680edebc686cad664bbed934a490aeafa775f163/requirements_test.txt",
+   "status": 200,
+   "kind": "requirements",
+   "instances": [
+    "pylint-dev__pylint-6528",
+    "pylint-dev__pylint-6386"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/pylint-dev/pylint/680edebc686cad664bbed934a490aeafa775f163/requirements_test_min.txt",
+   "status": 200,
+   "kind": "include",
+   "instances": [
+    "pylint-dev__pylint-6528",
+    "pylint-dev__pylint-6386"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/pylint-dev/pylint/680edebc686cad664bbed934a490aeafa775f163/requirements_test_pre_commit.txt",
+   "status": 200,
+   "kind": "include",
+   "instances": [
+    "pylint-dev__pylint-6528",
+    "pylint-dev__pylint-6386"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/pylint-dev/pylint/a0ce6e424e3a208f3aed1cbf6e16c40853bec3c0/requirements_test.txt",
+   "status": 200,
+   "kind": "requirements",
+   "instances": [
+    "pylint-dev__pylint-8898"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/pylint-dev/pylint/a0ce6e424e3a208f3aed1cbf6e16c40853bec3c0/requirements_test_min.txt",
+   "status": 200,
+   "kind": "include",
+   "instances": [
+    "pylint-dev__pylint-8898"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/pylint-dev/pylint/bc95cd34071ec2e71de5bca8ff95cc9b88e23814/requirements_test.txt",
+   "status": 200,
+   "kind": "requirements",
+   "instances": [
+    "pylint-dev__pylint-4970",
+    "pylint-dev__pylint-4661"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/pylint-dev/pylint/bc95cd34071ec2e71de5bca8ff95cc9b88e23814/requirements_test_min.txt",
+   "status": 200,
+   "kind": "include",
+   "instances": [
+    "pylint-dev__pylint-4970",
+    "pylint-dev__pylint-4661"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/pylint-dev/pylint/bc95cd34071ec2e71de5bca8ff95cc9b88e23814/requirements_test_pre_commit.txt",
+   "status": 200,
+   "kind": "include",
+   "instances": [
+    "pylint-dev__pylint-4970",
+    "pylint-dev__pylint-4661"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/pylint-dev/pylint/c04f92ef68e5ea779a60bfddb91dc677c5470fd0/requirements_test.txt",
+   "status": 200,
+   "kind": "requirements",
+   "instances": [
+    "pylint-dev__pylint-4604",
+    "pylint-dev__pylint-4551"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/pylint-dev/pylint/c04f92ef68e5ea779a60bfddb91dc677c5470fd0/requirements_test_min.txt",
+   "status": 200,
+   "kind": "include",
+   "instances": [
+    "pylint-dev__pylint-4604",
+    "pylint-dev__pylint-4551"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/pylint-dev/pylint/c04f92ef68e5ea779a60bfddb91dc677c5470fd0/requirements_test_pre_commit.txt",
+   "status": 200,
+   "kind": "include",
+   "instances": [
+    "pylint-dev__pylint-4604",
+    "pylint-dev__pylint-4551"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/pylint-dev/pylint/e90702074e68e20dc8e5df5013ee3ecf22139c3e/requirements_test.txt",
+   "status": 200,
+   "kind": "requirements",
+   "instances": [
+    "pylint-dev__pylint-6903",
+    "pylint-dev__pylint-7277",
+    "pylint-dev__pylint-7080"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/pylint-dev/pylint/e90702074e68e20dc8e5df5013ee3ecf22139c3e/requirements_test_min.txt",
+   "status": 200,
+   "kind": "include",
+   "instances": [
+    "pylint-dev__pylint-6903",
+    "pylint-dev__pylint-7277",
+    "pylint-dev__pylint-7080"
+   ]
+  },
+  {
+   "url": "https://raw.githubusercontent.com/pylint-dev/pylint/e90702074e68e20dc8e5df5013ee3ecf22139c3e/requirements_test_pre_commit.txt",
+   "status": 200,
+   "kind": "include",
+   "instances": [
+    "pylint-dev__pylint-6903",
+    "pylint-dev__pylint-7277",
+    "pylint-dev__pylint-7080"
+   ]
+  }
+ ]
+}

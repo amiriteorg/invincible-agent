@@ -2,7 +2,7 @@
 # Set up (or check) the benchmark rig on Ultra, or any Linux host with Docker. Idempotent: run it
 # again after pulling a new rig commit; it only changes what is missing or out of date.
 #
-#   bench/setup-ultra.sh [--install-cache] [--prefetch-images] [--relock]
+#   bench/setup-ultra.sh [--install-cache] [--prefetch-images] [--swe-bench] [--relock]
 #
 #   --install-cache    download, once, what harness installs would fetch from GitHub in every task
 #                      container (nvm, the Goose CLI; bench/install-cache.json) into cache/install,
@@ -12,6 +12,10 @@
 #                      every 2 minutes, never while CI runs or Docker Hub's hourly anonymous pull
 #                      quota (shared with the host's CI) is low; ~3 hours for all 89. Each image is
 #                      pinned by a stopped container so a host-wide image prune keeps it
+#   --swe-bench        also cache SWE-bench Verified's task definitions at the pinned version
+#                      (bench/datasets/swe-bench-verified.json). Its task images are pulled by
+#                      digest with python -m invbench.swebench images pull [--first N] (500 images,
+#                      about 350 GB on disk, 60 an hour at most), outside any task slot, and pinned
 #   --relock           re-resolve bench/requirements.lock from bench/requirements.in (maintainers)
 #
 # Everything lives under BENCH_ROOT (default /srv/invincible-bench, root-owned, mode 700):
@@ -28,7 +32,7 @@ BENCH_ROOT="${BENCH_ROOT:-/srv/invincible-bench}"
 PYTHON_VERSION=3.13
 VENV="$BENCH_ROOT/tools/venv"
 DATASET="terminal-bench@2.0"
-PREFETCH=0 RELOCK=0 INSTALL_CACHE=0
+PREFETCH=0 RELOCK=0 INSTALL_CACHE=0 SWE_BENCH=0
 
 log() { printf '[setup %s] %s\n' "$(date -u +%H:%M:%SZ)" "$*"; }
 die() { printf '[setup] error: %s\n' "$*" >&2; exit 1; }
@@ -37,6 +41,7 @@ for arg in "$@"; do
   case $arg in
     --prefetch-images) PREFETCH=1 ;;
     --install-cache) INSTALL_CACHE=1 ;;
+    --swe-bench) SWE_BENCH=1 ;;
     --relock) RELOCK=1 ;;
     -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) die "unknown option: $arg" ;;
@@ -84,7 +89,8 @@ PYTHONPATH="$RIG_DIR" "$VENV/bin/python" -c '
 import invbench.ci_gate, invbench.summarize, invbench.redact, invbench.estimate
 import invbench.spend_gate, invbench.block_log, invbench.install_cache, invbench.slot_gate
 import invbench.agents.droid, invbench.agents.dsh, invbench.agents.invincible
-import invbench.agents.opencode, invbench.agents.goose' \
+import invbench.agents.opencode, invbench.agents.goose
+import invbench.final_patch, invbench.swebench, invbench.swebench_scan' \
   || die "the rig's Harbor adapters do not import; see the error above"
 
 # Dataset -------------------------------------------------------------------------------------
@@ -94,6 +100,12 @@ log "caching $DATASET task definitions (pinned in bench/datasets/registry.json)"
   --registry-path "$RIG_DIR/datasets/registry.json" >/dev/null
 n_tasks=$(find "$HOME/.cache/harbor/tasks" -mindepth 2 -maxdepth 2 -type d | wc -l)
 log "$n_tasks task definitions cached under $HOME/.cache/harbor/tasks"
+if (( SWE_BENCH )); then
+  swe=$(PYTHONPATH="$RIG_DIR" "$VENV/bin/python" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from invbench.swebench import harbor_dataset; print(harbor_dataset())' "$RIG_DIR")
+  log "caching $swe task definitions (pinned in bench/datasets/swe-bench-verified.json)"
+  "${LOWPRI[@]}" "$VENV/bin/harbor" datasets download "$swe" --cache >/dev/null
+  log "$(find "$HOME/.cache/harbor/tasks/packages/swe-bench" -mindepth 1 -maxdepth 1 -type d | wc -l) SWE-bench Verified tasks cached"
+fi
 
 # Install cache (optional) --------------------------------------------------------------------
 if (( INSTALL_CACHE )); then

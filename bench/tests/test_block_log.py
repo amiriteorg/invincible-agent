@@ -73,10 +73,30 @@ class BlockLogTest(unittest.TestCase):
             plugin = block_log.BlockLog(lookup_tries=5, lookup_wait_sec=0.01)
             asyncio.run(plugin.on_job_start(job))
             answers = iter([None, None, "172.31.240.5"])   # listed on the third look
-            with mock.patch.object(block_log, "container_address", side_effect=lambda name: next(answers)):
+            with mock.patch.object(block_log, "container_address", side_effect=lambda name, network: next(answers)):
                 asyncio.run(job.hooks["env"](SimpleNamespace(trial_name="x__abc")))
                 asyncio.run(job.hooks["agent"](SimpleNamespace(trial_name="x__abc")))
             self.assertEqual(plugin._trials["x__abc"][0], "172.31.240.5")
+
+    def test_reads_the_named_filter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            job_dir = Path(tmp) / "job"
+            (job_dir / "x__abc").mkdir(parents=True)
+            job = SimpleNamespace(job_dir=job_dir, hooks={})
+            job.on_environment_started = lambda cb: job.hooks.__setitem__("env", cb)
+            job.on_agent_started = lambda cb: job.hooks.__setitem__("agent", cb)
+            job.on_verification_started = lambda cb: job.hooks.__setitem__("verify", cb)
+            job.on_trial_ended = lambda cb: job.hooks.__setitem__("end", cb)
+            plugin = block_log.BlockLog(filter_name="invbench-filter-swebv", network="invbench-filter-swebv-net")
+            asyncio.run(plugin.on_job_start(job))
+            event = SimpleNamespace(trial_name="x__abc")
+            with mock.patch.object(block_log, "container_address", return_value="172.31.240.5") as addr, \
+                 mock.patch.object(block_log, "_docker", return_value=LOG) as docker:
+                asyncio.run(job.hooks["env"](event))
+                asyncio.run(job.hooks["agent"](event))
+                asyncio.run(job.hooks["end"](event))
+            self.assertEqual(addr.call_args.args, ("x__abc", "invbench-filter-swebv-net"))
+            self.assertEqual(docker.call_args.args[-1], "invbench-filter-swebv")
 
     def test_environment_start_only_takes_the_time(self):
         """Harbor fires environment-start before the container exists; the lookup waits for agent-start."""

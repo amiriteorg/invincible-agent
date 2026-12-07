@@ -43,7 +43,7 @@ def _docker(*args: str, timeout: int = 60) -> str:
     return done.stdout if done.returncode == 0 else ""
 
 
-def container_address(trial_name: str) -> str | None:
+def container_address(trial_name: str, network: str = NETWORK) -> str | None:
     """The trial's main container's address on the filter network (Harbor names the compose
     project ``<trial name, lowercased>__env``)."""
     ids = _docker(
@@ -53,17 +53,17 @@ def container_address(trial_name: str) -> str | None:
     ).split()
     for cid in ids:
         ip = _docker(
-            "inspect", "-f", "{{(index .NetworkSettings.Networks \"" + NETWORK + "\").IPAddress}}", cid
+            "inspect", "-f", "{{(index .NetworkSettings.Networks \"" + network + "\").IPAddress}}", cid
         ).strip()
         if ip and ip != "<no value>":
             return ip
     return None
 
 
-def refusals(address: str, since: str, until: str) -> list[dict[str, str]]:
+def refusals(address: str, since: str, until: str, filter_name: str = FILTER) -> list[dict[str, str]]:
     """Refused requests from ``address`` in the filter's log between two RFC 3339 times."""
     # nginx writes its access log to stdout: "time addr status blocked method host path"
-    log = _docker("logs", "--since", since, "--until", until, FILTER, timeout=120)
+    log = _docker("logs", "--since", since, "--until", until, filter_name, timeout=120)
     out = []
     for line in log.splitlines():
         parts = line.split(" ", 6)
@@ -88,8 +88,11 @@ def split_by_phase(found: list[dict[str, str]], verifier_since: str | None) -> t
 
 
 class BlockLog(BaseJobPlugin):
-    def __init__(self, lookup_tries: int = 15, lookup_wait_sec: float = 2.0, **kwargs: Any):
+    def __init__(self, lookup_tries: int = 15, lookup_wait_sec: float = 2.0,
+                 filter_name: str = FILTER, network: str = NETWORK, **kwargs: Any):
         super().__init__(**kwargs)
+        self.filter_name = filter_name   # one filter per benchmark (bench/filter.sh)
+        self.network = network
         self.lookup_tries = max(1, int(lookup_tries))
         self.lookup_wait_sec = float(lookup_wait_sec)
         self._trials: dict[str, tuple[str, str]] = {}
@@ -116,7 +119,7 @@ class BlockLog(BaseJobPlugin):
         # filter network a moment late.
         address = None
         for attempt in range(self.lookup_tries):
-            address = await asyncio.to_thread(container_address, event.trial_name)
+            address = await asyncio.to_thread(container_address, event.trial_name, self.network)
             if address:
                 break
             await asyncio.sleep(self.lookup_wait_sec)
@@ -134,7 +137,7 @@ class BlockLog(BaseJobPlugin):
         if event.trial_name not in self._trials or self._job_dir is None:
             return
         address, since = self._trials.pop(event.trial_name)
-        found = await asyncio.to_thread(refusals, address, since, _now())
+        found = await asyncio.to_thread(refusals, address, since, _now(), self.filter_name)
         agent, verifier = split_by_phase(found, verifier_since)
         trial_dir = self._job_dir / event.trial_name
         if trial_dir.is_dir():
