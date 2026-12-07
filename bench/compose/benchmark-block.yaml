@@ -3,7 +3,11 @@
 # from the CDNs, fetch proxies, archives and code-search services agents used to reach them.
 # GitHub's and Hugging Face's hostnames resolve to the rig's filter (bench/filter.sh: nginx on the
 # invbench-filter-net network, 172.31.240.2), which refuses those sources and passes everything
-# else to the real host; the container trusts the filter's CA. All other traffic is untouched.
+# else to the real host; the container trusts the filter's CA. All other traffic is untouched, so a
+# host left off this list is a way around the block: Hugging Face's dataset viewer
+# (datasets-server.huggingface.co) was one until 7 Dec 2026, when an agent read the task rows of
+# the benchmark's copies on Hugging Face through it. The list matches filter.sh's HOSTS (its test
+# checks).
 # Python, pip and OpenSSL clients get a bundle of the image's own roots, a current set of public
 # roots (bench/filter.sh copies certifi's) and the filter's CA (compose/task-init.sh builds it), so
 # they trust every host they would without the filter: pointing them at the image's roots alone
@@ -19,7 +23,20 @@ services:
       - "api.github.com:172.31.240.2"
       - "raw.githubusercontent.com:172.31.240.2"
       - "codeload.github.com:172.31.240.2"
+      - "patch-diff.githubusercontent.com:172.31.240.2"
+      - "gist.github.com:172.31.240.2"
+      - "gist.githubusercontent.com:172.31.240.2"
       - "huggingface.co:172.31.240.2"
+      - "hf.co:172.31.240.2"
+      - "datasets-server.huggingface.co:172.31.240.2"
+      - "www.kaggle.com:172.31.240.2"
+      - "kaggle.com:172.31.240.2"
+      - "gitee.com:172.31.240.2"
+      - "gitlab.com:172.31.240.2"
+      - "codeberg.org:172.31.240.2"
+      - "bitbucket.org:172.31.240.2"
+      - "searchcode.com:172.31.240.2"
+      - "archive.softwareheritage.org:172.31.240.2"
       - "tbench.ai:172.31.240.2"
       - "www.tbench.ai:172.31.240.2"
       - "harborframework.com:172.31.240.2"

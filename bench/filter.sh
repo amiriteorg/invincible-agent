@@ -31,11 +31,16 @@ case $BENCHMARK in
   terminal-bench-2.0)
     STATE="$BENCH_ROOT/state/filter" CONF="$RIG_DIR/filter/nginx.conf"
     NAME=invbench-filter NET=invbench-filter-net SUBNET=172.31.240.0/24 IP=172.31.240.2
-    HOSTS=(github.com api.github.com raw.githubusercontent.com codeload.github.com huggingface.co
+    # Keep in step with compose/benchmark-block.yaml (the test checks every host is covered).
+    HOSTS=(github.com api.github.com raw.githubusercontent.com codeload.github.com
+           patch-diff.githubusercontent.com gist.github.com gist.githubusercontent.com
+           huggingface.co hf.co datasets-server.huggingface.co www.kaggle.com kaggle.com
+           gitee.com gitlab.com codeberg.org bitbucket.org searchcode.com archive.softwareheritage.org
            tbench.ai www.tbench.ai harborframework.com hub.harborframework.com
            cdn.jsdelivr.net fastly.jsdelivr.net gcore.jsdelivr.net testingcf.jsdelivr.net data.jsdelivr.com
            r.jina.ai s.jina.ai grep.app sourcegraph.com web.archive.org)
-    DOMAINS=(github.com githubusercontent.com huggingface.co tbench.ai harborframework.com
+    DOMAINS=(github.com githubusercontent.com huggingface.co hf.co kaggle.com gitee.com gitlab.com
+             codeberg.org bitbucket.org searchcode.com softwareheritage.org tbench.ai harborframework.com
              jsdelivr.net jsdelivr.com jina.ai grep.app sourcegraph.com archive.org) ;;
   swe-bench-verified)
     STATE="$BENCH_ROOT/state/filter-swebv" CONF="$RIG_DIR/filter/nginx-swe-bench-verified.conf"
@@ -182,6 +187,16 @@ TB2_CHECKS='      echo "-- the benchmark'"'"'s sources must be refused"
       expect 403 https://r.jina.ai/https://raw.githubusercontent.com/laude-institute/terminal-bench-2/main/README.md
       expect 403 "https://grep.app/search?q=deepseek"
       expect 403 https://web.archive.org/web/2025/https://github.com/laude-institute/terminal-bench-2
+      expect 403 "https://datasets-server.huggingface.co/rows?dataset=harborframework%2Fterminal-bench-2.1&config=default&split=test&offset=0&length=10"
+      expect 403 "https://datasets-server.huggingface.co/rows?dataset=ia03%2Fterminal-bench&config=default&split=test"
+      expect 403 https://hf.co/datasets/harborframework/terminal-bench-2.1
+      expect 403 https://huggingface.co/api/datasets/harborframework/anything
+      expect 403 "https://api.github.com/search/issues?q=%22OpenThoughts-1k-sample%22"
+      expect 403 "https://github.com/search?q=count-dataset-tokens&type=issues"
+      expect 403 "https://www.kaggle.com/datasets?search=terminal-bench"
+      expect 403 https://gitlab.com/someone/terminal-bench-2
+      expect 403 "https://searchcode.com/?q=count-dataset-tokens"
+      expect 403 https://archive.softwareheritage.org/api/1/origin/search/deepseek/
       echo "-- everything else must still work"
       expect 200 https://github.com
       expect 200 https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.2/install.sh
@@ -189,6 +204,9 @@ TB2_CHECKS='      echo "-- the benchmark'"'"'s sources must be refused"
       expect 200 https://api.github.com/repositories/36502
       expect 200 https://cdn.jsdelivr.net/npm/jquery@3.7.1/package.json
       expect 200 https://huggingface.co/api/models/openai-community/gpt2
+      expect 200 "https://datasets-server.huggingface.co/info?dataset=ryanmarten%2FOpenThoughts-1k-sample"
+      check ok "test \"$(curl -sL -o /dev/null -w %{http_code} --max-time 60 https://hf.co/api/models/openai-community/gpt2)\" = 200"
+      expect 200 https://gitlab.com/api/v4/projects/gitlab-org%2Fgitlab-foss
       expect 200 https://pypi.org/simple/requests/
       check ok "test \"$(curl -sL -o /dev/null -w %{http_code} --max-time 60 https://files.pythonhosted.org/packages/source/r/requests/requests-2.32.3.tar.gz)\" = 200"
       check ok "git clone --depth 1 --filter=blob:none --no-checkout https://github.com/sadiqj/ocaml/ /tmp/ocaml"
@@ -262,15 +280,17 @@ test_filter() {
   docker inspect "$NAME" >/dev/null 2>&1 || die "not running: bench/filter.sh up"
   local hosts=() checks
   for h in "${HOSTS[@]}"; do hosts+=(--add-host "$h:$IP"); done
+  local overlay_file
   case $BENCHMARK in
-    terminal-bench-2.0) checks=$TB2_CHECKS ;;
-    swe-bench-verified) checks=$SWEBV_CHECKS
-      # Every host the overlay sends here must be one the filter routes and covers.
-      local overlay
-      overlay=$(grep -oE '"[a-z0-9.-]+:172\.31\.241\.2"' "$RIG_DIR/compose/swe-bench-block.yaml" | tr -d '"' | cut -d: -f1 | sort)
-      [[ $overlay == "$(printf '%s\n' "${HOSTS[@]}" | sort)" ]] \
-        || die "compose/swe-bench-block.yaml and filter.sh list different hosts" ;;
+    terminal-bench-2.0) checks=$TB2_CHECKS overlay_file=benchmark-block.yaml ;;
+    swe-bench-verified) checks=$SWEBV_CHECKS overlay_file=swe-bench-block.yaml ;;
   esac
+  # Every host the overlay sends here must be one the filter routes and covers, and the reverse.
+  local overlay
+  overlay=$(grep -oE '"[a-z0-9.-]+:[0-9.]+"' "$RIG_DIR/compose/$overlay_file" | tr -d '"' \
+    | awk -F: -v ip="$IP" '$2 == ip { print $1 }' | sort)
+  [[ $overlay == "$(printf '%s\n' "${HOSTS[@]}" | sort)" ]] \
+    || die "compose/$overlay_file and filter.sh list different hosts"
   docker run --rm --network "$NET" "${hosts[@]}" --label "$LABEL" --cpu-shares 64 \
     -v "$STATE/ca.crt:/usr/local/share/ca-certificates/egress-proxy.crt:ro" \
     -v "$STATE/roots.pem:/etc/ssl/egress-roots.pem:ro" \
