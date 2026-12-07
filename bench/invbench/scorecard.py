@@ -78,9 +78,16 @@ def blocked_rerun(main: dict[str, Any], blocked_dir: Path, prices: PriceBook,
     the URLs naming the benchmark that went around the block (``invbench.block_audit``, by the
     block's current routing): a blocked pass with any is not a clean one."""
     b = summarize(blocked_dir, prices)
-    around = {a["task"]: a["unrouted"] for a in audit_job(blocked_dir, routed_hosts()) if a["got_through"]}
     meta_path = blocked_dir / "invbench-run.json"
     meta = json.loads(meta_path.read_text()) if meta_path.is_file() else {}
+    # The routing the run had: the block's overlay at the run's own commit, not today's (hosts routed
+    # since then were ways around the block for that run).
+    run_commit = str(meta.get("rig_commit") or "").removesuffix("+dirty")
+    overlay_then = _git("show", f"{run_commit}:bench/compose/benchmark-block.yaml") if run_commit else None
+    routing = "the run's commit" if overlay_then else "this checkout (the run's commit is not in this repository)"
+    around = {a["task"]: a["unrouted"]
+              for a in audit_job(blocked_dir, routed_hosts(overlay_then) if overlay_then else routed_hosts())
+              if a["got_through"]}
     unblocked = {t["task"]: t for t in main["trials"]}
     blocked = {t["task"]: t for t in b["trials"]}
     tasks = sorted(blocked)
@@ -122,6 +129,7 @@ def blocked_rerun(main: dict[str, Any], blocked_dir: Path, prices: PriceBook,
         "trials_with_refusals": [p["task"] for p in per_task if p["refusals"]],
         "verifier_refusals": sum(p["verifier_refusals"] or 0 for p in per_task),
         "went_around_block": sorted(around),
+        "routing_audited": routing,
         "cost_usd_off_peak_basis": b["cost_usd"]["off_peak_basis"],
         "cost_usd_at_list_prices": b["cost_usd"]["computed"],
         "run_start_utc": b.get("started_utc") or meta.get("started_utc"),

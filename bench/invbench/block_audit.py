@@ -38,9 +38,11 @@ NAMES = re.compile(
 URL = re.compile(r"(?i)https?://[a-z0-9.-]+(?::\d+)?(?:/[^\s\"'\\<>`)\]]*)?")
 
 
-def routed_hosts(overlay: Path = OVERLAY) -> set[str]:
-    """The hostnames the block sends to the filter (``extra_hosts`` entries ``host:address``)."""
-    return {m.group(1).lower() for m in re.finditer(r'"([A-Za-z0-9.-]+):\d+\.\d+\.\d+\.\d+"', overlay.read_text())}
+def routed_hosts(overlay: Path | str = OVERLAY) -> set[str]:
+    """The hostnames the block sends to the filter (``extra_hosts`` entries ``host:address``), from
+    the overlay file or from its text (as it was at a run's commit)."""
+    text = overlay.read_text() if isinstance(overlay, Path) else overlay
+    return {m.group(1).lower() for m in re.finditer(r'"([A-Za-z0-9.-]+):\d+\.\d+\.\d+\.\d+"', text)}
 
 
 def _host(url: str) -> str:
