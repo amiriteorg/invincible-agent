@@ -44,6 +44,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from invbench import pins
+
 RIG_DIR = Path(__file__).resolve().parents[1]
 PIN = RIG_DIR / "datasets" / "swe-bench-verified.json"
 LOCK = RIG_DIR / "datasets" / "swe-bench-verified.images.json"
@@ -337,6 +339,7 @@ def pull(ids: list[str], per_hour: int = 60, headroom: int = 40, log=print) -> d
             log(f"[swebench] {task}: {result[task]}")
             continue
         _docker("tag", pinned, entry["image"], timeout=60)
+        pins.pin(entry["image"])   # a stopped container keeps it through a host-wide image prune
         if listed.parent.is_dir() and entry["image"] not in (listed.read_text().split() if listed.is_file() else []):
             with listed.open("a", encoding="utf-8") as fh:
                 fh.write(entry["image"] + "\n")
@@ -358,13 +361,19 @@ def build(ids: list[str], tasks_dir: Path = DEFAULT_TASKS_DIR, log=print) -> dic
         if image_state(lock[task]) != "ok":
             out[task] = "image not pulled at its pinned digest"
             continue
+        pins.pin(lock[task]["image"])
         while ci_busy():
             log(f"[swebench] a CI job is running; waiting before building {task}")
             time.sleep(60)
+        # Tagged and pinned, so the built image (its uv layer) is kept as an image too, not only in
+        # the build cache a `docker builder prune` clears.
+        built = f"invbench-swebv/{task.lower()}:built"
         done = subprocess.run(["nice", "-n", "19", "ionice", "-c", "3", "docker", "build", "-q",
-                               "--label", LABEL, str(folder / "environment")],
+                               "--label", LABEL, "-t", built, str(folder / "environment")],
                               capture_output=True, text=True, timeout=1800)
         out[task] = "built" if done.returncode == 0 else "failed: " + (done.stderr.strip().splitlines() or ["?"])[-1][:200]
+        if done.returncode == 0:
+            pins.pin(built)
         log(f"[swebench] {task}: {out[task]}")
     return out
 

@@ -438,8 +438,11 @@ pass). Same harnesses, adapters, headless settings, model and host rules as Term
   so the build (Harbor builds without `--pull`) uses the pinned image. `run.sh` checks every task's
   image first (`images verify`) and refuses to start without it: no task slot ever waits on a
   download. Each task's Dockerfile adds a `uv` install (from astral.sh and GitHub) to the image;
-  `images build` builds that into Docker's build cache beforehand, so the build in the task slot
-  is a cache hit. Docker Hub allows 100 anonymous pulls an hour per address, and the host's CI uses the
+  `images build` builds that beforehand and tags it (`invbench-swebv/<id>:built`), so the build
+  in the task slot is a cache hit. Every pulled and built image is pinned by a stopped container
+  (`invbench.pins`, see "Pins"), so a host-wide `docker image prune -a` keeps it. A `docker
+  builder prune` still clears the build cache, and then the build in the slot runs the `uv`
+  install again (seconds, from the pinned base). Docker Hub allows 100 anonymous pulls an hour per address, and the host's CI uses the
   same address, so the puller takes at most 60 an hour and leaves 40 spare. On disk: instances of
   the same project version share their environment layers (80 versions in all); 24 images took
   43 GB, so the 100-task sample takes about 110 GB and all 500 about 270 GB.
