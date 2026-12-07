@@ -10,7 +10,8 @@
 #                      INVBENCH_INSTALL_CACHE=1
 #   --prefetch-images  pull every Terminal-Bench 2.0 task image now (48 GB, ~115 GB on disk), one
 #                      every 2 minutes, never while CI runs or Docker Hub's hourly anonymous pull
-#                      quota (shared with the host's CI) is low; ~3 hours for all 89
+#                      quota (shared with the host's CI) is low; ~3 hours for all 89. Each image is
+#                      pinned by a stopped container so a host-wide image prune keeps it
 #   --relock           re-resolve bench/requirements.lock from bench/requirements.in (maintainers)
 #
 # Everything lives under BENCH_ROOT (default /srv/invincible-bench, root-owned, mode 700):
@@ -135,6 +136,8 @@ if (( PREFETCH )); then
     done
     "${LOWPRI[@]}" docker pull --quiet "$image" >/dev/null
     grep -qxF "$image" "$BENCH_ROOT/state/images.txt" 2>/dev/null || echo "$image" >>"$BENCH_ROOT/state/images.txt"
+    # A stopped container keeps the image through a host-wide `docker image prune -a` (invbench.pins).
+    PYTHONPATH="$RIG_DIR" "$VENV/bin/python" -I -m invbench.pins pin "$image" >/dev/null
     pulled=$((pulled + 1))
     log "pulled $image ($pulled of ${#missing[@]})"
     if (( pulled < ${#missing[@]} )); then sleep "$interval"; fi
