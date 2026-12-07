@@ -34,6 +34,18 @@ class GridTest(unittest.TestCase):
         self.assertIn("| a | 2: claude-code, goose |", out)
         self.assertIn("Passed only by invincible-agent: d.", out)
 
+    def test_drifted_tasks_marked_and_left_out_of_a_second_total(self):
+        s = [summary("invincible-agent", {"a": "f", "b": "p", "c": "f", "d": "p"}),
+             summary("claude-code", {"a": "p", "b": "p", "c": "f", "d": "f"}),
+             summary("goose", {"a": "p", "b": "f", "c": "p", "d": "f"})]
+        out = analysis.grid(s, "invincible-agent", {"b": "a pinned package is gone", "z": "not in this grid"})
+        self.assertIn("| b ‡ | ✓ | ✓ | ✗ | 2/3 |", out)
+        self.assertIn("| **Passed** | **2** | **2** | **2** | |", out)
+        self.assertIn("| **Passed, without the 1 ‡** | **1** | **1** | **2** | |", out)
+        self.assertIn("‡ the task's own reference solution fails now", out)
+        self.assertNotIn("z ‡", out)
+        self.assertNotIn("‡", analysis.grid(s, "invincible-agent"))
+
 
 class FailuresTest(unittest.TestCase):
     def make_trial(self, root, name, reward, final=None, exc=None, failed_tests=()):
@@ -137,6 +149,14 @@ class InfraTest(unittest.TestCase):
         self.assertIn("As measured", text)
         self.assertIn("3/7", text)
         self.assertIn("d: never started again", text)
+
+    def test_replace_without_drifted_tasks(self):
+        trial(self.rerun, "c", passed=True)
+        r = analysis.replace(self.main, self.rerun, {"a", "c"})
+        self.assertEqual((r["left_out"], r["n_excluding"]), (["a", "c"], 5))
+        self.assertEqual(r["measured_excluding"], {"passed": 1, "passed_adjusted": 0, "passed_adjusted_grade_a": 0})
+        self.assertEqual(r["with_reruns_excluding"], {"passed": 1, "passed_adjusted": 0, "passed_adjusted_grade_a": 0})
+        self.assertNotIn("left_out", analysis.replace(self.main, self.rerun))
 
     def test_replace_refuses_a_task_whose_agent_ran(self):
         trial(self.rerun, "b", passed=True)
