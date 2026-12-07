@@ -133,9 +133,11 @@ describe("shell commands graded for approval", () => {
         ["rm -r build/*", "rm -r"],
         ["rm -rf ./*", "rm -r"],
         ["cd build && rm -rf sub", "rm -r"],
-        ["ls | xargs rm -r", "rm -r"],
         ["find . -name '*.o' -delete", "find -delete"],
         ["find -L build -type d -delete", "find -delete"],
+        // What find -exec passes for {} is under its starting points.
+        ["find . -name '*.o' -exec rm -rf {} +", "rm -r"],
+        ["find build -exec rm -r {} \\;", "rm -r"],
         ["git reset --hard HEAD~1", "git reset --hard"],
         ["bash -c 'git clean -xdf'", "git clean -f"],
         ["git checkout -- src/a.ts", "git checkout --"],
@@ -164,6 +166,16 @@ describe("shell commands graded for approval", () => {
         ["sudo rm -R /tmp/x", "rm -r"],
         ["find ../x -delete", "find -delete"],
         ["find / -name core -delete", "find -delete"],
+        // Paths rm gets from find -exec (under find's starting points), from -execdir (in each found file's folder, not
+        // followed) or from xargs (its input, not seen).
+        ["find /etc -name x -exec rm {} +", "rm"],
+        ["find /etc -exec rm -rf {} +", "rm -r"],
+        ["find ~ -name '*.key' -exec rm {} \\;", "rm"],
+        ["find $D -exec rm {} +", "rm"],
+        ["find . -name x -execdir rm {} +", "rm"],
+        ["ls /etc | xargs rm", "rm"],
+        ["find / -name core | xargs rm -f", "rm"],
+        ["ls | xargs rm -r", "rm -r"],
         ["git -C repo push --force origin main", "git push --force"],
         ["git push --force-with-lease", "git push --force"],
         ["git push origin +main", "git push --force"],
@@ -218,6 +230,8 @@ describe("shell commands graded for approval", () => {
         "echo rm -rf /",
         "grep -r 'git reset --hard' .",
         "find . -name '*.o'",
+        "find . -name '*.o' -exec rm {} +",
+        "find build -type f -exec rm {} \\;",
       ]) {
         assert.equal(check(command), null, command);
       }

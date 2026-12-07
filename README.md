@@ -285,7 +285,8 @@ client can't be asked. `auto` asks only before those that reach past the session
   --delete` (`:ref`);
 - `rm -r` or `find -delete` with a target outside the folder, or (`rm -r`) the folder itself, `~` or `/`, judged links
   followed and from every folder a `cd` along the line may leave it in; a target with a variable or a substitution
-  counts as outside;
+  counts as outside, and so do the targets `xargs` passes and those of a `find -execdir` command (`{}` in
+  `find -exec` is a path under find's starting points);
 - a file outside the folder removed or written: `rm` (a plain `rm` inside the folder isn't destructive), `dd of=`;
 - a disk written or wiped, or the machine stopped: `dd` to a device, `mkfs`, `shred`, `wipefs`, `fdisk`, `parted`,
   `shutdown`, `reboot`, `systemctl reboot`, `poweroff`, `halt`, `kexec`, `suspend` or `hibernate`, `init 0` or `6`.
