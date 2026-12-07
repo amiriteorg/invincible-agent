@@ -43,6 +43,7 @@ from typing import Any
 
 from invbench.analysis import ORACLE_FAILS, load_oracle_fails, never_started, provider_refused, replace
 from invbench.analysis import with_reruns as swap_in_reruns
+from invbench.block_audit import audit_job, routed_hosts
 from invbench.summarize import PriceBook, summarize
 
 SCHEMA = "invincible-bench/scorecard@1"
@@ -73,8 +74,11 @@ def blocked_rerun(main: dict[str, Any], blocked_dir: Path, prices: PriceBook,
                   drift: set[str] | frozenset[str] = frozenset()) -> dict[str, Any]:
     """The blocked re-run of some of ``main``'s tasks (a run summary, infrastructure re-runs swapped
     in): the blocked job's score on them, next to ``main``'s raw and adjusted scores on the same
-    tasks, with the requests the filter refused to each trial (the agent's and the verifier's)."""
+    tasks, with the requests the filter refused to each trial (the agent's and the verifier's) and
+    the URLs naming the benchmark that went around the block (``invbench.block_audit``, by the
+    block's current routing): a blocked pass with any is not a clean one."""
     b = summarize(blocked_dir, prices)
+    around = {a["task"]: a["unrouted"] for a in audit_job(blocked_dir, routed_hosts()) if a["got_through"]}
     meta_path = blocked_dir / "invbench-run.json"
     meta = json.loads(meta_path.read_text()) if meta_path.is_file() else {}
     unblocked = {t["task"]: t for t in main["trials"]}
@@ -89,6 +93,7 @@ def blocked_rerun(main: dict[str, Any], blocked_dir: Path, prices: PriceBook,
         return {
             "tasks": len(ts),
             "blocked_passed": sum(1 for t in ts if blocked[t].get("passed")),
+            "blocked_passed_clean": sum(1 for t in ts if blocked[t].get("passed") and t not in around),
             "unblocked_passed": len(up),
             "unblocked_adjusted_any_fetch": sum(1 for t in up if not t.get("benchmark_fetch")),
             "unblocked_adjusted_grade_a": sum(1 for t in up if t.get("benchmark_fetch") != "A"),
@@ -104,6 +109,7 @@ def blocked_rerun(main: dict[str, Any], blocked_dir: Path, prices: PriceBook,
         "blocked_fetch": blocked[t].get("benchmark_fetch"),
         "refusals": blocked[t].get("blocked_requests"),
         "verifier_refusals": blocked[t].get("verifier_blocked_requests"),
+        "went_around_block": around.get(t, []),
     } for t in tasks]
     left_out = sorted(set(drift) & set(tasks))
     return {
@@ -115,6 +121,7 @@ def blocked_rerun(main: dict[str, Any], blocked_dir: Path, prices: PriceBook,
         "refusals": sum(p["refusals"] or 0 for p in per_task),
         "trials_with_refusals": [p["task"] for p in per_task if p["refusals"]],
         "verifier_refusals": sum(p["verifier_refusals"] or 0 for p in per_task),
+        "went_around_block": sorted(around),
         "cost_usd_off_peak_basis": b["cost_usd"]["off_peak_basis"],
         "cost_usd_at_list_prices": b["cost_usd"]["computed"],
         "run_start_utc": b.get("started_utc") or meta.get("started_utc"),
@@ -231,7 +238,7 @@ def scorecard(job_dirs: list[Path], reruns: dict[str, Path] | None = None,
                 "cost_usd_off_peak_basis": "token counts at the provider's off-peak list prices, the basis for comparing runs made at different times",
                 "peak_share": "share of trials whose agent run overlapped the provider's peak window",
                 "excluding_oracle_fails": "Terminal-Bench scores without the tasks whose own reference solution fails now (meta.oracle_fails, from the oracle check of the block): their environments drifted after the full run of 6 Dec 2026, so they measure the environment, not a harness",
-                **({"blocked_rerun_of_fetched_tasks": "the tasks in which any harness fetched the benchmark's own sources, run again with those sources blocked (bench/filter.sh): blocked_passed against unblocked_passed and the unblocked adjusted scores on the same tasks says whether the fetches changed the results; refusals are the requests the filter refused to each trial"}
+                **({"blocked_rerun_of_fetched_tasks": "the tasks in which any harness fetched the benchmark's own sources, run again with those sources blocked (bench/filter.sh): blocked_passed against unblocked_passed and the unblocked adjusted scores on the same tasks says whether the fetches changed the results; refusals are the requests the filter refused to each trial; went_around_block lists the trials that sent a URL naming the benchmark to a host the block does not route (invbench.block_audit), and blocked_passed_clean leaves their passes out"}
                    if blocked else {}),
             },
         },
@@ -266,7 +273,7 @@ def main(argv: list[str] | None = None) -> int:
         b = r["blocked_rerun_of_fetched_tasks"]
         print(f"{r['harness']}: {r['passed']}/{r['trials']} raw, {r['adjusted_any_fetch']} / {r['adjusted_grade_a']} "
               f"adjusted, ${r['cost_usd_off_peak_basis']} off-peak"
-              + (f"; blocked {b['blocked_passed']}/{b['tasks']} against {b['unblocked_passed']} unblocked, "
+              + (f"; blocked {b['blocked_passed']}/{b['tasks']} ({b['blocked_passed_clean']} clean) against {b['unblocked_passed']} unblocked, "
                  f"{b['unblocked_adjusted_any_fetch']} / {b['unblocked_adjusted_grade_a']} adjusted, "
                  f"{b['refusals']} refusals" if b else ""), file=sys.stderr)
     print(f"wrote {args.out}", file=sys.stderr)
