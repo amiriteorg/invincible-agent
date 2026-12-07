@@ -95,9 +95,8 @@ def grid(summaries: list[dict[str, Any]], target: str | None = None, marked: dic
         lines.append(f"| **Passed, without the {len(marked)} ‡** | " + " | ".join(f"**{n}**" for n in kept) + " | |")
     out = "\n".join(lines) + "\n\n✓ passed, ✗ failed, E error before verification, – not run."
     if marked:
-        out += (" ‡ the task's own reference solution fails now: its environment drifted after the "
-                "full run of 6 Dec, so it measures the environment, not a harness "
-                "(bench/datasets/terminal-bench-2.0.oracle-fails.json).")
+        out += (" ‡ the task's own reference solution fails now, so the task measures the environment, "
+                "not a harness (each reason in bench/datasets/terminal-bench-2.0.oracle-fails.json).")
     out += "\n"
     if target and target in results:
         priority = []

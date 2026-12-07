@@ -53,7 +53,7 @@ class ScorecardTest(unittest.TestCase):
                   fetch_url="https://raw.githubusercontent.com/harbor-framework/terminal-bench-2/main/b/tests/test_outputs.py")
             trial(job, "c", 0.0, (1_000_000, 0, 1_000_000))
             trial(job, "qemu", None, exc="NonZeroAgentExitCodeError", agent_ran=False)
-            card = scorecard.scorecard([job])
+            card = scorecard.scorecard([job], oracle_fails_path=None)
             (r,) = card["harnesses"]
             self.assertEqual((r["trials"], r["passed"], r["adjusted_any_fetch"], r["adjusted_grade_a"]), (4, 2, 1, 1))
             self.assertEqual(r["passes_counted_out"], ["b (A)"])
