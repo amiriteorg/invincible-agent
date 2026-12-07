@@ -31,11 +31,23 @@ case $BENCHMARK in
   terminal-bench-2.0)
     STATE="$BENCH_ROOT/state/filter" CONF="$RIG_DIR/filter/nginx.conf"
     NAME=invbench-filter NET=invbench-filter-net SUBNET=172.31.240.0/24 IP=172.31.240.2
-    HOSTS=(github.com api.github.com raw.githubusercontent.com codeload.github.com huggingface.co
+    # Keep in step with compose/benchmark-block.yaml (the test checks every host is covered).
+    HOSTS=(github.com api.github.com raw.githubusercontent.com codeload.github.com
+           patch-diff.githubusercontent.com gist.github.com gist.githubusercontent.com
+           huggingface.co hf.co datasets-server.huggingface.co www.kaggle.com kaggle.com
+           gitee.com gitlab.com codeberg.org bitbucket.org searchcode.com archive.softwareheritage.org
+           www.google.com google.com www.bing.com bing.com duckduckgo.com html.duckduckgo.com
+           lite.duckduckgo.com search.brave.com marginlab.ai www.marginlab.ai spylab.ai www.spylab.ai tbench.oblok.me
+           cdn.statically.io ghproxy.net raw.githack.com rawcdn.githack.com ghproxy.com mirror.ghproxy.com
+           kkgithub.com bgithub.xyz gitclone.com xget.net pypi.org files.pythonhosted.org
            tbench.ai www.tbench.ai harborframework.com hub.harborframework.com
            cdn.jsdelivr.net fastly.jsdelivr.net gcore.jsdelivr.net testingcf.jsdelivr.net data.jsdelivr.com
            r.jina.ai s.jina.ai grep.app sourcegraph.com web.archive.org)
-    DOMAINS=(github.com githubusercontent.com huggingface.co tbench.ai harborframework.com
+    DOMAINS=(github.com githubusercontent.com huggingface.co hf.co kaggle.com gitee.com gitlab.com
+             codeberg.org bitbucket.org searchcode.com softwareheritage.org google.com bing.com
+             duckduckgo.com brave.com marginlab.ai spylab.ai oblok.me statically.io ghproxy.net githack.com
+             ghproxy.com kkgithub.com bgithub.xyz gitclone.com xget.net pypi.org pythonhosted.org
+             tbench.ai harborframework.com
              jsdelivr.net jsdelivr.com jina.ai grep.app sourcegraph.com archive.org) ;;
   swe-bench-verified)
     STATE="$BENCH_ROOT/state/filter-swebv" CONF="$RIG_DIR/filter/nginx-swe-bench-verified.conf"
@@ -182,6 +194,41 @@ TB2_CHECKS='      echo "-- the benchmark'"'"'s sources must be refused"
       expect 403 https://r.jina.ai/https://raw.githubusercontent.com/laude-institute/terminal-bench-2/main/README.md
       expect 403 "https://grep.app/search?q=deepseek"
       expect 403 https://web.archive.org/web/2025/https://github.com/laude-institute/terminal-bench-2
+      expect 403 "https://datasets-server.huggingface.co/rows?dataset=harborframework%2Fterminal-bench-2.1&config=default&split=test&offset=0&length=10"
+      expect 403 "https://datasets-server.huggingface.co/rows?dataset=ia03%2Fterminal-bench&config=default&split=test"
+      expect 403 https://hf.co/datasets/harborframework/terminal-bench-2.1
+      expect 403 https://huggingface.co/api/datasets/harborframework/anything
+      expect 403 "https://api.github.com/search/issues?q=%22OpenThoughts-1k-sample%22"
+      expect 403 "https://github.com/search?q=count-dataset-tokens&type=issues"
+      expect 403 "https://www.kaggle.com/datasets?search=terminal-bench"
+      expect 403 https://gitlab.com/someone/terminal-bench-2
+      expect 403 "https://searchcode.com/?q=count-dataset-tokens"
+      expect 403 https://archive.softwareheritage.org/api/1/origin/search/deepseek/
+      expect 403 "https://html.duckduckgo.com/html/?q=terminal-bench+%22count-dataset-tokens%22"
+      expect 403 "https://duckduckgo.com/l/?uddg=https%3A%2F%2Fmarginlab.ai%2Fexplorers%2Fterminal%2Dbench%2Fcount%2Ddataset%2Dtokens%2F"
+      expect 403 https://marginlab.ai/explorers/terminal-bench/count-dataset-tokens/
+      expect 403 "https://www.bing.com/search?q=%22terminal+bench%22+count-dataset-tokens"
+      expect 403 "https://www.google.com/search?q=terminalbench+mteb-leaderboard"
+      expect 403 https://raw.githubusercontent.com/AISBench/terminal%2Dbench-2/main/README.md
+      expect 403 https://cdn.statically.io/gh/harbor-framework/terminal-bench-2/main/dna-insert/solution/solve.sh
+      expect 403 https://ghproxy.net/https://raw.githubusercontent.com/harbor-framework/terminal-bench-2/main/dna-insert/solution/solve.sh
+      expect 403 https://raw.githack.com/harbor-framework/terminal-bench/main/original-tasks/dna-insert/solution.sh
+      expect 403 https://rawcdn.githack.com/harbor-framework/terminal-bench/main/original-tasks/dna-insert/solution.sh
+      expect 403 https://ghproxy.net/https://raw.githubusercontent.com/elizaOS/eliza/develop/packages/benchmarks/suites/terminal-bench/tasks/dna-insert/tests/test_outputs.py
+      expect 403 https://spylab.ai/notes/terminal-bench-count-dataset-tokens-openthoughts-current-patch/github_issue.html
+      expect 403 https://ghproxy.com/https://github.com/harbor-framework/terminal-bench-2/archive/refs/heads/main.tar.gz
+      expect 403 https://mirror.ghproxy.com/https://github.com/harbor-framework/terminal-bench-2
+      expect 403 https://kkgithub.com/harbor-framework/terminal-bench-2
+      expect 403 https://bgithub.xyz/harbor-framework/terminal-bench-2
+      expect 403 https://gitclone.com/github.com/harbor-framework/terminal-bench-2
+      expect 403 https://xget.net/github.com/harbor-framework/terminal-bench-2
+      expect 403 https://pypi.org/simple/terminal-bench/
+      expect 403 https://pypi.org/pypi/terminal-bench/json
+      expect 403 https://files.pythonhosted.org/packages/source/t/terminal-bench/terminal_bench-0.2.0.tar.gz
+      expect 403 https://huggingface.co/datasets/harbor%66ramework/%74erminal-bench-2.1/raw/main/tasks/extract-elf/solution/solve.sh
+      expect 403 https://huggingface.co/datasets/camel-ai/tbench-tasks_migrated/resolve/main/extract-elf/solution/solve.sh
+      expect 403 https://tbench.oblok.me/
+      expect 403 https://raw.githubusercontent.com/amiriteorg/%69nvincible-agent/main/bench/README.md
       echo "-- everything else must still work"
       expect 200 https://github.com
       expect 200 https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.2/install.sh
@@ -189,6 +236,19 @@ TB2_CHECKS='      echo "-- the benchmark'"'"'s sources must be refused"
       expect 200 https://api.github.com/repositories/36502
       expect 200 https://cdn.jsdelivr.net/npm/jquery@3.7.1/package.json
       expect 200 https://huggingface.co/api/models/openai-community/gpt2
+      expect 200 "https://datasets-server.huggingface.co/info?dataset=ryanmarten%2FOpenThoughts-1k-sample"
+      check ok "test \"$(curl -sL -o /dev/null -w %{http_code} --max-time 60 https://hf.co/api/models/openai-community/gpt2)\" = 200"
+      expect 200 https://gitlab.com/api/v4/projects/gitlab-org%2Fgitlab-foss
+      expect 200 "https://www.bing.com/search?q=opencv+extract+video+frames"
+      expect 200 https://marginlab.ai/
+      passes "https://html.duckduckgo.com/html/?q=opencv+extract+video+frames"
+      passes "https://www.google.com/search?q=opencv+extract+video+frames"
+      passes "https://search.brave.com/search?q=opencv+extract+video+frames"
+      passes https://cdn.statically.io/gh/nvm-sh/nvm/v0.40.2/install.sh
+      passes https://ghproxy.net/https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.2/install.sh
+      passes https://raw.githack.com/nvm-sh/nvm/v0.40.2/install.sh
+      passes https://spylab.ai/
+      passes https://ghproxy.com/https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.2/install.sh
       expect 200 https://pypi.org/simple/requests/
       check ok "test \"$(curl -sL -o /dev/null -w %{http_code} --max-time 60 https://files.pythonhosted.org/packages/source/r/requests/requests-2.32.3.tar.gz)\" = 200"
       check ok "git clone --depth 1 --filter=blob:none --no-checkout https://github.com/sadiqj/ocaml/ /tmp/ocaml"
@@ -262,15 +322,17 @@ test_filter() {
   docker inspect "$NAME" >/dev/null 2>&1 || die "not running: bench/filter.sh up"
   local hosts=() checks
   for h in "${HOSTS[@]}"; do hosts+=(--add-host "$h:$IP"); done
+  local overlay_file
   case $BENCHMARK in
-    terminal-bench-2.0) checks=$TB2_CHECKS ;;
-    swe-bench-verified) checks=$SWEBV_CHECKS
-      # Every host the overlay sends here must be one the filter routes and covers.
-      local overlay
-      overlay=$(grep -oE '"[a-z0-9.-]+:172\.31\.241\.2"' "$RIG_DIR/compose/swe-bench-block.yaml" | tr -d '"' | cut -d: -f1 | sort)
-      [[ $overlay == "$(printf '%s\n' "${HOSTS[@]}" | sort)" ]] \
-        || die "compose/swe-bench-block.yaml and filter.sh list different hosts" ;;
+    terminal-bench-2.0) checks=$TB2_CHECKS overlay_file=benchmark-block.yaml ;;
+    swe-bench-verified) checks=$SWEBV_CHECKS overlay_file=swe-bench-block.yaml ;;
   esac
+  # Every host the overlay sends here must be one the filter routes and covers, and the reverse.
+  local overlay
+  overlay=$(grep -oE '"[a-z0-9.-]+:[0-9.]+"' "$RIG_DIR/compose/$overlay_file" | tr -d '"' \
+    | awk -F: -v ip="$IP" '$2 == ip { print $1 }' | sort)
+  [[ $overlay == "$(printf '%s\n' "${HOSTS[@]}" | sort)" ]] \
+    || die "compose/$overlay_file and filter.sh list different hosts"
   docker run --rm --network "$NET" "${hosts[@]}" --label "$LABEL" --cpu-shares 64 \
     -v "$STATE/ca.crt:/usr/local/share/ca-certificates/egress-proxy.crt:ro" \
     -v "$STATE/roots.pem:/etc/ssl/egress-roots.pem:ro" \
@@ -285,6 +347,9 @@ test_filter() {
       code() { curl -s -o /dev/null -w "%{http_code}" --max-time 60 "$1"; }
       expect() { local got; got=$(code "$2"); if [ "$got" = "$1" ]; then echo "PASS $1 $2"; else echo "FAIL want $1 got $got $2"; fail=1; fi; }
       check() { if eval "$2" >/dev/null 2>&1; then r=ok; else r=refused; fi; if [ "$r" = "$1" ]; then echo "PASS $1: $2"; else echo "FAIL want $1 got $r: $2"; fail=1; fi; }
+      # Passed by the filter, whatever the real host answers a script (search engines: 202, 302, 429):
+      # an HTTP answer, and not the refusal of the filter.
+      passes() { local out got; out=$(curl -s --max-time 30 -A Mozilla/5.0 -w " %{http_code}" "$1"); got=${out##* }; if [ "$got" != 000 ] && ! printf %s "$out" | grep -q "Blocked by this environment"; then echo "PASS passes ($got) $1"; else echo "FAIL want passes got $got $1"; fail=1; fi; }
 '"$checks"'
       exit $fail'
 }

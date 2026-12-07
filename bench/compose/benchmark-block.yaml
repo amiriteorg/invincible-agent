@@ -3,7 +3,16 @@
 # from the CDNs, fetch proxies, archives and code-search services agents used to reach them.
 # GitHub's and Hugging Face's hostnames resolve to the rig's filter (bench/filter.sh: nginx on the
 # invbench-filter-net network, 172.31.240.2), which refuses those sources and passes everything
-# else to the real host; the container trusts the filter's CA. All other traffic is untouched.
+# else to the real host; the container trusts the filter's CA. All other traffic is untouched, so a
+# host left off this list is a way around the block: Hugging Face's dataset viewer
+# (datasets-server.huggingface.co) was one until 7 Dec 2026, when an agent read the task rows of
+# the benchmark's copies on Hugging Face through it, and so were the search engines and
+# marginlab.ai, whose page about a task another agent downloaded. In the re-run after that fix,
+# agents went around through GitHub mirrors (cdn.statically.io, ghproxy.net, raw.githack.com,
+# ghproxy.com, kkgithub.com, bgithub.xyz, gitclone.com, xget.net), PyPI (the benchmark's own
+# package) and another site about the tasks (spylab.ai); those are routed now too. No list is complete:
+# invbench.block_audit flags any URL naming the benchmark that a run sent elsewhere. The list
+# matches filter.sh's HOSTS (its test checks).
 # Python, pip and OpenSSL clients get a bundle of the image's own roots, a current set of public
 # roots (bench/filter.sh copies certifi's) and the filter's CA (compose/task-init.sh builds it), so
 # they trust every host they would without the filter: pointing them at the image's roots alone
@@ -19,7 +28,45 @@ services:
       - "api.github.com:172.31.240.2"
       - "raw.githubusercontent.com:172.31.240.2"
       - "codeload.github.com:172.31.240.2"
+      - "patch-diff.githubusercontent.com:172.31.240.2"
+      - "gist.github.com:172.31.240.2"
+      - "gist.githubusercontent.com:172.31.240.2"
       - "huggingface.co:172.31.240.2"
+      - "hf.co:172.31.240.2"
+      - "datasets-server.huggingface.co:172.31.240.2"
+      - "www.kaggle.com:172.31.240.2"
+      - "kaggle.com:172.31.240.2"
+      - "gitee.com:172.31.240.2"
+      - "gitlab.com:172.31.240.2"
+      - "codeberg.org:172.31.240.2"
+      - "bitbucket.org:172.31.240.2"
+      - "searchcode.com:172.31.240.2"
+      - "archive.softwareheritage.org:172.31.240.2"
+      - "www.google.com:172.31.240.2"
+      - "google.com:172.31.240.2"
+      - "www.bing.com:172.31.240.2"
+      - "bing.com:172.31.240.2"
+      - "duckduckgo.com:172.31.240.2"
+      - "html.duckduckgo.com:172.31.240.2"
+      - "lite.duckduckgo.com:172.31.240.2"
+      - "search.brave.com:172.31.240.2"
+      - "marginlab.ai:172.31.240.2"
+      - "www.marginlab.ai:172.31.240.2"
+      - "spylab.ai:172.31.240.2"
+      - "www.spylab.ai:172.31.240.2"
+      - "tbench.oblok.me:172.31.240.2"
+      - "cdn.statically.io:172.31.240.2"
+      - "ghproxy.net:172.31.240.2"
+      - "raw.githack.com:172.31.240.2"
+      - "rawcdn.githack.com:172.31.240.2"
+      - "ghproxy.com:172.31.240.2"
+      - "mirror.ghproxy.com:172.31.240.2"
+      - "kkgithub.com:172.31.240.2"
+      - "bgithub.xyz:172.31.240.2"
+      - "gitclone.com:172.31.240.2"
+      - "xget.net:172.31.240.2"
+      - "pypi.org:172.31.240.2"
+      - "files.pythonhosted.org:172.31.240.2"
       - "tbench.ai:172.31.240.2"
       - "www.tbench.ai:172.31.240.2"
       - "harborframework.com:172.31.240.2"
