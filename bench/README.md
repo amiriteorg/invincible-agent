@@ -545,7 +545,11 @@ can find it, as agents found Terminal-Bench's tests. Three layers:
    discussion (an issue, a ticket) grade B, and one at the task's own base commit is no fetch.
    Each final patch is compared with the gold patch (the share of its lines, identical or not):
    small fixes converge, so an identical patch is reported beside the fetches, never counted as
-   one. Scores are given raw and adjusted, as for Terminal-Bench.
+   one. The comparison reads only the files the gold patch changes. A final patch is the working
+   tree's raw bytes (the repository's own attributes are overridden), so it can also carry files
+   nobody edited: one the image checked out with converted line endings (astropy-8872's Windows
+   `.cfg` test file shows as rewritten), or a tool's leftovers (the oracle's `solution_patch.diff`,
+   a `.orig` backup from `patch`). Scores are given raw and adjusted, as for Terminal-Bench.
 
 ## Terminal-Bench 4.1
 
