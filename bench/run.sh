@@ -26,6 +26,9 @@
 # comparison shares one), INVBENCH_JOB_CAP_USD (default 40: this job stops past it),
 # INVBENCH_TOTAL_CAP_USD (default 60: new tasks wait past it) and INVBENCH_SPEND_CAP_FILE (a JSON
 # {"total_cap_usd": N} read on every check, which overrides the total cap: raise it to resume).
+# Balance guard (invbench.balance; DeepSeek): a job starts only when the account is available with
+# more than its cap, and new trials wait while it is not or holds under INVBENCH_BALANCE_RESERVE_USD
+# (default 5). A hold is logged and written to state/balance-hold.json until it lifts.
 # INVBENCH_EXTRA_COMPOSE: more Compose overlays for the task containers, ':'-separated (e.g.
 # bench/compose/debian-archive.yaml); each run records the ones it used.
 # INVBENCH_BLOCK_BENCHMARK=1: keep task containers away from the benchmark's own sources through
@@ -196,6 +199,8 @@ JOB_DIR="$BENCH_ROOT/jobs/$JOB_NAME"
 SPEND_LEDGER="${INVBENCH_SPEND_LEDGER:-$BENCH_ROOT/state/spend-$JOB_NAME.jsonl}"
 SPEND_CAP_FILE="${INVBENCH_SPEND_CAP_FILE:-$BENCH_ROOT/state/spend-cap.json}"
 JOB_CAP_USD="${INVBENCH_JOB_CAP_USD:-40}" TOTAL_CAP_USD="${INVBENCH_TOTAL_CAP_USD:-60}"
+BALANCE_RESERVE_USD="${INVBENCH_BALANCE_RESERVE_USD:-5}" BALANCE_POLL_SEC="${INVBENCH_BALANCE_POLL_SEC:-300}"
+BALANCE_HOLD="$BENCH_ROOT/state/balance-hold.json"
 for cap in "$JOB_CAP_USD" "$TOTAL_CAP_USD"; do
   [[ $cap =~ ^[0-9]+([.][0-9]+)?$ ]] || die "spend caps must be numbers of US dollars, got '$cap'"
 done
@@ -349,11 +354,29 @@ if (( NEEDS_MODEL )); then
         --pk "invbench.spend_gate:SpendGate.job_cap_usd=$JOB_CAP_USD"
         --pk "invbench.spend_gate:SpendGate.total_cap_usd=$TOTAL_CAP_USD"
         --pk "invbench.spend_gate:SpendGate.cap_file=$SPEND_CAP_FILE")
+  if [[ ${MODEL%%/*} == deepseek ]]; then
+    # New trials wait while the account is dry (invbench.balance; the 6 Dec 23:37 refusals).
+    CMD+=(--pk "invbench.spend_gate:SpendGate.balance_key_env=$KEY_ENV"
+          --pk "invbench.spend_gate:SpendGate.balance_reserve_usd=$BALANCE_RESERVE_USD"
+          --pk "invbench.spend_gate:SpendGate.balance_hold_file=$BALANCE_HOLD")
+  fi
 fi
 CMD+=("${ROUTE_ARGS[@]}" "${AGENT_ARGS[@]}" "${TASK_ARGS[@]}" "${EXTRA[@]}")
 (( DRY_RUN )) && CMD+=(--dry-run)
 
 install -d -m 0700 "$BENCH_ROOT/logs" "$BENCH_ROOT/results" "$BENCH_ROOT/state"
+if (( NEEDS_MODEL )) && (( ! DRY_RUN )) && [[ ${MODEL%%/*} == deepseek ]]; then
+  # A job starts only on an account that is available with more than the job's cap (no tokens
+  # used). Otherwise it holds, says so here and in state/balance-hold.json, and looks again.
+  until line=$("$VENV/bin/python" -I "$RIG_DIR/invbench/balance.py" --key-env "$KEY_ENV" --min-usd "$JOB_CAP_USD"); do
+    log "HOLD: $line"
+    printf '{"job": "%s", "at": "%s", "where": "before the job", "balance": "%s"}\n' "$JOB_NAME" \
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${line//\"/}" >"$BALANCE_HOLD"
+    sleep "$BALANCE_POLL_SEC"
+  done
+  log "$line"
+  if [[ -f $BALANCE_HOLD ]] && grep -q "\"job\": \"$JOB_NAME\"" "$BALANCE_HOLD"; then rm -f "$BALANCE_HOLD"; fi
+fi
 LOG="$BENCH_ROOT/logs/$JOB_NAME.log"
 log "job $JOB_NAME: $HARNESS on $MODEL, ${TASK_LABEL} tasks, concurrency $CONCURRENCY"
 STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)

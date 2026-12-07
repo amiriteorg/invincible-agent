@@ -200,6 +200,12 @@ The rig shares Ultra with a production server and CI runners, so it:
   `INVBENCH_TOTAL_CAP_USD` (default $60) new tasks wait until the cap in
   `state/spend-<label>-cap.json` is raised. Trials still running can overshoot a cap by their own
   cost;
+- checks the model provider's balance ([`invbench.balance`](invbench/balance.py), DeepSeek's
+  `/user/balance`, no tokens): a job starts only when the account is available with more than the
+  job's cap, and new trials wait while it is not, or holds under `INVBENCH_BALANCE_RESERVE_USD`
+  (default $5). A hold is logged and written to `state/balance-hold.json` until it lifts. On 6 Dec
+  the account behind the rig's key ran dry at 23:37 UTC and every later trial failed on the
+  provider's HTTP 402; a dry account now holds the run instead;
 - can keep task containers away from the benchmark's own sources (`INVBENCH_BLOCK_BENCHMARK=1`,
   after `bench/filter.sh up`): GitHub's, Hugging Face's and the benchmark's hostnames resolve to the
   rig's filter (nginx with its own CA, [`filter/nginx.conf`](filter/nginx.conf)), which refuses
