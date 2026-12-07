@@ -44,6 +44,7 @@ class BlockLogTest(unittest.TestCase):
             (job_dir / "x__abc").mkdir(parents=True)
             job = SimpleNamespace(job_dir=job_dir, hooks={})
             job.on_environment_started = lambda cb: job.hooks.__setitem__("env", cb)
+            job.on_agent_started = lambda cb: job.hooks.__setitem__("agent", cb)
             job.on_trial_ended = lambda cb: job.hooks.__setitem__("end", cb)
             plugin = block_log.BlockLog()
             asyncio.run(plugin.on_job_start(job))
@@ -51,6 +52,7 @@ class BlockLogTest(unittest.TestCase):
             with mock.patch.object(block_log, "container_address", return_value="172.31.240.5"), \
                  mock.patch.object(block_log, "_docker", return_value=LOG):
                 asyncio.run(job.hooks["env"](event))
+                asyncio.run(job.hooks["agent"](event))
                 asyncio.run(job.hooks["end"](event))
             lines = (job_dir / "x__abc" / "blocked-requests.log").read_text().splitlines()
             self.assertEqual(len(lines), 2)
@@ -64,13 +66,31 @@ class BlockLogTest(unittest.TestCase):
             (job_dir / "x__abc").mkdir(parents=True)
             job = SimpleNamespace(job_dir=job_dir, hooks={})
             job.on_environment_started = lambda cb: job.hooks.__setitem__("env", cb)
+            job.on_agent_started = lambda cb: job.hooks.__setitem__("agent", cb)
             job.on_trial_ended = lambda cb: job.hooks.__setitem__("end", cb)
             plugin = block_log.BlockLog(lookup_tries=5, lookup_wait_sec=0.01)
             asyncio.run(plugin.on_job_start(job))
             answers = iter([None, None, "172.31.240.5"])   # listed on the third look
             with mock.patch.object(block_log, "container_address", side_effect=lambda name: next(answers)):
                 asyncio.run(job.hooks["env"](SimpleNamespace(trial_name="x__abc")))
+                asyncio.run(job.hooks["agent"](SimpleNamespace(trial_name="x__abc")))
             self.assertEqual(plugin._trials["x__abc"][0], "172.31.240.5")
+
+    def test_environment_start_only_takes_the_time(self):
+        """Harbor fires environment-start before the container exists; the lookup waits for agent-start."""
+        with tempfile.TemporaryDirectory() as tmp:
+            job_dir = Path(tmp) / "job"
+            (job_dir / "x__abc").mkdir(parents=True)
+            job = SimpleNamespace(job_dir=job_dir, hooks={})
+            job.on_environment_started = lambda cb: job.hooks.__setitem__("env", cb)
+            job.on_agent_started = lambda cb: job.hooks.__setitem__("agent", cb)
+            job.on_trial_ended = lambda cb: job.hooks.__setitem__("end", cb)
+            plugin = block_log.BlockLog(lookup_tries=2, lookup_wait_sec=0.01)
+            asyncio.run(plugin.on_job_start(job))
+            with mock.patch.object(block_log, "container_address", return_value=None) as lookup:
+                asyncio.run(job.hooks["env"](SimpleNamespace(trial_name="x__abc")))
+            lookup.assert_not_called()
+            self.assertIn("x__abc", plugin._since)
 
 
 if __name__ == "__main__":
