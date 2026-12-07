@@ -105,11 +105,14 @@ export function notFoundHint(names: readonly string[], probeOutput: string): str
   const managers = [...new Set(lines.filter((l) => l.startsWith("manager ")).map((l) => l.slice(8).trim()))];
   const parts = names.map((name) => {
     const near = nearNames(name, commands);
-    const cnf = lines
+    const said = lines
       .filter((l) => l.startsWith(`cnf ${name} `))
       .map((l) => l.slice(`cnf ${name} `.length).trim())
-      .filter(Boolean)
-      .join(" ");
+      .filter((l) => l && l !== `${name}: command not found`);
+    // command-not-found answers by naming the command in quotes ("Command 'cargo' not found, but can be installed
+    // with:", "… did you mean:", "… is available in '/sbin/ip'"). Without that it has no answer: its own "cargo: command
+    // not found" (dropped above), a missing database, a crash.
+    const cnf = said.some((l) => l.includes(`'${name}'`)) ? said.join(" ") : "";
     if (near.length) return `${name}: not on PATH; there is ${near.join(", ")}.${cnf ? ` ${cnf}` : ""}`;
     if (cnf) return `${name}: ${cnf}`;
     return `${name}: not installed, or not on PATH; nothing with a close name is (check with command -v ${name}).`;

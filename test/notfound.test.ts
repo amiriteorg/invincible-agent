@@ -3,8 +3,8 @@
  * bash tool adds. One that is found, or fails some other way, is reported as before.
  */
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { defaultTools } from "../src/tools/index.ts";
 import { missingCommands, nearNames, notFoundHint } from "../src/tools/notfound.ts";
@@ -52,13 +52,48 @@ describe("a command that isn't found", () => {
     );
     assert.equal(notFoundHint(["zz9"], ""), "[command not found: zz9: not installed, or not on PATH; nothing with a close name is (check with command -v zz9).]");
   });
+
+  it("takes from command-not-found only an answer: not its own 'not found', a missing database or a crash", () => {
+    const managers = "manager apt-get\nmanager pip3\nmanager pip\nmanager npm\n";
+    const cnf = (name: string, ...lines: string[]): string => lines.map((l) => `cnf ${name} ${l}\n`).join("");
+    const nothing = "[command not found: zzq-no-such-tool: not installed, or not on PATH; nothing with a close name is (check with command -v zzq-no-such-tool). To install something: apt-get, pip3, pip, npm are here.]";
+    // What ubuntu-latest's /usr/lib/command-not-found said for a name it doesn't know (CI run 47887753263).
+    assert.equal(notFoundHint(["zzq-no-such-tool"], managers + cnf("zzq-no-such-tool", "zzq-no-such-tool: command not found")), nothing);
+    assert.equal(
+      notFoundHint(["zzq-no-such-tool"], managers + cnf("zzq-no-such-tool", "Could not find command-not-found database. Run 'sudo apt update' to populate it.", "zzq-no-such-tool: command not found")),
+      nothing,
+    );
+    assert.equal(
+      notFoundHint(["zzq-no-such-tool"], managers + cnf("zzq-no-such-tool", "Traceback (most recent call last):", "ModuleNotFoundError: No module named 'apt_pkg'")),
+      nothing,
+    );
+    assert.equal(
+      notFoundHint(["ip"], cnf("ip", "Command 'ip' is available in '/sbin/ip'", "The command could not be located because '/sbin' is not included in the PATH environment variable.", "ip: command not found")),
+      "[command not found: ip: Command 'ip' is available in '/sbin/ip' The command could not be located because '/sbin' is not included in the PATH environment variable.]",
+    );
+  });
 });
 
 describe("the bash tool, for a command that isn't found", () => {
   let dir: ReturnType<typeof tempDir>;
+  /** What the probe (awk, sort, head, sed) and the shell's state save (mv) run: the PATH the tests give commands. */
+  let tools: string;
+  /** zzq-tool3, close to the missing zzq-tool. */
+  let bin: string;
   const shells: ShellSession[] = [];
   before(() => {
     dir = tempDir();
+    tools = join(dir.path, "tools");
+    mkdirSync(tools);
+    for (const name of ["awk", "sort", "head", "sed", "mv"]) {
+      const found = (process.env.PATH ?? "").split(delimiter).map((d) => join(d, name)).find((p) => existsSync(p));
+      assert.ok(found, `${name} isn't on PATH`);
+      symlinkSync(found, join(tools, name));
+    }
+    bin = join(dir.path, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "zzq-tool3"), "#!/bin/sh\necho zzq-tool3\n");
+    chmodSync(join(bin, "zzq-tool3"), 0o755);
   });
   after(async () => {
     for (const shell of shells) await shell.dispose();
@@ -71,20 +106,33 @@ describe("the bash tool, for a command that isn't found", () => {
     assert.ok(p.ok, p.ok ? "" : p.error);
     return (await p.tool.run(p.args, ctx)).content;
   };
+  /**
+   * A command's start: a PATH the test controls, so no host's commands come close to the made-up names, and no
+   * command_not_found_handle from the environment. command-not-found, which the probe runs by its own path where the
+   * system has it (ubuntu-latest does), has no answer for these names.
+   */
+  const onPath = (path: string): string => `export PATH="${path}"; unset -f command_not_found_handle; `;
 
   it("adds the hint: nothing close on PATH", async () => {
-    const out = await bash("zzq-no-such-tool --version");
-    assert.match(out, /\[exit code 127\]/);
-    assert.match(out, /\n\[command not found: zzq-no-such-tool: not installed, or not on PATH; nothing with a close name is \(check with command -v zzq-no-such-tool\)\./);
+    const out = await bash(`${onPath(tools)}zzq-no-such-tool --version`);
+    assert.match(out, /: zzq-no-such-tool: command not found\n\[exit code 127\]\n\[command not found: zzq-no-such-tool: not installed, or not on PATH; nothing with a close name is \(check with command -v zzq-no-such-tool\)\.\]$/);
   });
 
   it("adds the hint: a close name on the PATH the command left", async () => {
-    const bin = join(dir.path, "bin");
-    mkdirSync(bin, { recursive: true });
-    writeFileSync(join(bin, "mytoolz3"), "#!/bin/sh\necho mytoolz3\n");
-    chmodSync(join(bin, "mytoolz3"), 0o755);
-    const out = await bash(`export PATH="${bin}:$PATH"; mytoolz --version`);
-    assert.match(out, /\[command not found: mytoolz: not on PATH; there is mytoolz3\./);
+    const out = await bash(`${onPath(`${bin}:${tools}`)}zzq-tool --version`);
+    assert.match(out, /: zzq-tool: command not found\n\[exit code 127\]\n\[command not found: zzq-tool: not on PATH; there is zzq-tool3\.\]$/);
+  });
+
+  it("leaves the answer to a command_not_found_handle that gives one, and adds to one that only says not found", async () => {
+    const handle = (says: string): string => `command_not_found_handle() { echo "${says}" >&2; return 127; }; `;
+    assert.equal(
+      await bash(`${onPath(`${bin}:${tools}`)}${handle("Command '$1' not found, but can be installed with: apt install $1")}zzq-tool`),
+      "Command 'zzq-tool' not found, but can be installed with: apt install zzq-tool\n[exit code 127]",
+    );
+    assert.equal(
+      await bash(`${onPath(`${bin}:${tools}`)}${handle("$1: command not found")}zzq-tool`),
+      "zzq-tool: command not found\n[exit code 127]\n[command not found: zzq-tool: not on PATH; there is zzq-tool3.]",
+    );
   });
 
   it("looks in a subshell: nothing of its own is left in the shell the model uses", async () => {
