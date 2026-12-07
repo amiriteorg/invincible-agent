@@ -700,6 +700,8 @@ export async function runAcp(config: AgentConfig): Promise<number> {
           promptCapabilities: { image: config.images, audio: false, embeddedContext: true },
           mcpCapabilities: { http: true, sse: false },
           sessionCapabilities: { close: {}, ...(store ? { list: {}, delete: {}, resume: {} } : {}) },
+          // A spend ceiling per session (_meta[BUDGET_KEY]), held by this agent: a client needn't match on names.
+          _meta: { [BUDGET_KEY]: true },
         },
         agentInfo: { name: NAME, title: "Invincible-agent", version: VERSION },
         authMethods: [],

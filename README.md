@@ -251,7 +251,8 @@ and price (as known, unless `--context-window` or `--max-output-tokens` set them
 dropped where the new endpoint binds them. A model whose reasoning settings don't suit is refused, saying why. The
 choice is kept with the session, and a loaded one goes on with it while it is still offered.
 **Spend ceiling:** a client sets a session's ceiling in USD with `_meta["invincible-agent/maxBudgetUsd"]` on
-`session/new`, `session/load` or `session/resume`. Without one, the session takes `--max-budget-usd`, if given. Each
+`session/new`, `session/load` or `session/resume`; `initialize` says the agent holds one with
+`agentCapabilities._meta["invincible-agent/maxBudgetUsd"]: true`. Without one, the session takes `--max-budget-usd`, if given. Each
 prompt then holds to what is left of it, by the headless rule: no model request starts, a compaction's summary
 included, whose worst case could take the session past the ceiling. A prompt stopped that way ends with one
 `agent_message_chunk` naming the ceiling and the session's spend, and stop reason `max_turn_requests`. The session

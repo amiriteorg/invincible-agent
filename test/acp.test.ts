@@ -808,6 +808,8 @@ describe("ACP", () => {
     const model = await startFakeModel("openai", [loop, loop, loop, { text: "Done." }]);
     try {
       await withAgent(model, { args: ["--max-output-tokens", "100"], env }, async (agent, h) => {
+        const caps = h.init.agentCapabilities as { _meta?: unknown };
+        assert.deepEqual(caps._meta, { "invincible-agent/maxBudgetUsd": true }, "initialize says the agent holds a ceiling, with or without a default");
         const { sessionId } = await agent.request("session/new", { cwd: work, mcpServers: [], _meta: { "invincible-agent/maxBudgetUsd": 0.00045 } });
         const first = await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Loop." }] });
         assert.equal(first.stopReason, "max_turn_requests");
