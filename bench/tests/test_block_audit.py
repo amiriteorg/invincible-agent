@@ -67,9 +67,10 @@ class BlockAuditTest(unittest.TestCase):
             out = io.StringIO()
             with redirect_stdout(out):
                 block_audit.main([str(job), "--json", str(Path(tmp) / "audit.json")])
-            self.assertIn("| count-dataset-tokens__a | yes | 3 | none |", out.getvalue())
+            self.assertIn("| count-dataset-tokens__a | yes | `https://datasets-server.huggingface.co/rows?dataset=harborframework%2Fterminal-bench-2.1&split=test`<br>", out.getvalue())
+            self.assertIn("<br>`https://raw.githubusercontent.com/laude-institute/terminal-bench-2/main/README.md` | none |", out.getvalue())
             self.assertEqual(sorted(json.loads((Path(tmp) / "audit.json").read_text())[job.name][0]),
-                             ["got_through", "passed", "routed", "task", "trial", "unrouted"])
+                             ["got_through", "passed", "routed", "routed_urls", "task", "trial", "unrouted"])
 
 
 if __name__ == "__main__":

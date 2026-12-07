@@ -9,8 +9,8 @@ In the first blocked re-run (7 Dec 2026) agents went around it twice that way, b
 were routed: Hugging Face's dataset viewer, and a page about a task on a site that republishes the
 benchmark's tasks, found by searching the task's own words.
 
-For each trial this lists the URLs its agent sent (a tool call's input: a command, a fetch, a
-query) that name the benchmark, split into those the block routed (so the filter refused them) and
+For each trial this lists every URL its agent sent (a tool call's input: a command, a fetch, a
+query) that names the benchmark, split into those the block routed (so the filter refused them) and
 those it did not. A trial with any of the latter "got through": its pass is not a clean blocked
 pass. URLs that only came back to the agent (in a search result) are not counted: nothing was
 fetched. The name is matched however it is written (any separator, percent-encoded or none), as
@@ -66,6 +66,7 @@ def audit_trial(trial_dir: Path, routed: set[str]) -> dict[str, Any] | None:
         "task": res.get("task_name") or trial_dir.name.rsplit("__", 1)[0],
         "passed": reward is not None and float(reward) >= 1.0,
         "routed": len(sent) - len(unrouted),
+        "routed_urls": sorted(sent - set(unrouted)),
         "unrouted": unrouted,
         "got_through": bool(unrouted),
     }
@@ -81,10 +82,11 @@ def render(job_dir: Path, rows: list[dict[str, Any]]) -> str:
     lines = [f"### {job_dir.name}", ""]
     if not rows:
         return "\n".join(lines + ["No URL naming the benchmark was sent.", ""])
-    lines += ["| Trial | Passed | Refused (routed) | Went around the block |", "|---|---|---|---|"]
+    lines += ["| Trial | Passed | Routed (the filter refused them) | Went around the block |", "|---|---|---|---|"]
     for r in rows:
+        routed = "<br>".join(f"`{u}`" for u in r["routed_urls"]) or "none"
         around = "<br>".join(f"`{u}`" for u in r["unrouted"]) or "none"
-        lines.append(f"| {r['trial']} | {'yes' if r['passed'] else 'no'} | {r['routed']} | {around} |")
+        lines.append(f"| {r['trial']} | {'yes' if r['passed'] else 'no'} | {routed} | {around} |")
     return "\n".join(lines + [""])
 
 
