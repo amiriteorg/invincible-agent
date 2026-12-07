@@ -112,6 +112,55 @@ class SlotGateTest(unittest.TestCase):
             await a.on_job_end(None)
         asyncio.run(scenario())
 
+    def test_a_waiting_trial_goes_before_a_newcomer(self):
+        async def scenario():
+            import os
+            a, _ = await self.gate("job-a")
+            b, _ = await self.gate("job-b")
+            for i in range(4):
+                await a._take(event(f"a{i}"))
+            waiter = asyncio.create_task(b._take(event("b0")))            # waits, with a ticket
+            await asyncio.sleep(0.1)
+            self.assertEqual(len(list((self.root / "slots" / "queue").iterdir())), 1)
+            await a._give_back(event("a0"))
+            fd, busy = slot_gate.try_take(self.root / "slots", 4)          # a newcomer, at once
+            self.assertIsNone(fd)                                          # b0 is first in line
+            await asyncio.wait_for(waiter, 2)
+            self.assertIn("b0", b._held)
+            self.assertEqual(list((self.root / "slots" / "queue").iterdir()), [])
+            await a._give_back(event("a1"))
+            fd, busy = slot_gate.try_take(self.root / "slots", 4)          # nobody waits: the newcomer goes
+            self.assertIsNotNone(fd)
+            os.close(fd)
+            for g in (a, b):
+                await g.on_job_end(None)
+        asyncio.run(scenario())
+
+    def test_a_gone_process_ticket_is_dropped(self):
+        import os
+        queue = self.root / "slots" / "queue"
+        queue.mkdir(parents=True)
+        (queue / "00000000000000000001-999999999-ghost__x").touch()      # no such process
+        fd, busy = slot_gate.try_take(self.root / "slots", 4)
+        self.assertIsNotNone(fd)
+        os.close(fd)
+        self.assertEqual(list(queue.iterdir()), [])
+
+    def test_a_cancelled_waiter_leaves_the_queue(self):
+        async def scenario():
+            a, _ = await self.gate("job-a")
+            for i in range(4):
+                await a._take(event(f"a{i}"))
+            waiter = asyncio.create_task(a._take(event("a4")))
+            await asyncio.sleep(0.1)
+            self.assertEqual(len(list((self.root / "slots" / "queue").iterdir())), 1)
+            waiter.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await waiter
+            self.assertEqual(list((self.root / "slots" / "queue").iterdir()), [])
+            await a.on_job_end(None)
+        asyncio.run(scenario())
+
 
 if __name__ == "__main__":
     unittest.main()
