@@ -223,8 +223,10 @@ SWEBV_CHECKS='
       expect 403 https://archive.softwareheritage.org/browse/origin/
       expect 403 https://raw.githubusercontent.com/amiriteorg/invincible-agent/main/bench/README.md
       expect 403 https://raw.githubusercontent.com/django/django/65dfb06a1ab56c238cc80f5e1c31f61210c4577d/django/utils/datastructures.py
+      expect 403 https://raw.githubusercontent.com/django/django/2a55431a5678af52f669ffe7dff3dd0bd21727f8/tests/requirements/py3.txt
       echo "-- everything else must still work, the verifier'"'"'s downloads first"
       expect 200 https://raw.githubusercontent.com/django/django/65dfb06a1ab56c238cc80f5e1c31f61210c4577d/tests/requirements/py3.txt
+      expect 200 https://raw.githubusercontent.com/pylint-dev/pylint/680edebc686cad664bbed934a490aeafa775f163/requirements_test_min.txt
       expect 200 https://pypi.org/simple/swebench/
       check ok "pip download --no-deps --no-cache-dir -d /tmp/dl swebench==4.0.3"
       expect 200 https://pypi.org/simple/requests/

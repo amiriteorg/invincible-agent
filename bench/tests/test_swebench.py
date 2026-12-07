@@ -442,5 +442,114 @@ class SummaryTest(unittest.TestCase):
             self.assertIn("1 identical to the gold patch", summarize.render_markdown(s))
 
 
+class GraderUrlsTest(unittest.TestCase):
+    """The grader's downloads (swebench 4.0.3's get_requirements_by_commit and
+    get_environment_yml_by_commit), followed without the network, and the filter's allow block."""
+
+    CONSTANTS = {
+        "specs": {"o/req": {"1.0": {"packages": "requirements.txt"}},
+                  "o/env": {"2.0": {"packages": "environment.yml"}},
+                  "o/pip": {"3.0": {"packages": "numpy pytest"}}},
+        "reqs_paths": {"o/req": ["requirements/dev/dev.txt", "requirements.txt"]},
+        "env_paths": {"o/env": ["ci/environment.yml", "environment.yml"]},
+    }
+    C1, C2 = "1" * 40, "2" * 40
+    RAW = "https://raw.githubusercontent.com/"
+
+    def fetcher(self, answers):
+        calls = []
+
+        def fetch(url):
+            calls.append(url)
+            return answers.get(url, (404, ""))
+        return fetch, calls
+
+    def test_follows_the_graders_order_includes_and_commits(self):
+        r = self.RAW
+        answers = {
+            f"{r}o/req/{self.C1}/requirements/dev/dev.txt": (200, "-r ../testing/all.txt\n-r extra.txt\n# -r no\nfoo==1\n"),
+            f"{r}o/req/{self.C1}/requirements/testing/all.txt": (200, "bar\n"),
+            f"{r}o/req/{self.C1}/requirements/dev/extra.txt": (200, "baz\n"),
+            f"{r}o/env/{self.C2}/environment.yml": (200, "name: x\n"),
+        }
+        fetch, calls = self.fetcher(answers)
+        instances = [
+            {"repo": "o/req", "instance_id": "o__req-1", "version": "1.0", "base_commit": "b" * 40,
+             "environment_setup_commit": self.C1},
+            {"repo": "o/req", "instance_id": "o__req-2", "version": "1.0", "base_commit": "c" * 40,
+             "environment_setup_commit": self.C1},
+            {"repo": "o/env", "instance_id": "o__env-1", "version": "2.0", "base_commit": "d" * 40,
+             "environment_setup_commit": self.C2},
+            {"repo": "o/pip", "instance_id": "o__pip-1", "version": "3.0", "base_commit": "e" * 40,
+             "environment_setup_commit": "f" * 40},
+        ]
+        urls = swebench.grader_fetches(instances, self.CONSTANTS, fetch)
+        self.assertEqual(sorted(urls), sorted([
+            f"{r}o/req/{self.C1}/requirements/dev/dev.txt",
+            f"{r}o/req/{self.C1}/requirements/testing/all.txt",   # "../" resolved, as requests sends it
+            f"{r}o/req/{self.C1}/requirements/dev/extra.txt",
+            f"{r}o/env/{self.C2}/ci/environment.yml",             # tried first, 404: still a request
+            f"{r}o/env/{self.C2}/environment.yml",
+        ]))
+        self.assertEqual(urls[f"{r}o/req/{self.C1}/requirements/dev/dev.txt"]["instances"], ["o__req-1", "o__req-2"])
+        self.assertEqual(urls[f"{r}o/req/{self.C1}/requirements/testing/all.txt"]["kind"], "include")
+        self.assertEqual(urls[f"{r}o/env/{self.C2}/ci/environment.yml"]["status"], 404)
+        self.assertEqual(len(calls), len(set(calls)), "each URL is fetched once")
+        self.assertFalse(any("b" * 40 in u or "o/pip" in u for u in urls), "base commits and pip specs fetch nothing")
+
+    def test_falls_through_to_the_next_requirements_path(self):
+        r = self.RAW
+        fetch, _ = self.fetcher({f"{r}o/req/{self.C1}/requirements.txt": (200, "-r more.txt\n")})
+        urls = swebench.grader_fetches(
+            [{"repo": "o/req", "instance_id": "o__req-3", "version": "1.0", "base_commit": "b" * 40,
+              "environment_setup_commit": self.C1}], self.CONSTANTS, fetch)
+        self.assertEqual(urls[f"{r}o/req/{self.C1}/requirements/dev/dev.txt"]["status"], 404)
+        self.assertIn(f"{r}o/req/{self.C1}/more.txt", urls)    # relative to the file that answered
+
+    def test_conf_block_round_trip_and_refuses_odd_urls(self):
+        with tempfile.TemporaryDirectory() as d:
+            conf = Path(d) / "nginx.conf"
+            conf.write_text('map $x $y {\n    default 0;\n    # BEGIN grader-urls\n    "old" 0;\n'
+                            '    # END grader-urls\n    "~*x" 1;\n}\n')
+            urls = [f"{self.RAW}o/req/{self.C1}/b.txt", f"{self.RAW}o/req/{self.C1}/a.txt"]
+            swebench.write_conf_block(conf, urls)
+            text = conf.read_text()
+            self.assertEqual(swebench.conf_grader_entries(text),
+                             [f"raw.githubusercontent.com/o/req/{self.C1}/a.txt",
+                              f"raw.githubusercontent.com/o/req/{self.C1}/b.txt"])
+            self.assertIn('    "~*x" 1;', text)
+            self.assertNotIn('"old"', text)
+        for bad in ["https://raw.githubusercontent.com/o/r/x.txt?q=1", "https://example.com/o/r/x.txt",
+                    'https://raw.githubusercontent.com/o/r/"x".txt', "https://raw.githubusercontent.com/o/r/$x.txt"]:
+            with self.assertRaises(ValueError):
+                swebench.conf_entry(bad)
+
+    def test_constants_come_from_the_wheel_and_must_be_data(self):
+        with tempfile.TemporaryDirectory() as d:
+            wheel = Path(d) / "swebench.whl"
+            import zipfile
+            with zipfile.ZipFile(wheel, "w") as z:
+                z.writestr(swebench.GRADER_CONSTANTS,
+                           'MAP_REPO_VERSION_TO_SPECS_PY = {"o/req": {"1.0": {"packages": "requirements.txt"}}}\n'
+                           'MAP_REPO_TO_REQS_PATHS = {"o/req": ["requirements.txt"]}\n'
+                           'MAP_REPO_TO_ENV_YML_PATHS = {}\n'
+                           'NOTE = "importlib-resources is a package name, not an import"\n')
+            c = swebench.grader_constants(wheel)
+            self.assertEqual(c["reqs_paths"], {"o/req": ["requirements.txt"]})
+            with zipfile.ZipFile(wheel, "w") as z:
+                z.writestr(swebench.GRADER_CONSTANTS, "import os\nMAP_REPO_VERSION_TO_SPECS_PY = {}\n")
+            with self.assertRaises(SystemExit):
+                swebench.grader_constants(wheel)
+
+    def test_the_committed_filter_allows_exactly_the_committed_list(self):
+        data = json.loads(swebench.GRADER_URLS.read_text())
+        entries = swebench.conf_grader_entries(swebench.FILTER_CONF.read_text())
+        self.assertEqual(sorted(entries), sorted(swebench.conf_entry(u["url"]) for u in data["urls"]))
+        self.assertEqual(data["instances"], len(swebench.order()))
+        for u in data["urls"]:
+            self.assertRegex(u["url"], r"^https://raw\.githubusercontent\.com/[^/]+/[^/]+/[0-9a-f]{40}/")
+            self.assertTrue(u["url"].endswith((".txt", ".yml")), u["url"])
+
+
 if __name__ == "__main__":
     unittest.main()

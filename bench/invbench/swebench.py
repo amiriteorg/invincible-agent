@@ -26,6 +26,15 @@ in /testbed carry history past the task's base commit (later commits, refs, remo
 objects), or the fixed version of a file the gold patch changes? It runs a script in a container
 with no network and changes nothing in the image.
 
+    python -m invbench.swebench grader-urls --swebench-wheel WHEEL [--tasks-dir DIR]
+
+lists every URL SWE-bench's grader downloads for the 500 tasks, following its own code: the
+verifier builds each task's test spec with ``swebench`` 4.0.3, which reads some projects'
+dependency lists from raw.githubusercontent.com at the task's environment commit, and the ``-r``
+files they include. The list goes to ``datasets/swe-bench-verified.grader-urls.json``, and its URLs
+become the exact allow entries of the SWE-bench filter (``filter/nginx-swe-bench-verified.conf``,
+between its ``grader-urls`` markers), so a blocked run grades exactly as an unblocked one does.
+
 The patch helpers compare an agent's final patch with the gold patch (``tests/config.json`` in
 the task's files, which Harbor copies into the container only for the verifier).
 """
@@ -33,13 +42,17 @@ the task's files, which Harbor copies into the container only for the verifier).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
+import zipfile
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -50,6 +63,8 @@ RIG_DIR = Path(__file__).resolve().parents[1]
 PIN = RIG_DIR / "datasets" / "swe-bench-verified.json"
 LOCK = RIG_DIR / "datasets" / "swe-bench-verified.images.json"
 ORDER = RIG_DIR / "datasets" / "swe-bench-verified.order"
+GRADER_URLS = RIG_DIR / "datasets" / "swe-bench-verified.grader-urls.json"
+FILTER_CONF = RIG_DIR / "filter" / "nginx-swe-bench-verified.conf"
 DEFAULT_TASKS_DIR = Path("/srv/invincible-bench/home/.cache/harbor/tasks")
 LABEL = "cc.invincible-bench.rig=amiriteorg/invincible-agent bench"
 INSTANCE = re.compile(r"^[A-Za-z0-9_.-]+__[A-Za-z0-9_.-]+-\d+$")
@@ -453,6 +468,139 @@ def gitcheck(ids: list[str], tasks_dir: Path = DEFAULT_TASKS_DIR) -> dict[str, A
     return out
 
 
+# --------------------------------------------------------------------------- the grader's downloads
+
+RAW = "https://raw.githubusercontent.com/"      # swebench.harness.constants.SWE_BENCH_URL_RAW
+GRADER_CONSTANTS = "swebench/harness/constants/python.py"
+# The grader's own User-Agent (harness/test_spec/python.py), so GitHub answers as it does there.
+GRADER_HEADERS = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_11_5) AppleWebKit/537.36 "
+                                "(KHTML, like Gecko) Chrome/50.0.2661.102 Safari/537.36"}
+GRADER_BLOCK = re.compile(r"(?ms)^([ \t]*# BEGIN grader-urls[^\n]*\n)(.*?)(^[ \t]*# END grader-urls)")
+RAW_URL = re.compile(r"^https://raw\.githubusercontent\.com/[A-Za-z0-9/._-]+$")
+
+
+def grader_constants(wheel: Path) -> dict[str, Any]:
+    """The grader's spec tables, read from its wheel: which project versions install from a
+    requirements file or an environment.yml, and the paths it tries for each. That module is plain
+    data; it is refused if it has an import statement."""
+    with zipfile.ZipFile(wheel) as z:
+        source = z.read(GRADER_CONSTANTS).decode("utf-8")
+    if re.search(r"(?m)^\s*(import|from)\s", source):
+        raise SystemExit(f"{GRADER_CONSTANTS} in {wheel} has an import statement; read it first")
+    namespace: dict[str, Any] = {}
+    exec(compile(source, GRADER_CONSTANTS, "exec"), namespace)   # noqa: S102 (data only, checked above)
+    return {"specs": namespace["MAP_REPO_VERSION_TO_SPECS_PY"],
+            "reqs_paths": namespace["MAP_REPO_TO_REQS_PATHS"],
+            "env_paths": namespace["MAP_REPO_TO_ENV_YML_PATHS"]}
+
+
+def _as_sent(url: str) -> str:
+    """The URL as requests sends it: urllib3 resolves dot segments in http(s) paths."""
+    parts = urllib.parse.urlsplit(url)
+    path = parts.path
+    if "/./" in path or "/../" in path:
+        path = posixpath.normpath(path)
+    return urllib.parse.urlunsplit(parts._replace(path=path))
+
+
+def grader_fetches(instances: list[dict[str, Any]], constants: dict[str, Any], fetch) -> dict[str, dict[str, Any]]:
+    """Every URL the grader requests for these instances when nothing is blocked, with the answer
+    (``fetch(url) -> (status, text)``), what it was for and which instances need it. As
+    ``get_requirements_by_commit`` and ``get_environment_yml_by_commit`` do (swebench 4.0.3,
+    harness/test_spec/python.py), at the instance's environment commit: a requirements spec tries
+    each path until one answers 200, then fetches each ``-r`` file relative to it; an
+    environment.yml spec tries each path until one answers 200."""
+    answers: dict[str, tuple[int, str]] = {}
+    out: dict[str, dict[str, Any]] = {}
+
+    def get(url: str, kind: str, iid: str) -> tuple[int, str]:
+        url = _as_sent(url)
+        if url not in answers:
+            answers[url] = fetch(url)
+        entry = out.setdefault(url, {"status": answers[url][0], "kind": kind, "instances": []})
+        if iid not in entry["instances"]:
+            entry["instances"].append(iid)
+        return answers[url]
+
+    for inst in instances:
+        repo, iid = inst["repo"], inst["instance_id"]
+        commit = inst.get("environment_setup_commit") or inst["base_commit"]
+        packages = constants["specs"].get(repo, {}).get(inst["version"], {}).get("packages", "")
+        if packages == "requirements.txt":
+            for req_path in constants["reqs_paths"][repo]:
+                status, text = get(posixpath.join(RAW, repo, commit, req_path), "requirements", iid)
+                if status == 200:
+                    break
+            else:
+                continue      # the grader gives up here: the task cannot be graded anywhere
+            req_dir = "/".join(req_path.split("/")[:-1])
+            for line in text.split("\n"):
+                if line.strip().startswith("-r"):
+                    get(os.path.join(RAW, repo, commit, req_dir, line[len("-r"):].strip()), "include", iid)
+        elif packages == "environment.yml":
+            for path in constants["env_paths"][repo]:
+                if get(posixpath.join(RAW, repo, commit, path), "environment", iid)[0] == 200:
+                    break
+    return dict(sorted(out.items()))
+
+
+def conf_entry(url: str) -> str:
+    """A URL as the filter's map sees it (``$host$request_uri``)."""
+    if not RAW_URL.match(url):
+        raise ValueError(f"not a plain raw.githubusercontent.com URL: {url!r}")
+    return url[len("https://"):]
+
+
+def conf_grader_entries(conf_text: str) -> list[str]:
+    """The exact allow entries between the conf's grader-urls markers."""
+    m = GRADER_BLOCK.search(conf_text)
+    if not m:
+        raise ValueError("no grader-urls markers")
+    return re.findall(r'^[ \t]*"([^"]+)"[ \t]+0;[ \t]*$', m.group(2), re.M)
+
+
+def write_conf_block(conf: Path, urls: list[str]) -> None:
+    text = Path(conf).read_text(encoding="utf-8")
+    m = GRADER_BLOCK.search(text)
+    if not m:
+        raise SystemExit(f"{conf} has no grader-urls markers")
+    indent = re.match(r"[ \t]*", m.group(1)).group(0)
+    body = "".join(f'{indent}"{conf_entry(u)}" 0;\n' for u in sorted(urls))
+    Path(conf).write_text(text[:m.start()] + m.group(1) + body + m.group(3) + text[m.end():], encoding="utf-8")
+
+
+def grader_urls(wheel: Path, tasks_dir: Path, out: Path, conf: Path) -> dict[str, Any]:
+    """Run ``grader_fetches`` over the whole pinned dataset with the network, then write the list
+    and the filter's allow block."""
+    import requests   # the tools venv has it; only this command needs it
+
+    def fetch(url: str) -> tuple[int, str]:
+        r = requests.get(url, headers=GRADER_HEADERS, timeout=60)
+        time.sleep(0.5)
+        return r.status_code, (r.text if r.status_code == 200 else "")
+
+    instances = []
+    for iid in order():
+        cfg = task_config(tasks_dir, iid)
+        if cfg is None:
+            raise SystemExit(f"no cached task files for {iid} under {tasks_dir}")
+        instances.append(cfg)
+    urls = grader_fetches(instances, grader_constants(wheel), fetch)
+    data = {
+        "generated_by": "python -m invbench.swebench grader-urls",
+        "grader": "swebench.harness.test_spec.python: get_requirements_by_commit, get_environment_yml_by_commit",
+        "swebench_wheel": Path(wheel).name,
+        "swebench_wheel_sha256": hashlib.sha256(Path(wheel).read_bytes()).hexdigest(),
+        "dataset": harbor_dataset(),
+        "instances": len(instances),
+        "instances_fetching": len({i for e in urls.values() for i in e["instances"]}),
+        "urls": [{"url": u, **e} for u, e in urls.items()],
+    }
+    Path(out).write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+    write_conf_block(conf, list(urls))
+    return data
+
+
 # --------------------------------------------------------------------------- CLI
 
 
@@ -469,10 +617,21 @@ def main(argv: list[str] | None = None) -> int:
     i.add_argument("--headroom", type=int, default=40, help="Docker Hub pulls to leave for the host's CI")
     i.add_argument("--tasks-dir", type=Path, default=DEFAULT_TASKS_DIR)
     i.add_argument("--out", type=Path)
+    g = sub.add_parser("grader-urls", help="list the grader's downloads; write the filter's allow entries")
+    g.add_argument("--swebench-wheel", type=Path, required=True, help="the swebench wheel the verifier installs")
+    g.add_argument("--tasks-dir", type=Path, default=DEFAULT_TASKS_DIR)
+    g.add_argument("--out", type=Path, default=GRADER_URLS)
+    g.add_argument("--conf", type=Path, default=FILTER_CONF)
     args = parser.parse_args(argv)
     if args.cmd == "tasks":
         for task in select(args.first, None):
             print(task_name(task))
+        return 0
+    if args.cmd == "grader-urls":
+        data = grader_urls(args.swebench_wheel, args.tasks_dir, args.out, args.conf)
+        by_status = Counter(e["status"] for e in data["urls"])
+        print(json.dumps({"instances": data["instances"], "instances_fetching": data["instances_fetching"],
+                          "urls": len(data["urls"]), "by_status": dict(sorted(by_status.items()))}))
         return 0
     ids = select(args.first, args.task)
     if args.action == "pull":

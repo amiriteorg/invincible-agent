@@ -506,12 +506,15 @@ can find it, as agents found Terminal-Bench's tests. Three layers:
      *and every repository with the same name* (forks and copies carry the fix too), with every
      path: later code, pull requests, issues, compare views, archives, clones; the same through
      jsDelivr, fetch proxies, the Wayback Machine and mirrors (Gitee, GitLab, Codeberg, Bitbucket).
-     One exception: the grader reads some projects' dependency lists from raw.githubusercontent.com
-     at the task's commit (`swebench` 4.0.3's `MAP_REPO_TO_REQS_PATHS` and
-     `MAP_REPO_TO_ENV_YML_PATHS`: Django's `tests/requirements/py3.txt`, matplotlib's, xarray's,
-     pylint's, sympy's and Flask's requirements and `environment.yml` files), so exactly those
-     files pass, at a 40-character commit only. Without them the grader cannot build its test
-     command, and every such task fails ungraded (12 of the 20 in the first blocked oracle run);
+     One exception: the grader downloads some projects' dependency lists from
+     raw.githubusercontent.com, at the task's environment commit, with the `-r` files they include
+     (`swebench` 4.0.3, `get_requirements_by_commit` and `get_environment_yml_by_commit`). Without
+     the lists it cannot grade those tasks at all (12 of 20 ended ungraded in the first blocked
+     oracle run). `python -m invbench.swebench grader-urls --swebench-wheel <the wheel>` follows
+     the grader's own code over all 500 tasks and lists every URL it requests: 44, for 298 tasks
+     (`datasets/swe-bench-verified.grader-urls.json`). Exactly those URLs pass, as exact entries in
+     the filter's map, which nginx matches before any regular expression; everything else in
+     those repositories stays refused, the same files at other commits included;
    - GitHub search, which finds a fix by its issue's words; Django's tracker;
    - later releases of their packages on PyPI and conda (`requests` stays: the verifier's grader
      installs it), and the rendered `/_modules/` source on their documentation sites;
@@ -522,11 +525,11 @@ can find it, as agents found Terminal-Bench's tests. Three layers:
    - code search and code archives (grep.app, Sourcegraph, searchcode, Software Heritage, Debian's
      sources and code search, fossies); and this rig's repository.
 
-   `filter.sh test` checks 33 refusals and 18 things that must keep working, the verifier's own
+   `filter.sh test` checks 34 refusals and 19 things that must keep working, the verifier's own
    downloads first. Not blocked, and left to the scan: Debian/Ubuntu packages through apt (harness
-   installs use apt), pages that quote the fix under another name, and those dependency lists at
-   any commit, later ones included (package names and versions; a fix that changed a pin shows
-   that change, nothing else). The block works by
+   installs use apt), pages that quote the fix under another name, and the grader's 44 dependency
+   lists (package names and versions; an environment commit can be later than a task's base
+   commit, so a list may show a version pin the fix needed, nothing else). The block works by
    hostname, as Terminal-Bench's does: an agent can still reach GitHub by its IP address (`curl
    -k --resolve`) or through a mirror the filter does not list. The scan below is the backstop
    for those: the fix's own lines in anything fetched, and the final patch against gold.
