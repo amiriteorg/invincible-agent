@@ -90,8 +90,19 @@ class SummarizeTest(unittest.TestCase):
         self.assertEqual(s["time"]["wall_sec"], 5400.0)
         self.assertEqual(s["time"]["ci_gate_closed_sec"], 600.0)  # 08:10-08:20, overlapping holds
         self.assertEqual(s["time"]["ci_gate_holds"], 2)
+        self.assertEqual((s["time"]["peak_gate_closed_sec"], s["time"]["peak_gate_holds"]), (0.0, 0))
+        self.assertNotIn("Peak hold", md)
         self.assertEqual(s["harness_version"], "2.1.337")
         self.assertEqual(s["errors"], {"AgentTimeoutError": 1})
+
+    def test_peak_gate_holds_reported(self):
+        hold = [{"at": "2026-12-08T00:40:00+00:00", "event": "hold", "trial": "a"},
+                {"at": "2026-12-08T04:00:00+00:00", "event": "release", "trial": "a"}]
+        (self.job / "peak-gate.jsonl").write_text("\n".join(json.dumps(h) for h in hold) + "\n")
+        s = summarize.summarize(self.job, summarize.PriceBook.load(PRICES))
+        self.assertEqual((s["time"]["peak_gate_closed_sec"], s["time"]["peak_gate_holds"]), (12000.0, 1))
+        self.assertIn("- Peak hold: 1 trial starts waited until they could finish before the provider's peak window",
+                      summarize.render_markdown(s))
 
     def test_cut_off_goose_run_takes_usage_from_its_session_store(self):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -202,6 +213,29 @@ class PriceTierTest(unittest.TestCase):
         self.assertEqual(book.tier(entry, ts("2026-12-05T02:00:00Z")), "off_peak")  # Saturday
         self.assertEqual(book.tier(entry, None), "peak")  # unknown time: never underestimate
         self.assertIs(book.lookup("deepseek/deepseek-v4-flash"), entry)  # legacy alias
+
+    def test_off_peak_start(self):
+        book = summarize.PriceBook.load(PRICES)
+        entry = book.lookup("deepseek-flash")
+        ts = summarize.parse_ts
+        start = book.off_peak_start
+        # Tuesday 00:30: 20 minutes fit before 01:00; 70 minutes wait for the end of 01-04
+        self.assertEqual(start(entry, ts("2026-12-08T00:30:00Z"), 1200), ts("2026-12-08T00:30:00Z"))
+        self.assertEqual(start(entry, ts("2026-12-08T00:30:00Z"), 4200), ts("2026-12-08T04:00:00Z"))
+        # in the window: its end; the 04-06 gap is too short for three hours, so 10:00
+        self.assertEqual(start(entry, ts("2026-12-08T03:30:00Z"), 600), ts("2026-12-08T04:00:00Z"))
+        self.assertEqual(start(entry, ts("2026-12-08T04:10:00Z"), 3 * 3600), ts("2026-12-08T10:00:00Z"))
+        # a stretch ending exactly when the window opens fits
+        self.assertEqual(start(entry, ts("2026-12-08T00:00:00Z"), 3600), ts("2026-12-08T00:00:00Z"))
+        # weekends have no peak; Friday evening into Saturday morning is clear
+        self.assertEqual(start(entry, ts("2026-12-12T02:00:00Z"), 7200), ts("2026-12-12T02:00:00Z"))
+        self.assertEqual(start(entry, ts("2026-12-11T23:50:00Z"), 4 * 3600), ts("2026-12-11T23:50:00Z"))
+        # weekday off-peak stretches are 15 hours (10-01): 16 hours fit only from Friday 10:00
+        self.assertEqual(start(entry, ts("2026-12-08T10:00:00Z"), 16 * 3600), ts("2026-12-11T10:00:00Z"))
+        self.assertEqual([(a.hour, b.hour) for a, b in book.peak_windows(entry, ts("2026-12-08T00:00:00Z"),
+                                                                        ts("2026-12-09T00:00:00Z"))], [(1, 4), (6, 10)])
+        # a model without a schedule has no windows
+        self.assertEqual(book.peak_windows({"schedule": ""}, ts("2026-12-08T00:00:00Z"), ts("2026-12-09T00:00:00Z")), [])
 
 
 if __name__ == "__main__":

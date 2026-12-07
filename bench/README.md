@@ -206,6 +206,14 @@ The rig shares Ultra with a production server and CI runners, so it:
   (default $5). A hold is logged and written to `state/balance-hold.json` until it lifts. On 6 Dec
   the account behind the rig's key ran dry at 23:37 UTC and every later trial failed on the
   provider's HTTP 402; a dry account now holds the run instead;
+- can keep a run out of the model provider's peak window (`INVBENCH_PEAK_HOLD=1`,
+  [`invbench.peak_gate`](invbench/peak_gate.py)), for runs compared at the off-peak price: a trial
+  starts only when a setup allowance (10 minutes) and its task's agent time limit end before the
+  next peak window ([`prices.json`](prices.json)'s schedule; DeepSeek's is 01:00-04:00 and
+  06:00-10:00 UTC on weekdays). The agent cannot run past its limit and the verifier calls no
+  model, so none of a trial's model requests falls in the window; short tasks keep starting until
+  just before it. A held trial waits before it queues for a host slot, so it takes none from a task
+  that can still run. Holds are logged and reported, and the run records the setting (`peak_hold`);
 - can keep task containers away from the benchmark's own sources (`INVBENCH_BLOCK_BENCHMARK=1`,
   after `bench/filter.sh up`): GitHub's, Hugging Face's and the benchmark's hostnames resolve to the
   rig's filter (nginx with its own CA, [`filter/nginx.conf`](filter/nginx.conf)), which refuses
