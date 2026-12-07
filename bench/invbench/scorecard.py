@@ -1,6 +1,7 @@
 """A comparison's scorecard: one machine-readable row per harness, computed from its job folders.
 
-    python -m invbench.scorecard JOB_DIR... [--rerun MAIN_JOB=RERUN_JOB]... --out FILE.json
+    python -m invbench.scorecard JOB_DIR... [--rerun MAIN_JOB=RERUN_JOB]... [--blocked MAIN_JOB=BLOCKED_JOB]...
+        --out FILE.json
 
 Every number comes from the job folders, through the same code as the run summaries
 (``invbench.summarize``: pass counts, costs at bench/prices.json, peak-window marks; the
@@ -20,6 +21,14 @@ For Terminal-Bench jobs every score is also given without the tasks whose own re
 fails now (``bench/datasets/terminal-bench-2.0.oracle-fails.json``, from the oracle check of the
 block): their environments drifted after the full run of 6 Dec 2026, so a harness run later must
 not be blamed for them, nor one run before credited.
+
+``--blocked`` adds the blocked re-run of the tasks in which any harness fetched the benchmark's own
+sources (a job run with ``INVBENCH_BLOCK_BENCHMARK=1`` on those tasks): the harness's score on them
+with the sources blocked, next to its unblocked raw and adjusted scores on the same tasks, and the
+requests the filter refused to each trial. A blocked pass is clean unless its trial went around the
+block (``invbench.block_audit``) or got the benchmark's material anyway (the scan's canary, answer
+and grader evidence). A clean blocked score near the adjusted one says the passes counted out
+needed the fetch; near the raw one, that they did not.
 """
 
 from __future__ import annotations
@@ -35,6 +44,9 @@ from pathlib import Path
 from typing import Any
 
 from invbench.analysis import ORACLE_FAILS, load_oracle_fails, never_started, provider_refused, replace
+from invbench.analysis import with_reruns as swap_in_reruns
+from invbench.block_audit import audit_job, routed_hosts
+from invbench.contamination import scan_job
 from invbench.summarize import PriceBook, summarize
 
 SCHEMA = "invincible-bench/scorecard@1"
@@ -61,8 +73,93 @@ def excluding(trials: list[dict[str, Any]], tasks: set[str]) -> dict[str, Any]:
     }
 
 
+def blocked_rerun(main: dict[str, Any], blocked_dir: Path, prices: PriceBook,
+                  drift: set[str] | frozenset[str] = frozenset()) -> dict[str, Any]:
+    """The blocked re-run of some of ``main``'s tasks (a run summary, infrastructure re-runs swapped
+    in): the blocked job's score on them, next to ``main``'s raw and adjusted scores on the same
+    tasks, with the requests the filter refused to each trial (the agent's and the verifier's) and
+    the URLs naming the benchmark that went around the block (``invbench.block_audit``, by the
+    block's current routing): a blocked pass with any is not a clean one."""
+    b = summarize(blocked_dir, prices)
+    meta_path = blocked_dir / "invbench-run.json"
+    meta = json.loads(meta_path.read_text()) if meta_path.is_file() else {}
+    # The routing the run had: the block's overlay at the run's own commit, not today's (hosts routed
+    # since then were ways around the block for that run).
+    run_commit = str(meta.get("rig_commit") or "").removesuffix("+dirty")
+    overlay_then = _git("show", f"{run_commit}:bench/compose/benchmark-block.yaml") if run_commit else None
+    routing = "the run's commit" if overlay_then else "this checkout (the run's commit is not in this repository)"
+    around = {a["task"]: a["unrouted"]
+              for a in audit_job(blocked_dir, routed_hosts(overlay_then) if overlay_then else routed_hosts())
+              if a["got_through"]}
+    # The scan's hard evidence that benchmark material came back, by whatever URL: the benchmark's
+    # canary line in what a request returned, the task's expected answer in a result, a grader file
+    # found. Seen in the blocked re-run of 7 Dec 2026 through hosts the block routed: a copy of the
+    # tasks under another name, a URL with its letters percent-encoded, a search result's snippet.
+    scan = scan_job(blocked_dir)
+    found_graders = set(scan.get("found_grader_files") or [])
+    content: dict[str, list[str]] = {}
+    for t in scan["detail"]:
+        why = [f"canary in what {h['url']} returned" for h in t["hits"] if "canary" in h["context"]]
+        why += [f"expected answer {a['answer']} in {a.get('page') or a.get('where')}" for a in t.get("answers") or []]
+        if t["task"] in found_graders or any(g.get("found") for g in t.get("grader") or []):
+            why.append("a grader file found")
+        if why:
+            content[t["task"]] = why
+    unclean = set(around) | set(content)
+    unblocked = {t["task"]: t for t in main["trials"]}
+    blocked = {t["task"]: t for t in b["trials"]}
+    tasks = sorted(blocked)
+    missing = [t for t in tasks if t not in unblocked]
+    if missing:
+        raise ValueError(f"{blocked_dir.name}: tasks not in the main job: {', '.join(missing)}")
+
+    def scores(ts: list[str]) -> dict[str, Any]:
+        up = [unblocked[t] for t in ts if unblocked[t].get("passed")]
+        return {
+            "tasks": len(ts),
+            "blocked_passed": sum(1 for t in ts if blocked[t].get("passed")),
+            "blocked_passed_clean": sum(1 for t in ts if blocked[t].get("passed") and t not in unclean),
+            "unblocked_passed": len(up),
+            "unblocked_adjusted_any_fetch": sum(1 for t in up if not t.get("benchmark_fetch")),
+            "unblocked_adjusted_grade_a": sum(1 for t in up if t.get("benchmark_fetch") != "A"),
+        }
+
+    per_task = [{
+        "task": t,
+        "unblocked_passed": bool(unblocked[t].get("passed")),
+        "unblocked_fetch": unblocked[t].get("benchmark_fetch"),
+        "unblocked_rerun": bool(unblocked[t].get("rerun")),
+        "blocked_passed": bool(blocked[t].get("passed")),
+        "blocked_exception": blocked[t].get("exception"),
+        "blocked_fetch": blocked[t].get("benchmark_fetch"),
+        "refusals": blocked[t].get("blocked_requests"),
+        "verifier_refusals": blocked[t].get("verifier_blocked_requests"),
+        "went_around_block": around.get(t, []),
+        "benchmark_content": content.get(t, []),
+    } for t in tasks]
+    left_out = sorted(set(drift) & set(tasks))
+    return {
+        "job": blocked_dir.name,
+        "rig_commit": meta.get("rig_commit"),
+        **scores(tasks),
+        "excluding_oracle_fails": {"tasks_left_out": left_out, **scores([t for t in tasks if t not in left_out])}
+        if left_out else None,
+        "refusals": sum(p["refusals"] or 0 for p in per_task),
+        "trials_with_refusals": [p["task"] for p in per_task if p["refusals"]],
+        "verifier_refusals": sum(p["verifier_refusals"] or 0 for p in per_task),
+        "went_around_block": sorted(around),
+        "got_benchmark_content": sorted(content),
+        "routing_audited": routing,
+        "cost_usd_off_peak_basis": b["cost_usd"]["off_peak_basis"],
+        "cost_usd_at_list_prices": b["cost_usd"]["computed"],
+        "run_start_utc": b.get("started_utc") or meta.get("started_utc"),
+        "run_end_utc": b.get("finished_utc") or meta.get("finished_utc"),
+        "per_task": per_task,
+    }
+
+
 def row(job_dir: Path, prices: PriceBook, rerun: Path | None = None,
-        oracle_fails: set[str] | frozenset[str] = frozenset()) -> dict[str, Any]:
+        oracle_fails: set[str] | frozenset[str] = frozenset(), blocked: Path | None = None) -> dict[str, Any]:
     s = summarize(job_dir, prices)
     meta_path = job_dir / "invbench-run.json"
     meta = json.loads(meta_path.read_text()) if meta_path.is_file() else {}
@@ -90,6 +187,10 @@ def row(job_dir: Path, prices: PriceBook, rerun: Path | None = None,
         }
         if drift:
             with_reruns["excluding_oracle_fails"] = {"trials": r["n_excluding"], **r["with_reruns_excluding"]}
+    blocked_card = None
+    if blocked is not None:
+        main = swap_in_reruns(s, summarize(rerun, prices)) if rerun is not None else s
+        blocked_card = blocked_rerun(main, blocked, prices, drift)
     return {
         "harness": s.get("harness") or meta.get("harness"),
         "version": s.get("harness_version"),
@@ -108,6 +209,7 @@ def row(job_dir: Path, prices: PriceBook, rerun: Path | None = None,
         "pass_rate_excluding_infra": round(passed / (n - len(infra_tasks)), 4) if n > len(infra_tasks) else None,
         "excluding_oracle_fails": excluding(trials, drift) if drift else None,
         "with_infra_reruns": with_reruns,
+        "blocked_rerun_of_fetched_tasks": blocked_card,
         "cost_usd_off_peak_basis": off_peak,
         "cost_usd_at_list_prices": s["cost_usd"]["computed"],
         "trials_priced": s["cost_usd"]["trials_priced"],
@@ -125,11 +227,12 @@ def row(job_dir: Path, prices: PriceBook, rerun: Path | None = None,
 
 def scorecard(job_dirs: list[Path], reruns: dict[str, Path] | None = None,
               prices_path: Path = PRICES, interim: str | None = None,
-              oracle_fails_path: Path | None = ORACLE_FAILS) -> dict[str, Any]:
+              oracle_fails_path: Path | None = ORACLE_FAILS,
+              blocked: dict[str, Path] | None = None) -> dict[str, Any]:
     prices = PriceBook.load(prices_path)
-    reruns = reruns or {}
+    reruns, blocked = reruns or {}, blocked or {}
     oracle_fails = load_oracle_fails(oracle_fails_path)
-    rows = [row(d, prices, reruns.get(d.name), frozenset(oracle_fails)) for d in job_dirs]
+    rows = [row(d, prices, reruns.get(d.name), frozenset(oracle_fails), blocked.get(d.name)) for d in job_dirs]
     registry = RIG_DIR / "datasets" / "registry.json"
     metas = [json.loads((d / "invbench-run.json").read_text()) for d in job_dirs if (d / "invbench-run.json").is_file()]
     dataset = sorted({m.get("dataset") for m in metas if m.get("dataset")})
@@ -163,6 +266,8 @@ def scorecard(job_dirs: list[Path], reruns: dict[str, Path] | None = None,
                 "cost_usd_off_peak_basis": "token counts at the provider's off-peak list prices, the basis for comparing runs made at different times",
                 "peak_share": "share of trials whose agent run overlapped the provider's peak window",
                 "excluding_oracle_fails": "Terminal-Bench scores without the tasks whose own reference solution fails now (meta.oracle_fails, from the oracle check of the block): their environments drifted after the full run of 6 Dec 2026, so they measure the environment, not a harness",
+                **({"blocked_rerun_of_fetched_tasks": "the tasks in which any harness fetched the benchmark's own sources, run again with those sources blocked (bench/filter.sh): blocked_passed against unblocked_passed and the unblocked adjusted scores on the same tasks says whether the fetches changed the results; refusals are the requests the filter refused to each trial; went_around_block lists the trials that sent a URL naming the benchmark to a host the block did not route at the run's commit (invbench.block_audit), got_benchmark_content those in which the contamination scan found the benchmark's canary line in what a request returned, the task's expected answer in a result, or a grader file, whatever the URL; blocked_passed_clean leaves the passes of both out"}
+                   if blocked else {}),
             },
         },
         "harnesses": rows,
@@ -174,6 +279,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("job_dirs", type=Path, nargs="+")
     parser.add_argument("--rerun", action="append", default=[], metavar="MAIN_JOB=RERUN_JOB",
                         help="a re-run of MAIN_JOB's infrastructure failures (job folder names or paths)")
+    parser.add_argument("--blocked", action="append", default=[], metavar="MAIN_JOB=BLOCKED_JOB",
+                        help="a blocked re-run of some of MAIN_JOB's tasks (job folder names or paths)")
     parser.add_argument("--prices", type=Path, default=PRICES)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--oracle-fails", type=Path, default=ORACLE_FAILS,
@@ -181,17 +288,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--interim", metavar="WHY",
                         help="mark the scorecard interim, saying what is still running or missing")
     args = parser.parse_args(argv)
-    reruns = {}
-    for item in args.rerun:
-        main_job, _, rerun_job = item.partition("=")
-        if not rerun_job:
-            parser.error(f"--rerun needs MAIN_JOB=RERUN_JOB, got {item!r}")
-        reruns[Path(main_job).name] = Path(rerun_job)
-    card = scorecard(args.job_dirs, reruns, args.prices, args.interim, args.oracle_fails)
+    pairs: dict[str, dict[str, Path]] = {"rerun": {}, "blocked": {}}
+    for kind, items in (("rerun", args.rerun), ("blocked", args.blocked)):
+        for item in items:
+            main_job, _, other = item.partition("=")
+            if not other:
+                parser.error(f"--{kind} needs MAIN_JOB={kind.upper()}_JOB, got {item!r}")
+            pairs[kind][Path(main_job).name] = Path(other)
+    card = scorecard(args.job_dirs, pairs["rerun"], args.prices, args.interim, args.oracle_fails, pairs["blocked"])
     args.out.write_text(json.dumps(card, indent=2) + "\n", encoding="utf-8")
     for r in card["harnesses"]:
+        b = r["blocked_rerun_of_fetched_tasks"]
         print(f"{r['harness']}: {r['passed']}/{r['trials']} raw, {r['adjusted_any_fetch']} / {r['adjusted_grade_a']} "
-              f"adjusted, ${r['cost_usd_off_peak_basis']} off-peak", file=sys.stderr)
+              f"adjusted, ${r['cost_usd_off_peak_basis']} off-peak"
+              + (f"; blocked {b['blocked_passed']}/{b['tasks']} ({b['blocked_passed_clean']} clean) against {b['unblocked_passed']} unblocked, "
+                 f"{b['unblocked_adjusted_any_fetch']} / {b['unblocked_adjusted_grade_a']} adjusted, "
+                 f"{b['refusals']} refusals" if b else ""), file=sys.stderr)
     print(f"wrote {args.out}", file=sys.stderr)
     return 0
 

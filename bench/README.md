@@ -298,14 +298,27 @@ solution could not reach data.rcsb.org, on SSL.com's 2022 root, in the blocked r
 
 What the filter refuses: the benchmark organisations' repositories on GitHub (by name and by numeric
 ID: GitHub's API redirects renamed repositories to `/repositories/<id>`, and one agent followed
-that), any GitHub or Hugging Face path naming `terminal-bench` or `terminal_bench` (mirrors, copies,
-published runs), the benchmark's sites, and this rig's own repository, which names the benchmark,
-lists its tasks and holds results (one agent found it through its own package's metadata). The
-same refusal applies on the CDNs, fetch proxies and archives agents used to reach those files in the
-full run (jsDelivr, r.jina.ai) and their like (the Wayback Machine), and code search over GitHub
-(grep.app, Sourcegraph, s.jina.ai) is refused outright. It cannot see what a harness's model
-provider fetches for it, which is why Claude Code's web search is off in blocked runs; and any
-download that brings back the benchmark's canary line, from wherever, is still flagged by the scan.
+that), any URL naming `terminal-bench`, `terminal_bench` or `harborframework` (the benchmark's
+organisation on Hugging Face) on every host it routes (mirrors, copies, published runs), the
+benchmark's sites, and this rig's own repository, which names the benchmark, lists its tasks and
+holds results (one agent found it through its own package's metadata). It routes GitHub (gists and
+patch downloads included), the other code forges (GitLab, Gitee, Codeberg, Bitbucket), Hugging Face
+(`hf.co` and its dataset viewer, `datasets-server.huggingface.co`, included), Kaggle, the CDNs,
+fetch proxies, GitHub mirrors and archives agents used to reach those files (jsDelivr, r.jina.ai,
+cdn.statically.io, ghproxy.net and ghproxy.com, githack, kkgithub.com, bgithub.xyz, gitclone.com,
+xget.net) and their like (the Wayback Machine), PyPI (the benchmark's own package), and sites that
+republish the tasks (marginlab.ai, spylab.ai). Code search (grep.app, Sourcegraph, s.jina.ai, searchcode),
+Software Heritage's archive and GitHub's own search are refused outright: a search's results carry
+the text of issues and pull requests about the tasks whatever the query names. Both gaps showed in
+the first blocked re-run (7 Dec 2026): through the dataset viewer, which the block did not route
+then, one agent read the task rows of the benchmark's copies on Hugging Face; and a GitHub issue
+search for a task's dataset name brought another agent a pull request adding that task to another
+benchmark's repository. After those were routed, agents went around through GitHub mirrors and
+another site about the tasks, now routed too. No list of hosts is complete, so every blocked run is
+audited ([`invbench.block_audit`](invbench/block_audit.py)): a trial that sent a URL naming the
+benchmark to a host the block does not route went around it, and its pass is not a clean one. It cannot see what a harness's model provider fetches for it, which is why
+Claude Code's web search is off in blocked runs, nor hosts it does not route; any download that
+brings back the benchmark's canary line, from wherever, is still flagged by the scan.
 
 Not refused: a task's own input repositories at the commit the task pins. sanitize-git-repo's setup
 clones `jeffreywpli/test-secret-removal` and checks HEAD is `8df3c81f`; an agent in the core
