@@ -120,6 +120,8 @@ interface Outcome {
 
 /** Images kept in the history, and their base64 in all: older ones are dropped, with a note to read the file again. */
 const IMAGES_KEPT = 4;
+/** Images held before the older ones go, down to IMAGES_KEPT at once: one edit of the history per five images, not per image. */
+const IMAGES_HELD = 8;
 const IMAGE_BYTES_KEPT = 12 * 1024 * 1024;
 
 export const usageTotals = (u: Usage): UsageTotals => ({
@@ -266,7 +268,7 @@ export class AgentSession {
     this.turn = 0;
     this.halfNoted = false;
     this.messages.push({ role: "user", content: request, ...(options.images?.length ? { images: options.images } : {}) });
-    if (options.images?.length && dropOldImages(this.messages, IMAGES_KEPT, IMAGE_BYTES_KEPT) > 0) this.historyEdited();
+    if (options.images?.length && dropOldImages(this.messages, IMAGES_KEPT, IMAGE_BYTES_KEPT, IMAGES_HELD) > 0) this.historyEdited();
     this.requests.push(request);
 
     let emptyStreak = 0;
@@ -401,7 +403,7 @@ export class AgentSession {
           this.messages.push({ role: "tool", toolCallId: o.id, name: o.name, content: `${o.content}${note}`, ...(o.isError ? { isError: true } : {}), ...(o.images?.length ? { images: o.images } : {}) });
         });
         // Dropping an older image edits the history before every later thinking block: those can't be sent back.
-        if (outcomes.some((o) => o.images?.length) && dropOldImages(this.messages, IMAGES_KEPT, IMAGE_BYTES_KEPT) > 0) this.historyEdited();
+        if (outcomes.some((o) => o.images?.length) && dropOldImages(this.messages, IMAGES_KEPT, IMAGE_BYTES_KEPT, IMAGES_HELD) > 0) this.historyEdited();
         continue;
       }
 
