@@ -156,8 +156,9 @@ const systemProbe: ProcessProbe = {
  * its controlling terminal must not be ours. A backend that skipped setsid would leave the leader in our own session,
  * on our own terminal, and listing that would reach the harness and everything beside it; then this returns null and
  * the caller stops only the helper's own group. A process outside can't join the session, so what is listed was
- * started in it. Returns a function that lists the members now (never 0 or 1), or null. Elsewhere than Linux, it also
- * lists the members it listed before that are still there, though they may have lost the terminal.
+ * started in it. Returns a function that lists the members now (never 0 or 1), or null. Elsewhere than Linux, the
+ * members are those on the terminal at the first listing, and later listings give the ones still there, though they
+ * may have lost the terminal: by then its name may be another terminal's.
  */
 export function sessionMembers(leader: number, probe: ProcessProbe = systemProbe): (() => number[]) | null {
   if (!Number.isInteger(leader) || leader <= 1) return null;
@@ -167,14 +168,22 @@ export function sessionMembers(leader: number, probe: ProcessProbe = systemProbe
   }
   const tty = probe.ttyOf(leader);
   if (!tty || tty.startsWith("?") || tty === probe.ttyOf(probe.self)) return null;
-  // Found by their terminal, which they lose when the leader exits: the ones listed while it was there are remembered
-  // with their start times, so a later listing still has a job that outlived the hangup, and never a process that has
-  // taken one of their pids since.
-  const seen = new Map<number, string>();
+  const leaderStart = probe.startsOf([leader]).get(leader);
+  if (leaderStart === undefined) return null;
+  // Found by their terminal, whose name macOS gives the next terminal opened anywhere once this one is freed. So they
+  // are taken once, at the first listing, and only if the leader was still there after it (while it is, the terminal
+  // is this session's); then remembered with their start times, so a later listing still has a job that outlived the
+  // hangup, and never a process found on the terminal since (another terminal's) or one that has taken one of their
+  // pids.
+  let seen: Map<number, string> | null = null;
   return () => {
-    const now = probe.pidsOnTty(tty).filter((pid) => pid > 1);
-    const starts = probe.startsOf([...new Set([...seen.keys(), ...now])]);
-    for (const pid of now) if (!seen.has(pid) && starts.has(pid)) seen.set(pid, starts.get(pid)!);
+    if (!seen) {
+      seen = new Map();
+      const now = probe.pidsOnTty(tty).filter((pid) => pid > 1);
+      const found = probe.startsOf([leader, ...now]);
+      if (found.get(leader) === leaderStart) for (const pid of now) if (found.has(pid)) seen.set(pid, found.get(pid)!);
+    }
+    const starts = probe.startsOf([...seen.keys()]);
     return [...seen].filter(([pid, start]) => starts.get(pid) === start).map(([pid]) => pid);
   };
 }
