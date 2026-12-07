@@ -230,6 +230,7 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
         const first = await ctx.shell.readJob(job, 1500, ctx.signal);
         noteRun(ctx.state, command);
         const status = job.done ? `It already exited with code ${job.exitCode ?? job.signal}.` : "It is running.";
+        if (job.done) job.endShown = true;
         return ok(
           [
             `Started job ${job.id} (pid ${job.pid}). ${status} Read its new output with bash_output {"id": "${job.id}"} (wait_seconds waits for more), stop it with bash_kill {"id": "${job.id}"}.`,
@@ -299,6 +300,7 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
         : job.timedOut
           ? `[${job.id} was killed at its timeout; started ${age} ago]`
           : `[${job.id} exited${job.exitCode !== null ? ` with code ${job.exitCode}` : ` (killed by ${job.signal})`}; started ${age} ago]`;
+      if (job.done) job.endShown = true;
       return ok(`${read.output.trimEnd() || "(no new output)"}\n${status}`);
     },
   };
@@ -317,6 +319,7 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
       if (!job) return fail(unknownJob(String(args.id), ctx));
       const wasDone = job.done;
       await ctx.shell.killJob(job);
+      job.endShown = true;
       const read = await ctx.shell.readJob(job, 0);
       const tail = read.output.trimEnd();
       return ok(`${wasDone ? `${job.id} had already exited (code ${job.exitCode ?? job.signal}).` : `Stopped ${job.id}.`}${tail ? `\nIts last output:\n${tail}` : ""}`);

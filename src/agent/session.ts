@@ -399,7 +399,7 @@ export class AgentSession {
           this.inFlight = null;
         }
         outcomes.forEach((o, i) => {
-          const note = i === outcomes.length - 1 ? this.budgetNote(deadline, options.timeoutMs, request) : "";
+          const note = i === outcomes.length - 1 ? this.jobEndNotes() + this.budgetNote(deadline, options.timeoutMs, request) : "";
           this.messages.push({ role: "tool", toolCallId: o.id, name: o.name, content: `${o.content}${note}`, ...(o.isError ? { isError: true } : {}), ...(o.images?.length ? { images: o.images } : {}) });
         });
         // Dropping an older image edits the history before every later thinking block: those can't be sent back.
@@ -505,6 +505,25 @@ export class AgentSession {
     const running = this.options.shell.jobList.filter((job) => !job.done);
     if (!running.length) return "";
     return `Still running in the background: ${running.map((job) => `${job.id} (${preview(job.command, 60)}, started ${formatDuration(Date.now() - job.startedAt)} ago)`).join(", ")}. Stop with bash_kill any the task doesn't need running at the end.`;
+  }
+
+  /**
+   * A line for each background job that has ended since the model last heard of it, with its exit and last lines, so
+   * that it needn't poll bash_output to learn that a build, a test run or a server has stopped. Each job once.
+   */
+  private jobEndNotes(): string {
+    const shell = this.options.shell;
+    return shell.jobList
+      .filter((job) => job.done && !job.endShown)
+      .map((job) => {
+        job.endShown = true;
+        const how = job.timedOut ? "killed at its timeout" : job.exitCode !== null ? `exit ${job.exitCode}` : `killed by ${job.signal}`;
+        const took = formatDuration((job.endedAt ?? Date.now()) - job.startedAt);
+        const tail = shell.tailOf(job, 3);
+        const output = tail ? ` Its last lines:\n${tail}\n(bash_output {"id": "${job.id}"} shows all of its new output.)` : " No new output.";
+        return `\n\n[background job ${job.id} (${preview(job.command, 60)}) ended: ${how} after ${took}.${output}]`;
+      })
+      .join("");
   }
 
   private budgetNote(deadline: number | undefined, limitMs: number | undefined, request: string): string {

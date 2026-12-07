@@ -598,3 +598,37 @@ describe("a session", () => {
     assert.match(String(free.requests[1]!.messages.at(-1)!.content), /\[turn 1 of 20\]$/, "no ceiling: the note as it was");
   });
 });
+
+describe("a background job that ends", () => {
+  const results = (r: ModelRequest): number => r.messages.filter((m) => m.role === "tool").length;
+  const toolTexts = (r: ModelRequest): string[] => r.messages.filter((m) => m.role === "tool").map((m) => String(m.content));
+  const ended = /\[background job bg\d+ \(.*?\) ended: /s;
+
+  it("is told once, with the last result of the turn it ended in: its exit code and its last lines", async () => {
+    const provider = stub((r) => {
+      if (results(r) === 0) return { toolCalls: [{ id: "start", name: "bash", arguments: { command: "sleep 2; echo job-out-1; echo job-out-2; exit 3", run_in_background: true } }] };
+      if (results(r) === 1) return { toolCalls: [{ id: "wait", name: "bash", arguments: { command: "sleep 3" } }] };
+      if (results(r) === 2) return { toolCalls: [{ id: "more", name: "bash", arguments: { command: "true" } }] };
+      return { text: "done" };
+    });
+    await session(provider).run("start a job and go on");
+    const texts = toolTexts(provider.requests.at(-1)!);
+    const noted = texts.filter((t) => ended.test(t));
+    assert.equal(noted.length, 1, texts.join("\n---\n"));
+    assert.match(texts[1]!, /\[background job bg\d+ \(sleep 2; .*?\) ended: exit 3 after /s, "with the turn it ended in");
+    assert.match(texts[1]!, /job-out-2/, "its last lines");
+  });
+
+  it("isn't told when bash_output already showed it ending", async () => {
+    const provider = stub((r) => {
+      if (results(r) === 0) return { toolCalls: [{ id: "start", name: "bash", arguments: { command: "sleep 2; echo fin", run_in_background: true } }] };
+      if (results(r) === 1) return { toolCalls: [{ id: "read", name: "bash_output", arguments: { id: /Started job (bg\d+)/.exec(toolTexts(r)[0]!)![1], wait_seconds: 10 } }] };
+      if (results(r) === 2) return { toolCalls: [{ id: "more", name: "bash", arguments: { command: "true" } }] };
+      return { text: "done" };
+    });
+    await session(provider).run("start a job and wait for it");
+    const texts = toolTexts(provider.requests.at(-1)!);
+    assert.match(texts[1]!, /exited with code 0/, "bash_output showed the end");
+    assert.equal(texts.filter((t) => ended.test(t)).length, 0, texts.join("\n---\n"));
+  });
+});

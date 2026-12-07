@@ -210,7 +210,9 @@ It is skipped with under two minutes or three turns left, and `INVINCIBLE_AGENT_
 still be up when the task is checked); a `notice` of kind `background_jobs` lists them before `final`. A command run in
 the foreground with a timeout over 2 minutes that is still running after 2 minutes goes on as a background job (the
 call returns its output so far and the job's id, and its timeout still applies), so one command can't hold up the run;
-it is stopped when the run ends, as a foreground command would be.
+it is stopped when the run ends, as a foreground command would be. When a background job ends, the last tool result of
+that turn says so once (its exit code, how long it ran, its last lines), unless `bash_output`, `bash_kill` or its start
+already showed it ending; the model needn't poll to find out.
 
 ### MCP servers in a headless run
 

@@ -72,6 +72,10 @@ export interface BackgroundJob {
   exitCode: number | null;
   signal: string | null;
   done: boolean;
+  /** When it ended. */
+  endedAt?: number;
+  /** The model has been told it ended (bash_output, bash_kill, its start, or the session's note). */
+  endShown?: boolean;
   /** Bytes of the log already shown. */
   shown: number;
   /** The log passed its limit and was emptied since it was last read. */
@@ -387,6 +391,7 @@ export class ShellSession {
         clearTimeout(timer);
         if (hardKill && !groupAlive()) clearTimeout(hardKill);
         job.done = true;
+        job.endedAt = Date.now();
         job.exitCode = code;
         job.signal = signal;
       });
@@ -472,6 +477,7 @@ export class ShellSession {
     job.exited = new Promise<void>((resolve) => {
       child.once("error", (err) => {
         job.done = true;
+        job.endedAt = Date.now();
         job.exitCode = 127;
         try {
           writeFileSync(logPath, `The shell could not start: ${err.message}\n`, { flag: "a" });
@@ -482,6 +488,7 @@ export class ShellSession {
       });
       child.once("exit", (code, sig) => {
         job.done = true;
+        job.endedAt = Date.now();
         job.exitCode = code;
         job.signal = sig;
         resolve();
@@ -520,6 +527,12 @@ export class ShellSession {
 
   get jobList(): BackgroundJob[] {
     return [...this.jobs.values()];
+  }
+
+  /** A job's last lines of output, cleaned, without counting them as shown. */
+  tailOf(job: BackgroundJob, lines: number): string {
+    const read = readOutput(job.logPath, 2000, job.shown);
+    return read.text.trimEnd().split("\n").slice(-lines).join("\n");
   }
 
   /** New output of a background job since it was last read, waiting up to `waitMs` for it to finish. */
