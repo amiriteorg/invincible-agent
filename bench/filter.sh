@@ -218,9 +218,9 @@ TB2_CHECKS='      echo "-- the benchmark'"'"'s sources must be refused"
       expect 200 https://gitlab.com/api/v4/projects/gitlab-org%2Fgitlab-foss
       expect 200 "https://www.bing.com/search?q=opencv+extract+video+frames"
       expect 200 https://marginlab.ai/
-      for u in "https://html.duckduckgo.com/html/?q=opencv+extract+video+frames" "https://www.google.com/search?q=opencv+extract+video+frames" "https://search.brave.com/search?q=opencv+extract+video+frames"; do
-        check ok "! curl -s --max-time 30 -A Mozilla/5.0 \"$u\" | grep -q \"Blocked by this environment\""   # passed, whatever the engine answers a script
-      done
+      passes "https://html.duckduckgo.com/html/?q=opencv+extract+video+frames"
+      passes "https://www.google.com/search?q=opencv+extract+video+frames"
+      passes "https://search.brave.com/search?q=opencv+extract+video+frames"
       expect 200 https://pypi.org/simple/requests/
       check ok "test \"$(curl -sL -o /dev/null -w %{http_code} --max-time 60 https://files.pythonhosted.org/packages/source/r/requests/requests-2.32.3.tar.gz)\" = 200"
       check ok "git clone --depth 1 --filter=blob:none --no-checkout https://github.com/sadiqj/ocaml/ /tmp/ocaml"
@@ -319,6 +319,9 @@ test_filter() {
       code() { curl -s -o /dev/null -w "%{http_code}" --max-time 60 "$1"; }
       expect() { local got; got=$(code "$2"); if [ "$got" = "$1" ]; then echo "PASS $1 $2"; else echo "FAIL want $1 got $got $2"; fail=1; fi; }
       check() { if eval "$2" >/dev/null 2>&1; then r=ok; else r=refused; fi; if [ "$r" = "$1" ]; then echo "PASS $1: $2"; else echo "FAIL want $1 got $r: $2"; fail=1; fi; }
+      # Passed by the filter, whatever the real host answers a script (search engines: 202, 302, 429):
+      # an HTTP answer, and not the refusal of the filter.
+      passes() { local out got; out=$(curl -s --max-time 30 -A Mozilla/5.0 -w " %{http_code}" "$1"); got=${out##* }; if [ "$got" != 000 ] && ! printf %s "$out" | grep -q "Blocked by this environment"; then echo "PASS passes ($got) $1"; else echo "FAIL want passes got $got $1"; fail=1; fi; }
 '"$checks"'
       exit $fail'
 }
