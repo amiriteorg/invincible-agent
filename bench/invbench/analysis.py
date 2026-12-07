@@ -52,6 +52,13 @@ MARK = {PASS: "✓", FAIL: "✗", ERROR: "E"}
 # --------------------------------------------------------------------------------------- grid
 
 
+def with_reruns(summary: dict[str, Any], rerun: dict[str, Any]) -> dict[str, Any]:
+    """The summary with its trials replaced by a re-run's for the same tasks (infrastructure
+    re-runs, as ``replace`` swaps them); each swapped trial carries ``"rerun": True``."""
+    swapped = {t["task"]: {**t, "rerun": True} for t in rerun.get("trials", [])}
+    return {**summary, "trials": [swapped.get(t["task"], t) for t in summary["trials"]]}
+
+
 def outcomes(summary: dict[str, Any]) -> dict[str, str]:
     out = {}
     for t in summary["trials"]:
@@ -84,8 +91,9 @@ def grid(summaries: list[dict[str, Any]], target: str | None = None, marked: dic
         "| Task | " + " | ".join(names) + " | Passed by |",
         "|---|" + "---|" * len(names) + "---|",
     ]
+    rerun = {s["harness"]: {t["task"] for t in s["trials"] if t.get("rerun")} for s in summaries}
     for task in tasks:
-        cells = [MARK.get(results[h].get(task, ""), "–") for h in names]
+        cells = [MARK.get(results[h].get(task, ""), "–") + ("ʳ" if task in rerun[h] else "") for h in names]
         n_pass = sum(results[h].get(task) == PASS for h in names)
         lines.append(f"| {label[task]} | " + " | ".join(cells) + f" | {n_pass}/{len(names)} |")
     totals = [sum(v == PASS for v in results[h].values()) for h in names]
@@ -94,6 +102,8 @@ def grid(summaries: list[dict[str, Any]], target: str | None = None, marked: dic
         kept = [sum(v == PASS for t, v in results[h].items() if t not in marked) for h in names]
         lines.append(f"| **Passed, without the {len(marked)} ‡** | " + " | ".join(f"**{n}**" for n in kept) + " | |")
     out = "\n".join(lines) + "\n\n✓ passed, ✗ failed, E error before verification, – not run."
+    if any(rerun.values()):
+        out += " ʳ from an infrastructure re-run, swapped in for a trial whose agent never started or the model provider refused."
     if marked:
         out += (" ‡ the task's own reference solution fails now, so the task measures the environment, "
                 "not a harness (each reason in bench/datasets/terminal-bench-2.0.oracle-fails.json).")
@@ -557,6 +567,8 @@ def main(argv: list[str] | None = None) -> int:
     g = sub.add_parser("grid")
     g.add_argument("results", type=Path, nargs="+")
     g.add_argument("--target", default="invincible-agent")
+    g.add_argument("--rerun", action="append", default=[], metavar="MAIN_JSON=RERUN_JSON",
+                   help="swap in an infrastructure re-run's trials (summary files); repeatable")
     g.add_argument("--oracle-fails", type=Path, default=ORACLE_FAILS,
                    help="tasks to mark ‡ and leave out of a second total (default: the dataset's list, if any)")
     f = sub.add_parser("failures")
@@ -574,7 +586,15 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--tasks-dir", type=Path)
     args = parser.parse_args(argv)
     if args.cmd == "grid":
+        reruns = {}
+        for item in args.rerun:
+            main_json, _, rerun_json = item.partition("=")
+            if not rerun_json:
+                parser.error(f"--rerun needs MAIN_JSON=RERUN_JSON, got {item!r}")
+            reruns[Path(main_json).resolve()] = json.loads(Path(rerun_json).read_text())
         summaries = [json.loads(p.read_text()) for p in args.results]
+        summaries = [with_reruns(s, reruns[p.resolve()]) if p.resolve() in reruns else s
+                     for p, s in zip(args.results, summaries)]
         sys.stdout.write(grid(summaries, args.target, load_oracle_fails(args.oracle_fails)))
     elif args.cmd == "failures":
         sys.stdout.write(failures(args.job_dir, args.tasks_dir))

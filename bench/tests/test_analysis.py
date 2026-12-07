@@ -35,6 +35,16 @@ class GridTest(unittest.TestCase):
         self.assertIn("| a | 2: claude-code, goose |", out)
         self.assertIn("Passed only by invincible-agent: d.", out)
 
+    def test_a_rerun_swapped_in_and_marked(self):
+        main = summary("droid", {"a": "p", "b": "f", "c": "f"})
+        rerun = summary("droid", {"b": "p"})
+        out = analysis.grid([summary("invincible-agent", {"a": "p", "b": "p", "c": "p"}),
+                             analysis.with_reruns(main, rerun)], "invincible-agent")
+        self.assertIn("| b | ✓ | ✓ʳ | 2/2 |", out)
+        self.assertIn("| **Passed** | **3** | **2** | |", out)
+        self.assertIn("ʳ from an infrastructure re-run", out)
+        self.assertNotIn("ʳ", analysis.grid([main], "droid"))
+
     def test_drifted_tasks_marked_and_left_out_of_a_second_total(self):
         s = [summary("invincible-agent", {"a": "f", "b": "p", "c": "f", "d": "p"}),
              summary("claude-code", {"a": "p", "b": "p", "c": "f", "d": "f"}),
