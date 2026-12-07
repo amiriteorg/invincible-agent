@@ -149,7 +149,8 @@ if (( PREFETCH )); then
     "${LOWPRI[@]}" docker pull --quiet "$image" >/dev/null
     grep -qxF "$image" "$BENCH_ROOT/state/images.txt" 2>/dev/null || echo "$image" >>"$BENCH_ROOT/state/images.txt"
     # A stopped container keeps the image through a host-wide `docker image prune -a` (invbench.pins).
-    PYTHONPATH="$RIG_DIR" "$VENV/bin/python" -I -m invbench.pins pin "$image" >/dev/null
+    "$VENV/bin/python" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from invbench.pins import main; sys.exit(main(["pin", sys.argv[2]]))' \
+      "$RIG_DIR" "$image" >/dev/null || log "could not pin $image"
     pulled=$((pulled + 1))
     log "pulled $image ($pulled of ${#missing[@]})"
     if (( pulled < ${#missing[@]} )); then sleep "$interval"; fi
