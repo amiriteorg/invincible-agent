@@ -299,6 +299,13 @@ full run (jsDelivr, r.jina.ai) and their like (the Wayback Machine), and code se
 provider fetches for it, which is why Claude Code's web search is off in blocked runs; and any
 download that brings back the benchmark's canary line, from wherever, is still flagged by the scan.
 
+Not refused: a task's own input repositories at the commit the task pins. sanitize-git-repo's setup
+clones `jeffreywpli/test-secret-removal` and checks HEAD is `8df3c81f`; an agent in the core
+thread's step-4 pair cloned it again, and it held exactly the container's starting state (its only
+branch was at that commit on 7 Dec 2026), secrets included, nothing more. Such a repository would
+become a source only if it gained a commit carrying the answer; the scan's grade-A rules and this
+list are where it would go then.
+
 `compare.sh` (or a lone `run.sh`) starts the filter itself with a CA made for that run: the CA
 key is deleted as soon as it has signed the filter's certificate, and the certificate and the
 filter's key are deleted when the run ends. Only the CA's SHA-256 fingerprint and the config hash
