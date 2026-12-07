@@ -57,6 +57,8 @@ export function resolvePath(root: string, raw: string): ResolvedPath {
 /** Null if the tools may touch the path; else why not. Outside the working directory needs --allow-outside or the client's permission. */
 export async function checkAccess(ctx: ToolContext, path: ResolvedPath, write: boolean): Promise<string | null> {
   if (path.inside || ctx.allowOutside) return null;
+  // A tool output the session saved whole (too long for the model's message) is the model's to read again.
+  if (!write && isInside(ctx.shell.outputsDir, path.abs)) return null;
   const allowed = await ctx.permissions.ask("outside", {
     toolCallId: ctx.callId,
     title: `${write ? "Write" : "Read"} ${path.abs}, outside the working directory`,

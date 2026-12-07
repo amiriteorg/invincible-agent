@@ -77,18 +77,41 @@ describe("the shell session", () => {
     assert.equal((await run('echo "$BEFORE_TIMEOUT"')).output, "1\n");
   });
 
-  it("keeps the head and tail of long output, noting the total", async () => {
+  it("keeps whole outputs on disk up to its limit, the oldest going first, the newest always kept", async () => {
+    const tight = new ShellSession({ cwd: dir.path, maxKeptBytes: 100 });
+    try {
+      const paths = ["a", "b", "c"].map((c) => tight.keepOutput(c.repeat(60)));
+      assert.deepEqual(
+        paths.map((p) => existsSync(p)),
+        [false, false, true],
+        "60 bytes each, 100 at most: only the newest is left",
+      );
+      const big = tight.keepOutput("z".repeat(500));
+      assert.ok(existsSync(big), "one over the whole limit is kept");
+      assert.equal(existsSync(paths[2]!), false, "and what came before it goes");
+    } finally {
+      await tight.dispose();
+    }
+  });
+
+  it("keeps the head and tail of long output, noting the total, and the whole output in a file it names", async () => {
     const small = new ShellSession({ cwd: dir.path, maxOutputChars: 2000 });
     try {
       const r = await small.run("for i in $(seq 1 5000); do echo \"line $i\"; done", { timeoutMs: 10_000 });
       assert.ok(r.truncated);
       assert.match(r.output, /^line 1\nline 2\n/);
-      assert.match(r.output, /\n\[\.\.\. about [\d,]+ bytes omitted from the middle; the output was 48,893 bytes in total \.\.\.\]\nline \d+\n/);
+      const note = /\n(\[\.\.\. about [\d,]+ bytes not shown here\. The whole output, 48,893 bytes as the command wrote it, is in (\S+): read it with read \(offset and limit\) or search it with grep\.\])\nline \d+\n/.exec(r.output);
+      assert.ok(note, r.output.slice(900, 1300));
       assert.match(r.output, /line 5000\n$/);
-      assert.ok(r.output.length < 2200);
+      assert.ok(r.output.length - note[1]!.length < 2100, "the head and tail within the limit");
+      const whole = readFileSync(note[2]!, "utf8");
+      assert.equal(whole.length, 48_893);
+      assert.ok(whole.startsWith("line 1\n") && whole.endsWith("line 5000\n"), "the whole output, kept");
       // Output below the read window is cut by characters, with lines counted.
       const mid = await small.run("for i in $(seq 1 400); do echo \"line $i\"; done", { timeoutMs: 10_000 });
-      assert.match(mid.output, /characters \(\d+ lines\) omitted from the middle; [\d,]+ characters in total/);
+      const midNote = /characters \(\d+ lines\) not shown here\. The whole output, [\d,]+ characters \(\d+ lines\), is in (\S+): read it/.exec(mid.output);
+      assert.ok(midNote, mid.output.slice(900, 1300));
+      assert.ok(readFileSync(midNote[1]!, "utf8").includes("line 400\n"));
     } finally {
       await small.dispose();
     }

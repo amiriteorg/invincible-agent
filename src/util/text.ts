@@ -73,7 +73,7 @@ function countLines(text: string): number {
  * Text cut to at most about `max` characters by keeping its head and its tail, the middle replaced by a note of what
  * was left out and how long the whole was. Cuts fall on line breaks where one is near.
  */
-export function truncateMiddle(text: string, max: number): { text: string; truncated: boolean } {
+export function truncateMiddle(text: string, max: number, savedTo?: string): { text: string; truncated: boolean } {
   if (text.length <= max) return { text, truncated: false };
   const half = Math.max(1, Math.floor(max / 2));
   let head = text.slice(0, half);
@@ -83,7 +83,9 @@ export function truncateMiddle(text: string, max: number): { text: string; trunc
   const tailBreak = tail.indexOf("\n");
   if (tailBreak !== -1 && tailBreak < half * 0.2) tail = tail.slice(tailBreak + 1);
   const middle = text.slice(head.length, text.length - tail.length);
-  const note = `\n[... ${formatInt(middle.length)} characters (${plural(countLines(middle), "line")}) omitted from the middle; ${formatInt(text.length)} characters in total ...]\n`;
+  const note = savedTo
+    ? `\n[... ${formatInt(middle.length)} characters (${plural(countLines(middle), "line")}) not shown here. The whole output, ${formatInt(text.length)} characters (${plural(countLines(text), "line")}), is in ${savedTo}: read it with read (offset and limit) or search it with grep.]\n`
+    : `\n[... ${formatInt(middle.length)} characters (${plural(countLines(middle), "line")}) omitted from the middle; ${formatInt(text.length)} characters in total ...]\n`;
   return { text: head + note + tail, truncated: true };
 }
 

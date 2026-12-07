@@ -2,7 +2,7 @@
  * The loop on its own, with a stub provider in place of HTTP: multi-prompt sessions and compaction.
  */
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { newCounters } from "../src/agent/events.ts";
@@ -12,8 +12,10 @@ import { namedPaths } from "../src/agent/task-paths.ts";
 import { cgroupCpuLimit } from "../src/util/cpus.ts";
 import type { ModelRequest, ModelResponse, Provider } from "../src/providers/types.ts";
 import { defaultTools } from "../src/tools/index.ts";
-import { localFiles } from "../src/tools/paths.ts";
+import { ToolRegistry } from "../src/tools/registry.ts";
+import { checkAccess, localFiles, resolvePath } from "../src/tools/paths.ts";
 import { ShellSession } from "../src/tools/shell.ts";
+import { newWorkState, ok, type Tool, type ToolContext } from "../src/tools/types.ts";
 import { png } from "./helpers/images.ts";
 import { tempDir } from "./helpers/run.ts";
 
@@ -596,5 +598,53 @@ describe("a session", () => {
     const free = stub((r) => (r.messages.length > 1 ? { text: "done", usage } : loop(r)));
     await session(free, 128_000, options).run("loop");
     assert.match(String(free.requests[1]!.messages.at(-1)!.content), /\[turn 1 of 20\]$/, "no ceiling: the note as it was");
+  });
+});
+
+describe("a tool result over the cap", () => {
+  const pointer = /is in (\S+): read it with read \(offset and limit\) or search it with grep\./;
+
+  it("of a command: its head and tail in the message, the whole output kept in a file the model can read", async () => {
+    const provider = stub((r) =>
+      r.messages.length === 1
+        ? { toolCalls: [{ id: "big", name: "bash", arguments: { command: "head -c 200000 /dev/zero | tr '\\0' x; echo; echo LAST-LINE" } }] }
+        : { text: "done" },
+    );
+    await session(provider).run("print a lot");
+    const message = String(provider.requests[1]!.messages.find((m) => m.role === "tool")!.content);
+    assert.ok(message.length < 45_000, `${message.length} characters in the message`);
+    assert.match(message, /^x{1000}/, "the head");
+    assert.match(message, /LAST-LINE/, "the tail");
+    const saved = pointer.exec(message);
+    assert.ok(saved, `no pointer in: ${message.slice(7_000, 9_000)}`);
+    assert.ok(readFileSync(saved[1]!, "utf8").includes(`${"x".repeat(200_000)}\nLAST-LINE`), "the whole output on disk");
+    assert.ok(saved[1]!.startsWith(realpathSync(shell.dir)), "in the session's own scratch folder, not the work folder");
+  });
+
+  it("of any other tool: the same, past the session's own cap", async () => {
+    const big: Tool = { name: "big", description: "a long answer", parameters: { type: "object", properties: {} }, readOnly: true, kind: "read", title: () => "big", run: async () => ok(`${"y".repeat(100_000)}\nEND-OF-IT`) };
+    const provider = stub((r) => (r.messages.length === 1 ? { toolCalls: [{ id: "b", name: "big", arguments: {} }] } : { text: "done" }));
+    await session(provider, 128_000, { tools: new ToolRegistry([...defaultTools().tools, big]) }).run("ask big");
+    const message = String(provider.requests[1]!.messages.find((m) => m.role === "tool")!.content);
+    assert.ok(message.length < 45_000, `${message.length} characters in the message`);
+    const saved = pointer.exec(message);
+    assert.ok(saved, `no pointer in: ${message.slice(19_000, 21_000)}`);
+    assert.equal(readFileSync(saved[1]!, "utf8"), `${"y".repeat(100_000)}\nEND-OF-IT`, "the whole of it on disk, as the tool gave it");
+  });
+
+  it("leaves no file for an output shown whole", async () => {
+    const before = readdirSync(shell.outputsDir).length;
+    const provider = stub((r) => (r.messages.length === 1 ? { toolCalls: [{ id: "s", name: "bash", arguments: { command: "echo small" } }] } : { text: "done" }));
+    await session(provider).run("print a little");
+    assert.doesNotMatch(String(provider.requests[1]!.messages.find((m) => m.role === "tool")!.content), pointer);
+    assert.equal(readdirSync(shell.outputsDir).length, before, "its log removed, as before");
+  });
+
+  it("lets the file tools read a saved output without asking, though outside the work folder, and nothing else there", async () => {
+    const ctx: ToolContext = { root: dir.path, allowOutside: false, shell, files: localFiles, permissions: { ask: async () => false }, state: newWorkState(), signal: new AbortController().signal, callId: "c" };
+    const file = shell.keepOutput("saved\n");
+    assert.equal(await checkAccess(ctx, resolvePath(dir.path, file), false), null, "reading it: allowed");
+    assert.match(String(await checkAccess(ctx, resolvePath(dir.path, file), true)), /outside the working directory/, "writing it: not");
+    assert.match(String(await checkAccess(ctx, resolvePath(dir.path, join(shell.dir, "state.sh")), false)), /outside the working directory/, "the rest of the scratch folder: not");
   });
 });
