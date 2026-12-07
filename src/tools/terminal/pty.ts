@@ -308,8 +308,8 @@ export class PtySession {
       let listed: number[] = [];
       const signalAll = (signal: NodeJS.Signals): void => {
         // Listed before the leader is signalled, while every member still has the terminal (outside Linux they are
-        // found by it, and lose it when the leader exits), and listed again each time: one that ended, its pid
-        // perhaps another's now, is no longer among them.
+        // found by it, and lose it when the leader exits, so only that first listing finds them), and listed again
+        // each time: one that ended, its pid perhaps another's now, is no longer among them.
         listed = members?.() ?? [];
         // The leader, while the helper is there: once it has exited, so has the leader.
         if (leader !== null && !this.done) kill(inner(), signal);

@@ -108,6 +108,39 @@ describe("a terminal session's members", () => {
     assert.deepEqual(members(), [], "pid 501 is someone else's now");
   });
 
+  it("elsewhere, never take a process found on the terminal after the first listing: the terminal's name may be another's by then", () => {
+    // The leader (500) and a job (501) that ignores the hangup, on ttys009. The leader exits, its terminal is freed,
+    // and macOS gives the name to the next terminal opened anywhere: its program (600) shows on ttys009.
+    let onTty = [500, 501];
+    let starts = new Map([
+      [500, "Mon Dec  7 12:00:00 2026"],
+      [501, "Mon Dec  7 12:00:01 2026"],
+    ]);
+    const probe: ProcessProbe = {
+      ...elsewhere({ 100: "ttys001", 500: "ttys009" }),
+      pidsOnTty: () => onTty,
+      startsOf: (pids) => new Map(pids.filter((pid) => starts.has(pid)).map((pid) => [pid, starts.get(pid)!])),
+    };
+    const members = sessionMembers(500, probe)!;
+    assert.deepEqual(members(), [500, 501]);
+    onTty = [600];
+    starts = new Map([
+      [501, "Mon Dec  7 12:00:01 2026"],
+      [600, "Mon Dec  7 12:00:02 2026"],
+    ]);
+    assert.deepEqual(members(), [501], "the job that outlived the hangup, and not another terminal's program");
+    // A leader gone by the first listing: whoever is on its terminal's name then may be another terminal's.
+    onTty = [500, 501];
+    starts = new Map([
+      [500, "Mon Dec  7 12:00:00 2026"],
+      [501, "Mon Dec  7 12:00:01 2026"],
+    ]);
+    const late = sessionMembers(500, probe)!;
+    onTty = [600];
+    starts = new Map([[600, "Mon Dec  7 12:00:02 2026"]]);
+    assert.deepEqual(late(), [], "nobody: the leader had gone");
+  });
+
   it("never lists 0 or 1", () => {
     assert.deepEqual(sessionMembers(500, linux({ 0: 500, 1: 500, 500: 500 }))?.(), [500]);
     assert.equal(sessionMembers(1, linux({ 1: 1 })), null);
