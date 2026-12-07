@@ -381,8 +381,10 @@ What it does about the ways open models fail, each counted in `counters`:
   is asked to finish or say why it can't (twice at most, and only after more work).
 - **Budget:** every tool result ends with the turns and time left.
 - **Loops:** the same call with the same result three times in a row is pointed out.
-- **Context:** tool output is cut to its head and tail before it enters the history; near the window, old outputs are
-  dropped, then the model summarizes the older turns (the task, the plan, decisions, files, the last errors).
+- **Context:** tool output is cut to its head and tail before it enters the history (16,000 characters for a command,
+  40,000 for other tools); the whole output is then kept in a file in the session's scratch folder, which the message
+  names and the file tools read without asking. Near the window, old outputs are dropped, then the model summarizes the
+  older turns (the task, the plan, decisions, files, the last errors).
 - **The shell:** each command runs in its own process group with its output in a file, so a timeout kills everything
   it started while the shell's state (directory, variables, functions, aliases) carries on; no command can wait on
   input, a pager or an editor; a command that floods its output is stopped before it fills the disk.
