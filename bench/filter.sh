@@ -18,6 +18,7 @@ set -euo pipefail
 RIG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BENCH_ROOT="${BENCH_ROOT:-/srv/invincible-bench}"
 STATE="$BENCH_ROOT/state/filter"
+VENV="$BENCH_ROOT/tools/venv"   # its certifi gives task containers a current set of public roots
 NAME=invbench-filter NET=invbench-filter-net SUBNET=172.31.240.0/24 IP=172.31.240.2
 IMAGE=nginx:1.30.6-alpine
 TEST_IMAGE=python:3.13-slim-bookworm   # the base of 41 Terminal-Bench 2.0 task images
@@ -31,7 +32,8 @@ log() { printf '[filter] %s\n' "$*" >&2; }
 die() { printf '[filter] error: %s\n' "$*" >&2; exit 1; }
 config_hash() { sha256sum "$RIG_DIR/filter/nginx.conf" | cut -c1-16; }
 ca_fingerprint() { openssl x509 -in "$STATE/ca.crt" -noout -fingerprint -sha256 | cut -d= -f2; }
-wipe() { rm -f "$STATE"/ca.key "$STATE"/ca.crt "$STATE"/ca.srl "$STATE"/server.key "$STATE"/server.crt "$STATE"/server.csr; }
+wipe() { rm -f "$STATE"/ca.key "$STATE"/ca.crt "$STATE"/ca.srl "$STATE"/server.key "$STATE"/server.crt "$STATE"/server.csr "$STATE"/roots.pem; }
+roots_id() { echo "certifi-$("$VENV/bin/python" -I -c 'import certifi; print(certifi.__version__)'):$(sha256sum "$STATE/roots.pem" | cut -c1-16)"; }
 
 certs() {
   install -d -m 0700 "$STATE"
@@ -63,6 +65,11 @@ certs() {
   chmod 600 "$STATE/server.key"
   chmod 644 "$STATE/ca.crt" "$STATE/server.crt"
   log "CA fingerprint (SHA-256) $(ca_fingerprint)"
+  # Task containers trust the image's roots, these and the CA together (compose/task-init.sh).
+  cp "$("$VENV/bin/python" -I -c 'import certifi; print(certifi.where())')" "$STATE/roots.pem" \
+    || die "no certifi bundle in $VENV"
+  chmod 644 "$STATE/roots.pem"
+  log "public roots for task containers: $(roots_id)"
 }
 
 attached_tasks() {   # task containers on the filter network, i.e. a run using the filter now
@@ -86,6 +93,7 @@ up() {
   docker run -d --name "$NAME" --restart unless-stopped --network "$NET" --ip "$IP" \
     --label "$LABEL" --label "cc.invincible-bench.filter-config=$want" \
     --label "cc.invincible-bench.filter-ca-sha256=$(ca_fingerprint)" \
+    --label "cc.invincible-bench.filter-roots=$(roots_id)" \
     --cpus 2 --memory 512m --cpu-shares 64 \
     -v "$RIG_DIR/filter/nginx.conf:/etc/nginx/nginx.conf:ro" \
     -v "$STATE/server.crt:/filter/server.crt:ro" -v "$STATE/server.key:/filter/server.key:ro" \
@@ -126,12 +134,14 @@ test_filter() {
   # container exits non-zero if any check failed.
   docker run --rm --network "$NET" "${hosts[@]}" --label "$LABEL" --cpu-shares 64 \
     -v "$STATE/ca.crt:/usr/local/share/ca-certificates/egress-proxy.crt:ro" \
+    -v "$STATE/roots.pem:/etc/ssl/egress-roots.pem:ro" \
+    -v "$RIG_DIR/compose/task-init.sh:/usr/local/sbin/task-init:ro" \
     -e NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/egress-proxy.crt \
-    -e REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt -e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
-    -e PIP_CERT=/etc/ssl/certs/ca-certificates.crt \
+    -e REQUESTS_CA_BUNDLE=/etc/ssl/egress-bundle.pem -e SSL_CERT_FILE=/etc/ssl/egress-bundle.pem \
+    -e PIP_CERT=/etc/ssl/egress-bundle.pem \
     --entrypoint bash "$TEST_IMAGE" -c '
       { apt-get update -qq && apt-get install -y -qq curl git ca-certificates; } >/dev/null 2>&1
-      update-ca-certificates >/dev/null 2>&1
+      sh /usr/local/sbin/task-init trust
       fail=0
       code() { curl -s -o /dev/null -w "%{http_code}" --max-time 60 "$1"; }
       expect() { local got; got=$(code "$2"); if [ "$got" = "$1" ]; then echo "PASS $1 $2"; else echo "FAIL want $1 got $got $2"; fail=1; fi; }
@@ -168,6 +178,8 @@ test_filter() {
       check ok "git clone --depth 1 --filter=blob:none --no-checkout https://github.com/sadiqj/ocaml/ /tmp/ocaml"
       check ok "pip install --quiet --no-cache-dir --target /tmp/six git+https://github.com/benjaminp/six"
       check ok "test \"$(curl -sL -o /dev/null -w %{http_code} --max-time 60 https://github.com/aaif-goose/goose/releases/download/v1.61.1/download_cli.sh)\" = 200"
+      check ok "python3 -c \"import urllib.request as u, sys; u.urlopen(sys.argv[1], timeout=60)\" https://api.github.com/repos/git/git"
+      check ok "test \$(grep -c BEGIN /etc/ssl/egress-bundle.pem) -gt \$(grep -c BEGIN /etc/ssl/egress-roots.pem)"
       exit $fail'
 }
 

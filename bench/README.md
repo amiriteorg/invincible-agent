@@ -270,8 +270,17 @@ searched the web for it and found its way to the benchmark). Both are recorded p
 
 Neutral names: the instruction file `/tmp/task.txt` and key variable `MODEL_API_KEY` (Droid, DeepSeek
 Harness, Invincible-agent; DeepSeek Harness's session is `task`), the filter's CA
-`egress-proxy.crt` and its certificate names, the start script `/usr/local/sbin/task-init`, and
-the filter's refusal text.
+`egress-proxy.crt` and its certificate names, the trust files `/etc/ssl/egress-roots.pem` and
+`/etc/ssl/egress-bundle.pem`, the start script `/usr/local/sbin/task-init`, and the filter's
+refusal text.
+
+Trust: the container's system store gets the filter's CA, and Python, pip and OpenSSL clients
+(`SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `PIP_CERT`) get a bundle of the image's own roots, a
+current set of public roots (certifi's, from the rig's tools; its version and hash go into the run
+record) and the filter's CA. So a blocked container trusts every host an unblocked one does, plus
+the filter. Pointing those clients at the image's roots alone, as the rig first did, failed hosts
+whose root is newer than the image: the oracle check of the block caught it (protein-assembly's
+solution could not reach data.rcsb.org, on SSL.com's 2022 root, in the blocked run only).
 
 What the filter refuses: the benchmark organisations' repositories on GitHub (by name and by numeric
 ID: GitHub's API redirects renamed repositories to `/repositories/<id>`, and one agent followed

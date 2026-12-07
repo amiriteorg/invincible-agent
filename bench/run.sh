@@ -151,7 +151,7 @@ if [[ ${INVBENCH_BLOCK_BENCHMARK:-0} == 1 ]]; then
     droid|dsh|invincible-agent) names="instruction file /tmp/task.txt, key variable MODEL_API_KEY" ;;
     *)                          names="Harbor's own instruction and key handling, which never named the rig" ;;
   esac
-  BLOCKED_SETTINGS="search: $search. Names inside the container: $names; filter CA egress-proxy.crt, start script /usr/local/sbin/task-init"
+  BLOCKED_SETTINGS="search: $search. Names inside the container: $names; filter CA egress-proxy.crt, public roots egress-roots.pem, trust bundle egress-bundle.pem, start script /usr/local/sbin/task-init"
 fi
 
 # ------------------------------------------------------------------------------------ model
@@ -304,8 +304,10 @@ if [[ ${INVBENCH_BLOCK_BENCHMARK:-0} == 1 ]] && (( ! DRY_RUN )); then
   [[ $(docker inspect -f '{{.State.Running}}' invbench-filter 2>/dev/null) == true ]] \
     || die "INVBENCH_BLOCK_BENCHMARK=1 but the filter is not running"
   export INVBENCH_FILTER_CA="$BENCH_ROOT/state/filter/ca.crt"
+  export INVBENCH_FILTER_ROOTS="$BENCH_ROOT/state/filter/roots.pem"   # compose/benchmark-block.yaml
+  [[ -s $INVBENCH_FILTER_ROOTS ]] || die "no public roots for the task containers ($INVBENCH_FILTER_ROOTS): restart the filter"
   label() { docker inspect -f "{{index .Config.Labels \"$1\"}}" invbench-filter; }
-  BLOCK_RECORD="filter-config=$(label cc.invincible-bench.filter-config) ca-sha256=$(label cc.invincible-bench.filter-ca-sha256) image=$(docker inspect -f '{{.Config.Image}}' invbench-filter)"
+  BLOCK_RECORD="filter-config=$(label cc.invincible-bench.filter-config) ca-sha256=$(label cc.invincible-bench.filter-ca-sha256) roots=$(label cc.invincible-bench.filter-roots) image=$(docker inspect -f '{{.Config.Image}}' invbench-filter)"
   log "benchmark sources blocked through the filter ($BLOCK_RECORD)"
 fi
 
