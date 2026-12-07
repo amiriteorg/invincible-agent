@@ -52,8 +52,19 @@ const DROPPED_IMAGE = "[the image was dropped from the conversation to save cont
  * Drops from the history the images of all but the latest `keep`, and of any past `maxBytes` of base64 in all, newest
  * kept first, with a note in their place: every request resends them, and APIs limit a request's size (128 MB on
  * Anthropic's, less on Bedrock, unknown on DeepSeek's). Returns how many were dropped.
+ *
+ * Nothing goes while no more than `holdUpTo` are held, within `maxBytes`: a drop edits the history, and every request
+ * after it pays again for all that follows the edit, so images go in batches, down to `keep` at once.
  */
-export function dropOldImages(messages: ChatMessage[], keep: number, maxBytes = Infinity): number {
+export function dropOldImages(messages: ChatMessage[], keep: number, maxBytes = Infinity, holdUpTo = keep): number {
+  let held = 0;
+  let heldBytes = 0;
+  for (const m of messages) {
+    if ((m.role !== "tool" && m.role !== "user") || !m.images?.length) continue;
+    held += m.images.length;
+    heldBytes += m.images.reduce((n, image) => n + image.data.length, 0);
+  }
+  if (held <= holdUpTo && heldBytes <= maxBytes) return 0;
   let seen = 0;
   let bytes = 0;
   let dropped = 0;

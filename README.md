@@ -27,7 +27,8 @@ over the Agent Client Protocol, like any other agent.
     terminal;
   - read, edit (one place, or several places and files at once with `apply_patch`, in the Codex-style patch
     format or as a unified diff), write and search; `read` shows a model that takes images a PNG, JPEG, GIF or WebP
-    (up to 2576 pixels a side and 3.75 MB; the latest four, 12 MB at most, stay in the conversation);
+    (up to 2576 pixels a side and 3.75 MB; up to eight, 12 MB at most, stay in the conversation, and past eight the
+    older ones go together, down to the latest four, so the history before them changes once every five images);
   - a plan it keeps up to date.
 
 ## Install

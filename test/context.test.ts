@@ -131,6 +131,20 @@ describe("images in the history", () => {
     assert.deepEqual(messages.filter((m) => m.role === "tool" && m.images?.length).map((m) => (m as { toolCallId: string }).toolCallId), ["2", "3"]);
   });
 
+  it("go in batches: none while no more than the most held are, then all but the newest kept at once", () => {
+    // Each drop edits the history, so every request after it pays again for what follows: in a TB2 pass, one drop per
+    // image past the fourth was 22% of a run's cost.
+    const messages: ChatMessage[] = [{ role: "user", content: "task" }, ...Array.from({ length: 8 }, (_, i) => shown(i + 1))];
+    assert.equal(dropOldImages(messages, 4, Infinity, 8), 0, "8 held: none goes");
+    messages.push(shown(9));
+    assert.equal(dropOldImages(messages, 4, Infinity, 8), 5, "the 9th: the oldest 5 go together");
+    assert.deepEqual(
+      messages.filter((m) => m.role === "tool" && m.images?.length).map((m) => (m as { toolCallId: string }).toolCallId),
+      ["6", "7", "8", "9"],
+    );
+    assert.equal(dropOldImages(messages, 4, Infinity, 8), 0, "and none again until there are 9");
+  });
+
   it("are never many in one request: 25 read at once leave the newest 4, under the 20 above which every image must be 3000 px or less", () => {
     const messages: ChatMessage[] = [{ role: "user", content: "task" }, ...Array.from({ length: 25 }, (_, i) => shown(i + 1))];
     dropOldImages(messages, 4);

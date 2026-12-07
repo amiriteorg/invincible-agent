@@ -309,10 +309,11 @@ describe("thinking blocks sent back", () => {
   }
 
   it("are dropped once older images give way, since that edits the history before them", async () => {
-    for (let i = 0; i < 6; i++) writeFileSync(join(dir.path, `shot${i}.png`), png(8, 8));
-    const provider = thinker((k) => (k < 6 ? { toolCalls: [{ id: `read${k}`, name: "read", arguments: { path: `shot${k}.png` } }] } : { text: "Six images seen." }));
+    // Ten: the oldest go at the ninth (images go in batches).
+    for (let i = 0; i < 10; i++) writeFileSync(join(dir.path, `shot${i}.png`), png(8, 8));
+    const provider = thinker((k) => (k < 10 ? { toolCalls: [{ id: `read${k}`, name: "read", arguments: { path: `shot${k}.png` } }] } : { text: "Ten images seen." }));
     const s = session(provider, 128_000, { images: true });
-    assert.equal((await s.run("Look at the six screenshots.")).status, "done");
+    assert.equal((await s.run("Look at the ten screenshots.")).status, "done");
     assert.ok(s.messages.some((m) => m.role === "tool" && /dropped from the conversation/.test(String(m.content))), "an image was dropped");
     assert.ok(assertBound(provider.requests) > 0, "blocks were sent back before the drop");
   });
@@ -340,10 +341,10 @@ describe("thinking blocks sent back", () => {
         const turns = request.messages.filter((m) => m.role === "assistant");
         assert.ok(turns.every((m) => m.role === "assistant" && m.thinking?.length), `request ${k} lost a thinking block`);
       });
-    for (let i = 0; i < 6; i++) writeFileSync(join(dir.path, `pic${i}.png`), png(8, 8));
-    const images = thinker((k) => (k < 6 ? { toolCalls: [{ id: `look${k}`, name: "read", arguments: { path: `pic${k}.png` } }] } : { text: "Six images seen." }), false);
+    for (let i = 0; i < 10; i++) writeFileSync(join(dir.path, `pic${i}.png`), png(8, 8));
+    const images = thinker((k) => (k < 10 ? { toolCalls: [{ id: `look${k}`, name: "read", arguments: { path: `pic${k}.png` } }] } : { text: "Ten images seen." }), false);
     const s = session(images, 128_000, { images: true });
-    assert.equal((await s.run("Look at the six pictures.")).status, "done");
+    assert.equal((await s.run("Look at the ten pictures.")).status, "done");
     assert.ok(s.messages.some((m) => m.role === "tool" && /dropped from the conversation/.test(String(m.content))), "an image was dropped");
     everyTurnThinks(images.requests);
     let calls = 0;
@@ -441,6 +442,26 @@ describe("a session", () => {
       ["user", "assistant", "tool", "tool", "assistant"],
       "between runs, as it always was",
     );
+  });
+
+  it("drops old images in batches, so the history before them changes once every five images, not at each", async () => {
+    for (let i = 1; i <= 13; i++) writeFileSync(join(dir.path, `shot${i}.png`), png(4, 4));
+    const provider = stub((r) => {
+      const shots = r.messages.filter((m) => m.role === "tool").length;
+      return shots < 13 ? { toolCalls: [{ id: `read${shots + 1}`, name: "read", arguments: { path: `shot${shots + 1}.png` } }] } : { text: "13 shots seen" };
+    });
+    const s = session(provider, 128_000, { images: true });
+    assert.equal((await s.run("look at the 13 shots one by one")).summary, "13 shots seen");
+    // A request's history was edited where a message the previous request sent comes back different.
+    let edited = 0;
+    for (let k = 1; k < provider.requests.length; k++) {
+      const before = provider.requests[k - 1]!.messages;
+      const now = provider.requests[k]!.messages;
+      if (before.some((m, i) => JSON.stringify(m) !== JSON.stringify(now[i]))) edited++;
+    }
+    assert.equal(edited, 1, "once: at the 9th image, the oldest 5 dropped together");
+    const last = provider.requests.at(-1)!.messages;
+    assert.equal(last.filter((m) => m.role === "tool" && m.images?.length).length, 8, "between drops up to 8 are held");
   });
 
   it("keeps the first request and the latest ones, the current one above all, when it compacts", async () => {
