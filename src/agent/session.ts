@@ -145,6 +145,8 @@ const RESULT_CAP = 40_000;
 
 /** How many times the done-gate asks a run to check its result before it lets the run end anyway. */
 const GATE_ROUNDS = 3;
+/** At most this many of the files changed so far are named after a compaction; the rest are counted. */
+const CHANGED_NAMED = 30;
 
 /** A call's result in a snapshot taken before it ended: if the agent stops then, that is what the model will read. */
 const interrupted = (call: { id: string; name: string }): ChatMessage => ({
@@ -966,10 +968,16 @@ export class AgentSession {
   private replaceBefore(start: number, summary: string | null, why: string, next: string): void {
     const requests = this.requests.length <= 6 ? this.requests : [this.requests[0]!, ...this.requests.slice(-5)];
     const asked = requests.map((r, i) => `${requests.length > 1 ? `${i + 1}. ` : ""}${truncateMiddle(r, 8000).text}`).join("\n\n");
+    // What the file tools changed, named: the summary may not hold what is in those files now.
+    const changed = [...this.state.edited];
+    const files = changed.length
+      ? `Files changed so far with the file tools: ${changed.slice(0, CHANGED_NAMED).join(", ")}${changed.length > CHANGED_NAMED ? `, and ${changed.length - CHANGED_NAMED} more` : ""}. Read a file again before you edit it: the summary may not hold what is in it now.`
+      : null;
     const content = [
       why,
       `The request${requests.length > 1 ? "s" : ""}:\n${asked}`,
       summary ? `Summary of the work so far:\n${summary}` : `${plural(start, "earlier message")} were dropped without a summary. Check the current state of the files before continuing.`,
+      ...(files ? [files] : []),
       next,
     ].join("\n\n");
     this.messages.splice(0, start, { role: "user", content });

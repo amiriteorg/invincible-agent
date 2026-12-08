@@ -14,6 +14,8 @@
   parse before the call isn't blamed on it. The counter `syntax_errors_after_edit` counts these.
 - `final` gains `files_not_parsing`: the files the run left not parsing. `INVINCIBLE_AGENT_SYNTAX_CHECK=off` turns the
   syntax check after an edit off; `files_not_parsing` is then `null`.
+- After a compaction, the history names the files changed so far with the file tools, and says to read a file again
+  before editing it: the summary may not hold what is in it now.
 
 ## 0.2.0
 

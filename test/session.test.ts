@@ -567,6 +567,43 @@ describe("a session", () => {
     assert.equal(last.filter((m) => m.role === "tool" && m.images?.length).length, 8, "between drops up to 8 are held");
   });
 
+  it("names the files changed so far when it compacts, to be read again before an edit", async () => {
+    const summaryAsked = (r: ModelRequest): boolean => r.tools.length === 0 || /^The conversation so far is about to be compacted/.test(String(r.messages.at(-1)?.content ?? ""));
+    const provider = stub((r) => {
+      if (summaryAsked(r)) return { text: "SUMMARY OF EARLIER WORK" };
+      const last = r.messages.at(-1)!;
+      if (last.role === "user" && last.content === "make the files") {
+        return { toolCalls: [{ id: "w1", name: "write", arguments: { path: "changed-a.txt", content: "a\n" } }, { id: "w2", name: "write", arguments: { path: "changed-b.txt", content: "b\n" } }] };
+      }
+      return { text: "ok" };
+    });
+    const s = session(provider, 12_000);
+    await s.run("make the files");
+    // The second request alone outgrows the window: the history is compacted before it is sent.
+    await s.run(`request 2 ${"x".repeat(40_000)}`);
+    const compacted = String(s.messages[0]!.content);
+    assert.match(compacted, /^\[The conversation so far was compacted/);
+    assert.match(compacted, /\n\nFiles changed so far with the file tools: changed-a\.txt, changed-b\.txt\. Read a file again before you edit it: the summary may not hold what is in it now\.\n\n/);
+  });
+
+  it("names at most 30 of the files changed, and counts the rest", async () => {
+    const summaryAsked = (r: ModelRequest): boolean => r.tools.length === 0 || /^The conversation so far is about to be compacted/.test(String(r.messages.at(-1)?.content ?? ""));
+    const provider = stub((r) => {
+      if (summaryAsked(r)) return { text: "SUMMARY OF EARLIER WORK" };
+      const last = r.messages.at(-1)!;
+      if (last.role === "user" && last.content === "make 32 files") {
+        return { toolCalls: Array.from({ length: 32 }, (_, i) => ({ id: `w${i}`, name: "write", arguments: { path: `many/f${String(i).padStart(2, "0")}.txt`, content: `${i}\n` } })) };
+      }
+      return { text: "ok" };
+    });
+    const s = session(provider, 12_000);
+    await s.run("make 32 files");
+    await s.run(`request 2 ${"x".repeat(40_000)}`);
+    const compacted = String(s.messages[0]!.content);
+    assert.match(compacted, /Files changed so far with the file tools: many\/f00\.txt, many\/f01\.txt, [^\n]*many\/f29\.txt, and 2 more\. Read a file again/);
+    assert.doesNotMatch(compacted, /many\/f30\.txt/);
+  });
+
   it("keeps the first request and the latest ones, the current one above all, when it compacts", async () => {
     const provider = stub((r) => (r.tools.length === 0 ? { text: "SUMMARY OF EARLIER WORK" } : { text: "ok" }));
     const s = session(provider, 12_000);
@@ -581,6 +618,7 @@ describe("a session", () => {
     assert.match(compacted, /request 8 x{10}/, "the request being worked on is quoted");
     assert.doesNotMatch(compacted, /request 2\n/, "older requests in between are left to the summary");
     assert.match(compacted, /SUMMARY OF EARLIER WORK/);
+    assert.doesNotMatch(compacted, /Files changed so far/, "none changed: none named");
     // A second compaction doesn't nest the first one's note as a request.
     await s.run(`request 9 ${"y".repeat(40_000)}`);
     const again = String(s.messages[0]!.content);
