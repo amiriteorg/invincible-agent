@@ -150,6 +150,7 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
       costUsd: null,
       costSource: "unknown",
       counters: newCounters(),
+      checks: null,
       elapsedMs: 0,
     };
   } finally {
@@ -181,6 +182,7 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     cost_usd: result.costUsd,
     cost_source: result.costSource,
     counters: result.counters,
+    checks: result.checks,
     elapsed_ms: result.elapsedMs,
     reasoning: reasoningRecord(config.reasoning),
   });

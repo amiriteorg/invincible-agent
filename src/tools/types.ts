@@ -23,10 +23,23 @@ export interface WorkState {
   editedSinceRun: Set<string>;
   /** Files changed with the file tools in the whole run. */
   edited: Set<string>;
+  /** The last verify call's outcome, or null before one. */
+  lastVerify: VerifyRecord | null;
+  /** Files changed with the file tools since the last verify. */
+  editedSinceVerify: Set<string>;
+}
+
+/** What a verify call found: its requirements passed, failed, or not checked (a check that can't fail, or refused). */
+export interface VerifyRecord {
+  /** The tool-call counter when it ran: later than the last edit, it checked the work as it is. */
+  seq: number;
+  passed: number;
+  failed: string[];
+  unchecked: string[];
 }
 
 export function newWorkState(): WorkState {
-  return { plan: [], seq: 0, lastEditSeq: 0, lastRunSeq: 0, editedSinceRun: new Set(), edited: new Set() };
+  return { plan: [], seq: 0, lastEditSeq: 0, lastRunSeq: 0, editedSinceRun: new Set(), edited: new Set(), lastVerify: null, editedSinceVerify: new Set() };
 }
 
 /** Reads and writes text files: the local disk, or the ACP client's buffers when it offers them. */

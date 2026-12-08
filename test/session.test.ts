@@ -252,27 +252,108 @@ describe("the end of a run", () => {
   });
 });
 
-describe("the final check", () => {
-  // One command, then a summary; whatever follows is the answer to a check, then a summary again.
+describe("the done-gate", () => {
+  // One command, then a summary, and a summary again whatever it is asked: a model that never runs verify.
   const work = () =>
     stub((r) => {
       const asked = r.messages.filter((m) => m.role === "user").length;
       if (!r.messages.some((m) => m.role === "tool")) return { toolCalls: [{ id: "call", name: "bash", arguments: { command: "true" } }] };
       return { text: asked > 1 ? "Checked each requirement: done." : "Done." };
     });
-  const checks = (s: AgentSession) => s.messages.filter((m) => m.role === "user" && /check your result the way the task's checker will/.test(String(m.content)));
+  /** A model that gives these replies in turn, and the last one again once they run out. */
+  const scripted = (replies: Partial<ModelResponse>[]) => {
+    let i = 0;
+    return stub(() => replies[Math.min(i++, replies.length - 1)]!);
+  };
+  let n = 0;
+  const call = (name: string, args: Record<string, unknown>): Partial<ModelResponse> => ({ toolCalls: [{ id: `g${++n}`, name, arguments: args }] });
+  const asked = (s: AgentSession) => s.messages.filter((m) => m.role === "user").slice(1).map((m) => String(m.content));
+  const verified = (s: AgentSession) => s.messages.filter((m) => m.role === "tool" && /^\d+ checks?: /.test(String(m.content))).map((m) => String(m.content));
 
-  it("asks once, before a run that did something finishes, for a check of the result as the task's checker would make it", async () => {
+  it("asks before a run that did something finishes: the task quoted, the checker's points, and verify", async () => {
     const s = session(work(), 128_000, { finalCheck: true });
-    const result = await s.run("go");
+    const result = await s.run("Write the answer to answer.txt.");
     assert.equal(result.status, "done");
-    assert.equal(result.turns, 3);
-    assert.equal(result.summary, "Checked each requirement: done.");
-    const [check, ...more] = checks(s);
-    assert.ok(check && !more.length, "asked once");
-    assert.match(String(check.content), /character for character/);
-    assert.match(String(check.content), /parse it as a program would/);
-    assert.match(String(check.content), /new ones you make/);
+    const [first, ...more] = asked(s);
+    assert.ok(first?.includes("<task>\nWrite the answer to answer.txt.\n</task>"), "the task, quoted again");
+    assert.match(first!, /Before you finish, check your result the way the task's checker will/);
+    assert.match(first!, /the verify tool/);
+    assert.match(first!, /character for character/);
+    assert.match(first!, /parse it as a program would/);
+    assert.match(first!, /new ones you make/);
+    assert.equal(more.length, 2, "twice more while verify isn't run, then it may finish");
+    for (const m of more) assert.match(m, /You haven't run verify/);
+    assert.equal(result.counters.gate_rounds, 3);
+    assert.equal(result.checks, null);
+  });
+
+  it("keeps a run going until verify passes, after the gate's request and on the work as it is", async () => {
+    const out = join(dir.path, "gate.txt");
+    const task = `Write hello to ${out}, one line.`;
+    const check = { checks: [{ requirement: "gate.txt holds hello", command: `grep -qx hello ${out}` }] };
+    const s = session(
+      scripted([
+        call("bash", { command: "true" }),
+        { text: "Done." },
+        call("verify", check),
+        { text: "Done." },
+        call("bash", { command: `echo hello > ${out}` }),
+        call("verify", check),
+        { text: "Done: gate.txt holds hello, checked with grep." },
+      ]),
+      128_000,
+      { finalCheck: true },
+    );
+    const result = await s.run(task);
+    assert.equal(result.status, "done");
+    assert.equal(result.turns, 7);
+    const [, failed, ...more] = asked(s);
+    assert.match(failed!, /^1 of your checks failed: "gate\.txt holds hello"\./);
+    assert.equal(more.length, 0);
+    const [first, second] = verified(s);
+    assert.match(first!, /^1 check: 0 passed, 1 failed\./);
+    assert.match(second!, /^1 check: 1 passed, 0 failed\./);
+    assert.deepEqual(result.checks, { passed: 1, failed: [], unchecked: [], current: true });
+    assert.equal(result.counters.gate_rounds, 2);
+    assert.equal(result.counters.verify_calls, 2);
+  });
+
+  it("counts checks that can't fail as unchecked, and asks again after an edit made since the last verify", async () => {
+    const s = session(
+      scripted([
+        call("bash", { command: "true" }),
+        { text: "Done." },
+        call("verify", { checks: [{ requirement: "it works", command: "true" }, { requirement: "the folder is there", command: "test -d ." }] }),
+        { text: "Done." },
+        call("verify", { checks: [{ requirement: "the folder is there", command: "test -d ." }] }),
+        call("write", { path: "late.txt", content: "x\n" }),
+        call("bash", { command: "cat late.txt" }),
+        { text: "Done." },
+        call("verify", { checks: [{ requirement: "late.txt is there", command: "test -f late.txt" }] }),
+        { text: "Done, checked." },
+      ]),
+      128_000,
+      { finalCheck: true },
+    );
+    const result = await s.run("Make late.txt.");
+    assert.equal(result.status, "done");
+    const [, unchecked, stale, ...more] = asked(s);
+    assert.match(unchecked!, /^1 of your checks checked nothing \(a command that can't fail, or one that didn't run\): "it works"\./);
+    assert.match(stale!, /^You changed late\.txt after your last verify/);
+    assert.equal(more.length, 0);
+    assert.deepEqual(result.checks, { passed: 1, failed: [], unchecked: [], current: true });
+  });
+
+  it("lets the run end after three rounds, with what failed in its result", async () => {
+    const s = session(
+      scripted([call("bash", { command: "true" }), { text: "Done." }, call("verify", { checks: [{ requirement: "x is 2", command: "test 1 = 2" }] }), { text: "Done." }]),
+      128_000,
+      { finalCheck: true },
+    );
+    const result = await s.run("Make x 2.");
+    assert.equal(result.status, "done");
+    assert.equal(result.counters.gate_rounds, 3);
+    assert.deepEqual(result.checks, { passed: 0, failed: ["x is 2"], unchecked: [], current: true });
   });
 
   it("doesn't ask when it is off, when nothing was done, or when little time or few turns are left", async () => {
