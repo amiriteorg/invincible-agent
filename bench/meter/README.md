@@ -61,19 +61,22 @@ it holds the spend caps for every paid run.
 ## Installing it on Ultra
 
 `install-ultra.sh` is the root step, for the operator to read and run (`NODE=… CHECKOUT=… sh install-ultra.sh`).
-- **Node and code:** `NODE` and the proxy's files in `CHECKOUT` must be root's all the way up: the file, and every
-  folder above it, root's and writable by no one else. A root-owned file in a folder another user can write (`/tmp`,
-  a home) could be swapped between the check and its use, so it is refused. `NODE` is checked before it is run even
-  once. A clone made by root, say under `/root/invincible-bench/`, and a node there, pass.
-- **The commit:** the proxy's files must be as `CHECKOUT`'s commit has them, so `/opt/invmeter/COMMIT` names exactly
-  what is installed.
+- **Node:** `NODE` must be root's all the way up: the file, and every folder above it, root's and writable by no one
+  else. A root-owned file in a folder another user can write (`/tmp`, a home) could be swapped between the check and
+  its use, so it is refused. `NODE` is checked before it is run even once.
+- **The checkout:** `CHECKOUT` must be root's throughout. That covers every folder above it, and every file and folder
+  in it, each root's and writable by no one else. A clone or a `git archive` that root made, say under
+  `/root/invincible-bench/`, passes.
+- **The commit:** from a git checkout, the proxy's files must be as its commit has them. From a `git archive`, which
+  has no `.git`, set `COMMIT` to the full commit it was archived from. Either way, `/opt/invmeter/COMMIT` names what is
+  installed.
 - **Install:** it installs `NODE` and the proxy's code (`proxy.ts`, plus IA's `models.ts` and `credentials.ts`)
   into `/opt/invmeter`, root's.
 - **User:** it creates `invmeter`.
 - **Config:** it writes `/etc/invmeter/meter.json` (0640 root:invmeter), so invmeter can read the config but can't
   change it. Root never writes into a folder invmeter owns.
-- **Unit:** it installs `invmeter.service`, with a `LoadCredential=` line for each key in `/root/invincible-bench/keys/`
-  that is there.
+- **Unit:** it installs `invmeter.service` from the unit's text in the script itself, never from the checkout. It adds
+  a `LoadCredential=` line for each key in `/root/invincible-bench/keys/` that is there.
 - **Sandbox:** the unit runs as `User=invmeter` with `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`,
   `PrivateTmp`, an empty `CapabilityBoundingSet`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, and write
   access to its own state folder only.

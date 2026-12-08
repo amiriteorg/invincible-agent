@@ -311,13 +311,27 @@ describe("the metering proxy", () => {
     assert.ok(Math.abs(Number(closed.json.spentUsd) - want) < 1e-12, `${String(closed.json.spentUsd)} for ${want}`);
   });
 
+  /** The install step (bench/meter/install-ultra.sh) and the unit text it writes, from its own heredocs. */
+  const installStep = (): { script: string; unit: string } => {
+    const script = readFileSync(join(ROOT, "bench", "meter", "install-ultra.sh"), "utf8");
+    return { script, unit: [...script.matchAll(/<<'UNIT'\n([\s\S]*?)\nUNIT\n/g)].map((m) => m[1]!).join("\n") };
+  };
+
   it("12: runs under systemd as its own user, with its keys by LoadCredential and a sandbox", () => {
-    const unit = readFileSync(join(ROOT, "bench", "meter", "invmeter.service"), "utf8");
+    const { script, unit } = installStep();
     for (const line of ["User=invmeter", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "CapabilityBoundingSet=", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6", "RuntimeDirectoryMode=0700", "StateDirectory=invmeter", "UMask=0077"]) {
       assert.ok(unit.split("\n").includes(line), line);
     }
     assert.match(unit, /^ExecStart=\/opt\/invmeter\/bin\/node \/opt\/invmeter\/app\/bench\/meter\/proxy\.ts --config \/etc\/invmeter\/meter\.json$/m);
-    assert.match(unit, /^LoadCredential=deepseek:\/root\/invincible-bench\/keys\/deepseek$/m);
+    assert.ok(script.includes(`have "$k" && printf 'LoadCredential=%s:%s/%s\\n' "$k" "$KEYS" "$k"`), "a LoadCredential line for each key there is");
+  });
+
+  it("N3: writes the unit from the install step's own text, and installs nothing from a checkout that isn't root's throughout", () => {
+    const { script, unit } = installStep();
+    assert.match(unit, /^\[Service\]$/m, "the unit's text is in the install step");
+    assert.ok(!script.includes("$CHECKOUT/bench/meter/invmeter.service"), "the unit is never read from the checkout");
+    assert.ok(!existsSync(join(ROOT, "bench", "meter", "invmeter.service")), "no second copy of the unit to drift from the first");
+    assert.ok(script.includes(`find "$CHECKOUT" \\( ! -user root -o \\( ! -type l -perm /022 \\) \\) -print -quit`), "every file and folder in the checkout is root's and writable by no one else");
   });
 
   it("carries a whole Invincible-agent run, which never sees the provider's key", async () => {
