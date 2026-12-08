@@ -688,8 +688,13 @@ INVBENCH_BLOCK_BENCHMARK=1 INVBENCH_NONINTERACTIVE=1 INVBENCH_INSTALL_CACHE=1 \
   those fields.
 - **A stopped run.** A reply at another speed or service tier than the standard one stops the run: 502,
   then 403 for every later request.
-- **After a cap or a stop.** The batch's remaining trials fail at their first request. Stop the batch
-  then (`bench/meter.sh --help`: SIGTERM to its Harbor process, by PID).
+- **After a cap, a stop or a restart.** `bench/meter.sh run` stops the batch itself. Every 30 s it asks
+  the proxy about its run (`GET /runs`: open runs by name, with no tokens). It stops the batch once
+  the proxy has stopped the run, refused one of its requests for the run's cap or the day's, or no
+  longer has the run (a restart). Otherwise the trials left would only fail at their first request.
+  - **How it stops:** SIGTERM to the batch's Harbor, the child of its `run.sh`. `run.sh` then records
+    what ran, and the run is closed.
+  - **By hand:** SIGTERM or Ctrl-C to `meter.sh` stops a batch the same way.
 - **Balance guard.** It doesn't run through the proxy, because the rig holds no key to read the
   balance with.
 - **The network.** Keep `invbench-meter-net` while invmeter runs, since the proxy is bound to its
