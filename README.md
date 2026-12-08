@@ -186,7 +186,8 @@ model call.
 `stop_nudges`, `gate_rounds`, `verify_calls`, `repeated_calls`, `compactions`, `context_overflows`. And the way the model chose to change files, by
 call: `edits_with_edit`, `edits_with_write`, `edits_with_patch` (`apply_patch`, `*** Begin Patch` format),
 `edits_with_diff` (`apply_patch` with a unified diff) and `edits_with_patch_in_bash` (`apply_patch` typed into `bash`).
-And `reasoning_chars_replayed`: the reasoning sent back to a Chat Completions endpoint, in characters, summed over
+And `syntax_errors_after_edit`: the times an edit's result said a file it changed doesn't parse ("Syntax after edits",
+below). And `reasoning_chars_replayed`: the reasoning sent back to a Chat Completions endpoint, in characters, summed over
 requests. Reasoning that came as `reasoning_content` (DeepSeek's thinking mode, and others like it) goes back with every
 assistant turn, tool calls or not, as DeepSeek's docs require when a request carries tools, so each request pays for
 it again as input.
@@ -416,6 +417,14 @@ What it does about the ways open models fail, each counted in `counters`:
   stalling.
 - **Odd replies:** a reply cut off by the output limit is continued; an empty or garbled one is retried, then nudged;
   a `max_tokens` the endpoint refuses is lowered to what it allows.
+- **Syntax after edits:** when `write`, `edit` or `apply_patch` changes a Python, JSON, JavaScript or shell file, the
+  file is parsed, not run. The parsers: `python3`'s `compile()`, `JSON.parse`, `node --check`, and `bash -n` or `sh -n`
+  as its first line says.
+  - **What the result says:** when the call left the file not parsing, with the line. It says so again while the file
+    still doesn't parse, and says when it parses again.
+  - **What isn't blamed on the call:** a file that didn't parse before it, such as a template, JSX in a `.js` file or
+    another dialect.
+  - **What isn't checked:** a new `.js` file, `tsconfig.json`-style files with comments, and other languages.
 - **No early stop:** a model that stops with plan steps open, or with changed files it never ran anything to check,
   is asked to finish or say why it can't (twice at most, and only after more work).
 - **Budget:** every tool result ends with the turns and time left.

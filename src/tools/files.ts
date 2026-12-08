@@ -4,6 +4,7 @@ import { writesMaskedSecret } from "../util/secrets.ts";
 import { formatInt, numberLines, plural } from "../util/text.ts";
 import { applyEdit, snippetAround } from "./edit-apply.ts";
 import { checkAccess, isDirectory, notFound, resolvePath, type ResolvedPath } from "./paths.ts";
+import { syntaxAfterEdit } from "./syntax.ts";
 import { fail, ok, type Tool, type ToolContext, type ToolResult } from "./types.ts";
 
 export const READ_LINES = 2000;
@@ -294,10 +295,11 @@ export const writeTool: Tool = {
       return fail(`${path.display} could not be written: ${(error as Error).message}`, { errorKind: "write_failed" });
     }
     noteEdit(ctx, path.display);
+    const syntax = await syntaxAfterEdit(ctx, path.display, before, content);
     const lines = content === "" ? 0 : content.split("\n").length - (content.endsWith("\n") ? 1 : 0);
     const size = `${plural(lines, "line")}, ${plural(Buffer.byteLength(content), "byte")}`;
     const what = before === null ? `Created ${path.display} (${size})` : `Replaced ${path.display} (${size}; it had ${plural(before.split("\n").length - (before.endsWith("\n") ? 1 : 0), "line")})`;
-    return ok(`${what}${note}.`, { diff, locations: [{ path: path.abs }] });
+    return ok(`${what}${note}.${syntax ? `\n${syntax.note}` : ""}`, { diff, locations: [{ path: path.abs }], ...(syntax?.broken ? { syntaxErrors: 1 } : {}) });
   },
 };
 
@@ -391,11 +393,13 @@ export const editTool: Tool = {
       return fail(`${path.display} could not be written: ${(error as Error).message}`, { errorKind: "write_failed" });
     }
     noteEdit(ctx, path.display);
+    const syntax = await syntaxAfterEdit(ctx, path.display, before, applied.text);
     const at = applied.lines;
     const where = `${plural(applied.count, "replacement")} at line${at.length === 1 ? "" : "s"} ${at.slice(0, 12).join(", ")}${at.length > 12 ? ", …" : ""}`;
-    return ok(`Edited ${path.display}: ${where}${applied.how ? ` (${applied.how})` : ""}.\n${snippetAround(applied.text, at[0]!, applied.size)}`, {
+    return ok(`Edited ${path.display}: ${where}${applied.how ? ` (${applied.how})` : ""}.\n${snippetAround(applied.text, at[0]!, applied.size)}${syntax ? `\n${syntax.note}` : ""}`, {
       diff,
       locations: [{ path: path.abs, line: at[0]! }],
+      ...(syntax?.broken ? { syntaxErrors: 1 } : {}),
     });
   },
 };

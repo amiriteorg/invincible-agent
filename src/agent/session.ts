@@ -809,6 +809,7 @@ export class AgentSession {
       this.errorKinds[kind] = (this.errorKinds[kind] ?? 0) + 1;
     }
     if (name === "verify") c.verify_calls++;
+    if (result.syntaxErrors) c.syntax_errors_after_edit += result.syntaxErrors;
     // Credentials masked before anything sees them, the cut below included (it could leave half of one).
     const mask = this.options.maskSecrets;
     if (mask) {

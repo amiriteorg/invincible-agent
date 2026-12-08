@@ -317,6 +317,33 @@ describe("headless runs", () => {
     }
   });
 
+  it("says in an edit's result that it left a file that doesn't parse, and counts it in final (syntax_errors_after_edit)", async () => {
+    const work = join(dir.path, "syntax-after-edit");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    writeFileSync(join(work, "calc.py"), "def add(a, b):\n    return a + b\n");
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "edit", arguments: { path: "calc.py", old_string: "return a + b", new_string: "return a +" } }] },
+      (req) => {
+        assert.match(lastToolResult(req), /Syntax check: calc\.py no longer parses \(python3 [^)]*\): line 2/);
+        return { toolCalls: [{ name: "edit", arguments: { path: "calc.py", old_string: "return a +", new_string: "return a + b" } }] };
+      },
+      (req) => {
+        assert.match(lastToolResult(req), /Syntax check: calc\.py parses again\./);
+        return { toolCalls: [{ name: "bash", arguments: { command: 'python3 -c "import calc"' } }] };
+      },
+      { text: "Done." },
+    ]);
+    try {
+      const run = await runCli(["-p", "Fix calc.py.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
+      const c = counters(run.events);
+      assert.equal(c.syntax_errors_after_edit, 1);
+      assert.equal(c.tool_errors, 0, "an edit that leaves a file not parsing is still made: not a tool error");
+    } finally {
+      await model.close();
+    }
+  });
+
   it("stops at the turn limit with exit code 1", async () => {
     const work = join(dir.path, "turns");
     await import("node:fs").then((fs) => fs.mkdirSync(work));
