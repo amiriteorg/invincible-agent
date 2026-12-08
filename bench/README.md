@@ -677,6 +677,10 @@ INVBENCH_BLOCK_BENCHMARK=1 INVBENCH_NONINTERACTIVE=1 INVBENCH_INSTALL_CACHE=1 \
   bench/meter.sh run --cap 5 --label neon-aa1 gemini/models/gemini-4-neon --task regex-log --task overfull-hbox
 ```
 
+**Plans.** A measurement agreed before it runs is kept as a script in [`plans/`](plans/README.md),
+with its arms, tasks and settings. By default the script only does a dry run. It starts the paid batches
+only with `--run`.
+
 **Limits.**
 - **Costs.** The rig's own spend gate prices only models in `prices.json` (DeepSeek's); it estimates
   others from agent time. The proxy's cap is the hard stop. Past it the proxy answers 402, and the
