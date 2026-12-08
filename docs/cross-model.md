@@ -4,10 +4,21 @@ Design for review, 8 Dec 2026, against main `8bc2071`. It covers A (measure per 
 C (verification on by default for cheap profiles) and D (advisor and cascade) follow in the order at the end.
 Nothing here is built yet.
 
-**Goal:** Invincible-agent should work well on every major model family and get the most out of the cheaper
-ones, with Opus 5.5 as the reference. The families are Anthropic, OpenAI, Google's Gemini, DeepSeek, Kimi, Qwen,
-GLM, MiniMax and Mistral. IA's behaviour for a family changes only after a measurement on that family says it
-should.
+**Goal:** Invincible-agent should work well across model families and get the most out of the cheaper models,
+with Opus 5.5 as the reference. IA's behaviour for a family changes only after a measurement on that family says
+it should.
+
+**In scope now** (the owner, 8 Dec):
+
+| Family | Model | Role |
+|---|---|---|
+| Gemini | `models/gemini-4-neon` | measured |
+| DeepSeek | `deepseek-flash` | measured |
+| Anthropic | `claude-opus-5-5` | the ceiling |
+| Anthropic | `claude-sonnet-5-5`, `claude-haiku-5-5` | data points |
+
+Gemini is reached with a Google AI Studio API key only: never a subscription's sign-in, and never Gemini CLI's
+OAuth. OpenAI, Mistral, Kimi, Qwen, GLM, MiniMax and any third-party host come later; that is not decided.
 
 ## A. Measure per model
 
@@ -75,13 +86,12 @@ list price in `src/providers/models.ts`, the same tokens come to:
 |---|---|
 | deepseek-flash | $0.77, measured |
 | Haiku 5.5 | about $5 |
-| GLM-4.6 | about $7 |
-| Kimi K2 | about $9 |
 | Sonnet 5.5 | about $15 |
 | Opus 5.5 | about $30 |
 
-Other models take more or fewer turns, so read these as within a factor of 2. Gemini, OpenAI, Qwen, MiniMax and
-Mistral have no price in that table yet.
+Other models take more or fewer turns, so read these as within a factor of 2. Gemini 4 Neon has no price in
+that table yet. Its price goes in from Google's price page before its first run, so the per-run cap can work
+(A5).
 
 **Cost of the traps.** 13 traps × 3 runs cost an estimated $0.2 on deepseek-flash and $8 on Opus 5.5.
 
@@ -111,62 +121,77 @@ No profile delta in B lands for a family before its report exists.
 
 ### A5. Paid runs: route, keys and budget
 
-These are the owner's decisions of 8 Dec.
+These are the owner's and the orchestrator's decisions of 8 Dec.
 
-**Route.** Direct provider keys, with no gateway. OpenAI models are opened for these evals only.
+**Route.** Direct keys, with no gateway, to three hosts:
 
 | Family | Host | Format |
 |---|---|---|
-| Anthropic | Anthropic API (first-party) | Messages, as today |
-| OpenAI | OpenAI API (first-party) | Chat Completions; the Responses API if its reasoning models need it to keep reasoning across turns (to check) |
-| Gemini | Google AI Studio (first-party) | its OpenAI-compatible endpoint first (to confirm) |
-| Mistral | Mistral API (first-party) | OpenAI-compatible (to confirm) |
-| Kimi, Qwen, GLM, MiniMax | DeepInfra | OpenAI-compatible |
-| DeepSeek | DeepSeek API (first-party) | as today |
+| Gemini | Google AI Studio, with an API key | its OpenAI-compatible endpoint first; the native API if thought signatures need it (below) |
+| DeepSeek | DeepSeek API | as today |
+| Anthropic | Anthropic API | Messages, as today |
 
-The rig knows one provider, DeepSeek, so a case per host in `run.sh` is the rig's work before the TB2 subset can
-run on other families.
+Every other family and host comes later, and that is not decided. The rig knows one provider, DeepSeek, so
+cases for AI Studio and Anthropic in `run.sh` are the rig's work before the TB2 subset can run on them.
 
-**Host, model and precision per run.**
-- Each arm names its host and model id.
-- On DeepInfra, an arm also names the precision the host lists for that model, since hosts can serve quantized
-  weights.
-- The report prints these beside every row.
-- When comparing against Opus 5.5, a row is marked if it came from a third-party host and its model also has a
-  first-party endpoint, as Kimi, Qwen, GLM and MiniMax do.
+**Each run records its host, endpoint and model id,** and the report prints them beside every row. If
+third-party hosts come in later:
+- each arm also records the precision the host serves;
+- such rows are marked against Opus 5.5 wherever the model has a first-party endpoint.
 
-**Keys.** There is one root-owned file per host, mode 600, in `/root/invincible-bench/keys/` beside DeepSeek's.
-Only the metering proxy below reads them. IA and the runner never hold a key, whether in argv, environment or
-files.
+**Gemini's thought signatures.** In multi-turn tool use, Gemini returns thought signatures that must go back with
+the next request. If IA drops them, Gemini scores low for a harness reason. IA's Chat Completions path was written
+for DeepSeek's `reasoning_content`, so whether it carries them back is the first thing to check. Before the first
+Gemini row:
+- a golden request on the fake model checks that IA sends them back;
+- one trap (named-check: run, fix, run again) spans several tool turns, and its Gemini rows are read for this;
+- the report says which endpoint each Gemini row used.
 
-**The metering proxy** runs on 127.0.0.1, as root, during paid windows. The runner and IA run as `invbuild`.
-- IA is pointed at `http://127.0.0.1:<port>/<host>/` with a dummy key and a run id. The proxy adds the real key
-  and forwards the request unchanged.
-- It reads the provider's own token counts from each response and prices them, so the day's total is the
-  providers' counts, not IA's.
-- For each request it logs the time, run, host, model, status, tokens and cost, but never headers or bodies.
-- **Why not pass the key in IA's environment, as the rig does:** IA's shell runs as the same user, and a
-  same-user process can read the agent's environment from `/proc`. The proxy keeps every key out of the agent's
-  reach.
+**Keys.** On Ultra, `/root/invincible-bench/keys/` holds `deepseek`, `gemini` and `anthropic`, plus `gemini-2`, a
+spare Gemini key used only if the first fails.
+- All are mode 600 and owned by root.
+- Each answered a free models call; `models/gemini-4-neon` answers on both Gemini keys.
+- IA and the runner never hold a key, whether in argv, environment or files.
+
+**The metering proxy holds the keys.**
+- **Its own user:** it runs as a dedicated system user, `invmeter`, which owns 0600 copies of the keys it needs,
+  installed as a root step. It parses untrusted upstream responses, so it gets no more privilege than that.
+- **Per-run tokens:** Ultra is shared with other tenants and their sandboxes, so loopback is no trust boundary.
+  Each run gets a random token, which IA uses as its API key. The proxy accepts a token only while that run's
+  reservation is open, and refuses it once the run ends.
+- **Forwarding:** it swaps the token for the real key and forwards the request unchanged.
+- **Counting:** it reads the provider's own token counts from each response and prices them. That count is the
+  day's total.
+- **Logging:** for each request it logs the time, run, host, endpoint, model, status, tokens and cost. It never
+  logs headers, bodies or keys.
+- **From a task's container** (the TB2 subset runs IA inside one), 127.0.0.1 is the container's own loopback. The
+  proxy therefore also listens on the host's address on the task network. The rig gives the container that
+  address as a hostname, through `extra_hosts`, as blocked runs already do for the filter. The per-run token is
+  the gate there too.
+- **Why a proxy:** passing the key in IA's environment, as the rig does, leaves it readable from `/proc` by IA's
+  shell, which runs as the same user.
 
 **Budget: $40 a day (UTC) across all providers, enforced three ways:**
 1. **Per run:** each run's cap goes to IA as `--max-budget-usd`, so no request starts whose worst case could
    cross it. The runner gives IA the model's price when IA's table lacks it; otherwise IA stops at once, because
    a ceiling can't be held on an unknown cost.
-2. **Per day:** before a run starts, the runner reserves its cap. The run starts only if the day's spend, plus
-   what's reserved, plus this cap stays under $40. When the run ends, its reservation becomes its actual cost.
+2. **Per day:** before a run starts, its cap is reserved, and the run's token is issued with that reservation.
+   The run starts only if the day's spend, plus what's reserved, plus this cap stays under $40. When the run ends,
+   its reservation becomes its actual cost.
 3. **Hard stop:** once the day's total reaches $40, the proxy refuses every request with HTTP 402, whatever is
    calling, and the runner stops its queue.
 
-**The providers' own accounts.**
-- DeepSeek's balance can be read with its key; the rig does so (`invbench.balance`).
-- Anthropic's and OpenAI's usage reports need an admin key, and AI Studio's billing can't be read with an API key
-  (both to confirm).
-- Without those, the daily total is the proxy's count of each provider's reported usage, checked against each
-  console by hand.
+**The day's total is the proxy's count** of provider-reported tokens at list price. This was decided on 8 Dec:
+- **No admin keys:** an Anthropic Admin API key can create and revoke keys and manage members, far more than a
+  usage number needs.
+- **Consoles:** the owner checks them by hand when wanted.
+- **DeepSeek:** its balance read stays as it is.
 
-**Until the keys arrive,** everything is built and tested on the fake model, which also stands in for the
-proxy's upstream in tests. Paid runs are DeepSeek only, in quiet windows.
+**Who runs what:**
+- Paid runs go to the orchestrator as scripts it reads and runs; Ultra stays read-only for this work.
+- They run only in quiet windows, never during the TB2 repeats (Tuesday to Thursday this week).
+- Everything is built and tested on the fake model first. In tests, the fake model also stands in for the
+  proxy's upstream.
 
 ## B. Model profiles
 
@@ -228,11 +253,16 @@ These are what to try first, not decisions. Each one becomes a delta in B4.
 
 | Family | Try first | Already there |
 |---|---|---|
-| Anthropic | str_replace edits and Bash only; effort raised for the plan and the final check | thinking, efforts, cache breakpoints |
-| OpenAI | apply_patch and `shell` only; the Responses API if reasoning needs it | apply_patch, `reasoning_effort` |
-| Gemini | Gemini CLI's tool names and shapes; its context cache for long prefixes | the OpenAI-compatible path |
+| Gemini | Gemini's thought signatures carried back (A5); Gemini CLI's tool names and shapes; its context cache for long prefixes | the OpenAI-compatible path |
 | DeepSeek | today's set (the baseline we have measured); thinking per phase | thinking toggle, prices with peak hours |
-| Kimi, Qwen, GLM, MiniMax | each family's own coding-CLI habits, to read from their sources before choosing | text-call recovery, Kimi and GLM prices |
+| Anthropic | str_replace edits and Bash only; effort raised for the plan and the final check | thinking, efforts, cache breakpoints |
+
+Future work, not in scope now:
+
+| Family | Try first | Already there |
+|---|---|---|
+| OpenAI | apply_patch and `shell` only; the Responses API if its reasoning needs it | apply_patch, `reasoning_effort` |
+| Kimi, Qwen, GLM, MiniMax | each family's own coding-CLI habits, read from their sources before choosing | text-call recovery, Kimi and GLM prices |
 | Mistral | the same | text-call recovery |
 
 ### B4. How a delta lands
@@ -253,4 +283,4 @@ Prompt deltas go through the same steps; none is tuned by taste.
 3. **Profiles tuned family by family** against the matrix.
 4. **D, the advisor and cascade:** its own arm in the matrix, measured by cost per success.
 
-Paid runs are DeepSeek only, in quiet windows, until the owner answers on keys and budget.
+Paid runs go to the orchestrator as scripts. They run in quiet windows, never during the TB2 repeats.
