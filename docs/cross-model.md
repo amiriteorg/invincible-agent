@@ -109,15 +109,64 @@ For each model and instrument, the report gives:
 
 No profile delta in B lands for a family before its report exists.
 
-### A5. What A needs
+### A5. Paid runs: route, keys and budget
 
-- **IA has to reach each family.** Today it speaks OpenAI Chat Completions and Anthropic Messages.
-  - Kimi, Qwen and GLM have OpenAI- and Anthropic-compatible endpoints (bench/README.md, "Adding a provider").
-  - Gemini, MiniMax and Mistral have OpenAI-compatible ones (to confirm when added).
-  - OpenAI's reasoning models may need the Responses API to carry reasoning across turns. That needs checking
-    before its profile.
-- **The rig knows one provider, DeepSeek.** A case per family in `run.sh` is the rig's work.
-- **Keys and budget come from the owner.** Until then, runs are DeepSeek only, in quiet windows.
+These are the owner's decisions of 8 Dec.
+
+**Route.** Direct provider keys, with no gateway. OpenAI models are opened for these evals only.
+
+| Family | Host | Format |
+|---|---|---|
+| Anthropic | Anthropic API (first-party) | Messages, as today |
+| OpenAI | OpenAI API (first-party) | Chat Completions; the Responses API if its reasoning models need it to keep reasoning across turns (to check) |
+| Gemini | Google AI Studio (first-party) | its OpenAI-compatible endpoint first (to confirm) |
+| Mistral | Mistral API (first-party) | OpenAI-compatible (to confirm) |
+| Kimi, Qwen, GLM, MiniMax | DeepInfra | OpenAI-compatible |
+| DeepSeek | DeepSeek API (first-party) | as today |
+
+The rig knows one provider, DeepSeek, so a case per host in `run.sh` is the rig's work before the TB2 subset can
+run on other families.
+
+**Host, model and precision per run.**
+- Each arm names its host and model id.
+- On DeepInfra, an arm also names the precision the host lists for that model, since hosts can serve quantized
+  weights.
+- The report prints these beside every row.
+- When comparing against Opus 5.5, a row is marked if it came from a third-party host and its model also has a
+  first-party endpoint, as Kimi, Qwen, GLM and MiniMax do.
+
+**Keys.** There is one root-owned file per host, mode 600, in `/root/invincible-bench/keys/` beside DeepSeek's.
+Only the metering proxy below reads them. IA and the runner never hold a key, whether in argv, environment or
+files.
+
+**The metering proxy** runs on 127.0.0.1, as root, during paid windows. The runner and IA run as `invbuild`.
+- IA is pointed at `http://127.0.0.1:<port>/<host>/` with a dummy key and a run id. The proxy adds the real key
+  and forwards the request unchanged.
+- It reads the provider's own token counts from each response and prices them, so the day's total is the
+  providers' counts, not IA's.
+- For each request it logs the time, run, host, model, status, tokens and cost, but never headers or bodies.
+- **Why not pass the key in IA's environment, as the rig does:** IA's shell runs as the same user, and a
+  same-user process can read the agent's environment from `/proc`. The proxy keeps every key out of the agent's
+  reach.
+
+**Budget: $40 a day (UTC) across all providers, enforced three ways:**
+1. **Per run:** each run's cap goes to IA as `--max-budget-usd`, so no request starts whose worst case could
+   cross it. The runner gives IA the model's price when IA's table lacks it; otherwise IA stops at once, because
+   a ceiling can't be held on an unknown cost.
+2. **Per day:** before a run starts, the runner reserves its cap. The run starts only if the day's spend, plus
+   what's reserved, plus this cap stays under $40. When the run ends, its reservation becomes its actual cost.
+3. **Hard stop:** once the day's total reaches $40, the proxy refuses every request with HTTP 402, whatever is
+   calling, and the runner stops its queue.
+
+**The providers' own accounts.**
+- DeepSeek's balance can be read with its key; the rig does so (`invbench.balance`).
+- Anthropic's and OpenAI's usage reports need an admin key, and AI Studio's billing can't be read with an API key
+  (both to confirm).
+- Without those, the daily total is the proxy's count of each provider's reported usage, checked against each
+  console by hand.
+
+**Until the keys arrive,** everything is built and tested on the fake model, which also stands in for the
+proxy's upstream in tests. Paid runs are DeepSeek only, in quiet windows.
 
 ## B. Model profiles
 
