@@ -1,6 +1,6 @@
 {
  "body": {
-  "max_tokens": 32000,
+  "max_tokens": 64000,
   "messages": [
    {
     "content": "sha256:311911a96597d4f0",
