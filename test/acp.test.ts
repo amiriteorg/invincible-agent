@@ -3,7 +3,7 @@
  * client, with a scripted model behind it.
  */
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -307,6 +307,42 @@ describe("ACP", () => {
         assert.equal((await agent.request("session/prompt", { sessionId: strict.sessionId, prompt: [{ type: "text", text: "Clean up." }] })).stopReason, "end_turn", h.stderr());
         assert.equal(h.permissions.at(-1)!.toolCall.title, "Run rm -r build2 (destructive: rm -r)", "accept-edits asks for the whole set");
         assert.ok(existsSync(join(work, "build2")));
+        if (model.errors.length) throw model.errors[0];
+      });
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("asks before a commit that would add the API key, in auto too, with no 'allow all', never showing the key", async () => {
+    const work = join(dir.path, "secret-commit");
+    mkdirSync(work);
+    for (const args of [["init", "-q"], ["config", "user.email", "test@example.com"], ["config", "user.name", "Test"], ["config", "commit.gpgsign", "false"], ["config", "core.hooksPath", ".git/no-hooks"]]) {
+      execFileSync("git", args, { cwd: work });
+    }
+    const key = testEnv().FAKE_KEY!;
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "write", arguments: { path: "client.cfg", content: `key = ${key}\n` } }] },
+      { toolCalls: [{ name: "bash", arguments: { command: "git add -A && git commit -qm config" } }] },
+      (req) => {
+        assert.match(lastToolResult(req), /^Not run: this would commit what looks like a credential:/);
+        return { text: "Left it." };
+      },
+    ]);
+    try {
+      await withAgent(model, { decide: () => "reject_once" }, async (agent, h) => {
+        const { sessionId, modes } = await agent.request("session/new", { cwd: work, mcpServers: [] });
+        assert.equal(modes?.currentModeId, "auto");
+        const result = await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Commit the config." }] });
+        assert.equal(result.stopReason, "end_turn", h.stderr());
+        assert.deepEqual(
+          h.permissions.map((p) => p.toolCall.title),
+          ["Run git add -A && git commit -qm config (it would commit what looks like a credential: client.cfg:1, a key from the environment)"],
+          "auto asks about this one",
+        );
+        assert.equal(h.permissions[0]!.options.map((o) => o.kind).join(), "allow_once,reject_once", "no 'allow all'");
+        assert.ok(!JSON.stringify(h.permissions).includes(key), "the key isn't in the request");
+        assert.equal(execFileSync("git", ["rev-list", "--all", "--count"], { cwd: work, encoding: "utf8" }).trim(), "0", "nothing committed");
         if (model.errors.length) throw model.errors[0];
       });
     } finally {
@@ -1037,15 +1073,20 @@ describe("ACP", () => {
         assert.equal(userText(req).at(-1), "/initialize the database", "not one of the commands: sent as it is");
         return { text: "Initialized." };
       },
-      // The first /compact: its summary fails.
+      // The first /compact: its summary fails, on the cached prefix and then in a summarizer's request.
+      { status: 400, body: JSON.stringify({ error: { message: "summary refused (fake)" } }) },
       { status: 400, body: JSON.stringify({ error: { message: "summary refused (fake)" } }) },
       (req) => {
-        assert.equal(req.body.tools, undefined, "the summary's request has no tools");
-        const [system, user] = openAIMessages(req);
-        assert.equal(system!.content, SUMMARY_SYSTEM);
-        assert.match(String(user!.content), /One bug, in a\.ts\./, "what came before the last reply is summarized");
-        assert.doesNotMatch(String(user!.content), /Initialized\./, "the last reply isn't: it is kept");
-        assert.match(String(user!.content), /keep the file names/, "and the summary keeps what the user asked");
+        // The second, on the cached prefix: the conversation before the last reply as it was sent, then the ask.
+        assert.ok(Array.isArray(req.body.tools) && req.body.tools.length > 0, "the tools, as every request of the conversation has them");
+        const messages = openAIMessages(req);
+        assert.notEqual(messages[0]!.content, SUMMARY_SYSTEM, "the conversation's own system prompt");
+        const users = userText(req);
+        assert.match(users[0]!, /^Review /);
+        assert.equal(users[1], "/initialize the database");
+        assert.ok(messages.some((m) => m.role === "assistant" && m.content === "One bug, in a.ts."), "what came before the last reply is summarized");
+        assert.ok(!messages.some((m) => m.content === "Initialized."), "the last reply isn't: it is kept");
+        assert.match(users.at(-1)!, /^The conversation so far is about to be compacted[\s\S]*keep the file names/, "and the summary keeps what the user asked");
         return { text: "SUMMARY: a review found one bug, in a.ts.", usage: { input: 90_000, output: 100 } };
       },
       (req) => {

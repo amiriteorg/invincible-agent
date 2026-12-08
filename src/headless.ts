@@ -11,7 +11,7 @@ import { mcpTools } from "./mcp/tools.ts";
 import { FanOut, JsonLines, Pretty, Transcript, type EventSink } from "./agent/events.ts";
 import { AgentSession, usageTotals, type RunResult } from "./agent/session.ts";
 import { findInstructions } from "./agent/instructions.ts";
-import { knownSecrets, secretMasker } from "./util/secrets.ts";
+import { knownSecrets, secretFinder, secretMasker } from "./util/secrets.ts";
 import { createProvider } from "./providers/index.ts";
 import { emptyUsage } from "./providers/types.ts";
 import { defaultTools } from "./tools/index.ts";
@@ -24,10 +24,13 @@ import { reasoningRecord } from "./providers/reasoning.ts";
 import { preview } from "./util/text.ts";
 import { VERSION } from "./version.ts";
 
-/** Headless runs allow everything inside the working directory, and outside it only with --allow-outside. */
+/**
+ * Headless runs allow everything inside the working directory, and outside it only with --allow-outside. Not a
+ * commit or push that would send out what looks like a credential: with no one to ask, that is refused.
+ */
 export const headlessPermissions: PermissionGate = {
   async ask(kind) {
-    return kind !== "outside";
+    return kind !== "outside" && kind !== "secret";
   },
 };
 
@@ -111,6 +114,8 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     ...(config.blockRules.length ? { blockRules: config.blockRules } : {}),
     // Off by default here: a task may need to see or move a key it is given (INVINCIBLE_AGENT_MASK_SECRETS=on masks).
     ...(config.maskSecrets === true ? { maskSecrets: secretMasker(knownSecrets(config.apiKey, config.hiddenEnv)) } : {}),
+    // Whether masked or not: a commit or push that would send out a credential is refused.
+    findSecrets: secretFinder(knownSecrets(config.apiKey, config.hiddenEnv)),
     sink,
   });
   sink.emit({ type: "system", prompt: session.system, tools: tools.specs() });

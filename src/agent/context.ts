@@ -124,12 +124,20 @@ export function pruneToolResults(messages: ChatMessage[], keep: number): { prune
   return { pruned, saved };
 }
 
-/** The history as text for the summarizer, each part cut short, the whole at most `maxChars`. */
+/** How the message an earlier compaction left (its requests and its summary) begins. */
+export const COMPACTED = "[The conversation so far was compacted";
+
+/**
+ * The history as text for the summarizer, each part cut short, the whole at most `maxChars`. An earlier compaction's
+ * message isn't cut on its own: its summary is the only record of what came before it.
+ */
 export function renderTranscript(messages: readonly ChatMessage[], maxChars: number): string {
   const parts: string[] = [];
   for (const m of messages) {
-    if (m.role === "user") parts.push(`USER:\n${truncateMiddle(m.content, 6000).text}${m.images?.length ? `\n[${m.images.length === 1 ? "1 image attached" : `${m.images.length} images attached`}]` : ""}`);
-    else if (m.role === "assistant") {
+    if (m.role === "user") {
+      const text = m.content.startsWith(COMPACTED) ? m.content : truncateMiddle(m.content, 6000).text;
+      parts.push(`USER:\n${text}${m.images?.length ? `\n[${m.images.length === 1 ? "1 image attached" : `${m.images.length} images attached`}]` : ""}`);
+    } else if (m.role === "assistant") {
       const lines: string[] = [];
       if (m.content.trim()) lines.push(`ASSISTANT:\n${truncateMiddle(m.content, 4000).text}`);
       for (const c of m.toolCalls ?? []) lines.push(`CALL ${c.name} ${truncateMiddle(c.arguments, 800).text}`);
