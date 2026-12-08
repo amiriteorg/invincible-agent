@@ -580,16 +580,51 @@ export class Meter {
 
   /**
    * Opens a run with its cap, and, with dayCapUsd, a cap for each UTC day too: then it can stay open across days, and
-   * what it could reserve today is the less of its cap and its day cap. The instance's day cap must hold that.
+   * what it could reserve today is the less of its cap and what its day cap leaves. Its day starts from what the ledger
+   * shows its name spent today, so a run reopened (after a restart, say) stays within its day cap; a day spent in full
+   * opens, and refuses until the next. The instance's day cap must hold what it could reserve today.
    */
   openRun(run: string, capUsd: number, upstreams: string[] | null, dayCapUsd: number | null = null): { token: string } | { refused: string } {
     if (!(Number.isFinite(capUsd) && capUsd > 0)) return { refused: "a run needs a cap above 0" };
     if (dayCapUsd !== null && !(Number.isFinite(dayCapUsd) && dayCapUsd > 0)) return { refused: "a run's day cap must be above 0" };
-    if (this.committed() + (dayCapUsd === null ? capUsd : Math.min(capUsd, dayCapUsd)) > this.config.dayCapUsd + 1e-12) return { refused: "the day's cap can't hold that run" };
+    this.rollDay();
+    const name = capped(run);
+    const spentToday = dayCapUsd === null ? 0 : this.ledgerDaySpend(name);
+    const today = dayCapUsd === null ? capUsd : Math.min(capUsd, Math.max(0, dayCapUsd - spentToday));
+    if (this.committed() + today > this.config.dayCapUsd + 1e-12) return { refused: "the day's cap can't hold that run" };
     const token = `meter-${randomBytes(24).toString("hex")}`;
-    this.runs.set(token, { run: capped(run), token, capUsd, spentUsd: 0, reservedUsd: 0, inFlight: 0, requests: 0, upstreams, open: true, drained: null, active: new Set(), stopped: false, refused: { runCap: 0, dayCap: 0 }, dayCapUsd, day: this.day, daySpentUsd: 0, dayReservedUsd: 0 });
-    this.ledger({ kind: "open", run: capped(run), usd: capUsd, ...(dayCapUsd === null ? {} : { dayUsd: dayCapUsd }) });
+    this.runs.set(token, { run: name, token, capUsd, spentUsd: 0, reservedUsd: 0, inFlight: 0, requests: 0, upstreams, open: true, drained: null, active: new Set(), stopped: false, refused: { runCap: 0, dayCap: 0 }, dayCapUsd, day: this.day, daySpentUsd: spentToday, dayReservedUsd: 0 });
+    this.ledger({ kind: "open", run: name, usd: capUsd, ...(dayCapUsd === null ? {} : { dayUsd: dayCapUsd, daySpentUsd: spentToday }) });
     return { token };
+  }
+
+  /**
+   * What the ledger shows a run's name spent today (UTC), counted as loadLedger counts the instance's day: each spend
+   * line of today, and each reservation of today with no spend line (under way when the proxy stopped, or still under
+   * way) at its worst.
+   */
+  private ledgerDaySpend(run: string): number {
+    if (!existsSync(this.ledgerPath)) return 0;
+    const unsettled = new Map<string, number>();
+    let total = 0;
+    for (const line of readFileSync(this.ledgerPath, "utf8").split("\n")) {
+      if (!line.startsWith("{")) continue;
+      let e: { kind?: string; id?: string; run?: string; day?: string; usd?: number };
+      try {
+        e = JSON.parse(line);
+      } catch {
+        continue; // a torn line
+      }
+      if (e.run !== run || !Number.isFinite(e.usd)) continue;
+      if (e.kind === "reserve" && e.id) {
+        if (e.day === this.day) unsettled.set(e.id, e.usd!);
+      } else if (e.kind === "spend") {
+        if (e.id) unsettled.delete(e.id);
+        if (e.day === this.day) total += e.usd!;
+      }
+    }
+    for (const usd of unsettled.values()) total += usd;
+    return total;
   }
 
   /**
