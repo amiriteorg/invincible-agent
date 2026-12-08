@@ -623,10 +623,77 @@ GPU sandbox account (Harbor supports Modal and Daytona with `-e`); the adapters 
 
 ## Adding a provider
 
-`run.sh` knows one provider so far, DeepSeek. To add Kimi, Qwen or GLM, add a case to the provider
+`run.sh` holds keys for one provider, DeepSeek. To add Kimi, Qwen or GLM, add a case to the provider
 block in `run.sh` (key file, the variable Harbor reads it from, the OpenAI-compatible and
 Anthropic-compatible base URLs from that provider's docs), its prices to `prices.json`, and check
-the routing with `--dry-run`. `dsh` stays DeepSeek-only.
+the routing with `--dry-run`. `dsh` stays DeepSeek-only. Gemini and Claude are reached only through
+the metering proxy (next section), where the proxy holds the keys.
+
+## Paid runs through the metering proxy
+
+Invincible-agent's cross-model runs (`docs/cross-model.md`) send every model request through the
+metering proxy, `invmeter.service` (`bench/meter/` in the repository). The proxy holds the providers'
+keys and the spend caps, so neither the agent nor this rig ever holds a key.
+
+| Model | Provider endpoint (the proxy's upstream) |
+|---|---|
+| `gemini/models/gemini-4-neon` | AI Studio's OpenAI-compatible `…/v1beta/openai/chat/completions` (`gemini`) |
+| `anthropic/claude-opus-5-5` (Sonnet, Haiku) | Anthropic's Messages, `https://api.anthropic.com/v1/messages` (`anthropic`) |
+| `deepseek/deepseek-flash` | `https://api.deepseek.com/chat/completions` (`deepseek`), for parity: the same model also runs directly |
+
+**Route.**
+- **The network.** A task container joins the rig's meter network, `invbench-meter-net`
+  (172.31.242.0/24, through `compose/meter.yaml`). The proxy listens on the host's address there,
+  `172.31.242.1:8787`, set with `TASK_NET_ADDR` in the proxy's install step.
+- **The hostnames.** In the container, each provider's own hostname resolves to that address, so
+  Invincible-agent's base URL keeps the provider's host: `http://api.anthropic.com:8787/anthropic`.
+- **Why.** What Invincible-agent decides by host is then as it is against the provider: images,
+  Anthropic's thinking blocks, its reasoning checks. The proxy routes by the path's first part and
+  ignores the host. The values live in `invbench/model_route.py`.
+
+**Tokens.**
+- Only root opens a run, on the proxy's control socket.
+- `bench/meter.sh run` opens one run per batch with its cap, limited to the model's upstream.
+- It hands the run's token to `run.sh` in `INVBENCH_METER_TOKEN`, and closes the run when the batch
+  ends, however it ends.
+- The token reaches the task container as the agent's key. Through the proxy, `run.sh`:
+  - never reads a key file;
+  - clears every provider-key variable;
+  - gives Harbor the token by name (`--api-key-name`).
+- No provider key and nothing of the proxy's (`/run/invmeter`) reaches a container.
+
+**Records.**
+- `invbench-run.json` and the summary give the run's route (`model_route`).
+- Each trial records its own route, its host, endpoint and model, in
+  `agent_result.metadata.model_route`.
+  - A trial whose endpoint isn't the run's route fails before the agent starts.
+  - Any trial off the route is listed (`trials_off_route`).
+- When the run closes, the proxy's count (requests, spend) goes into `meter-run.json` and the summary.
+
+```sh
+bench/meter.sh net      # once, before `systemctl start invmeter`: the network the proxy listens on
+bench/meter.sh check    # the route, without a token: the network, the proxy, a container reaching it by hostname
+INVBENCH_BLOCK_BENCHMARK=1 INVBENCH_NONINTERACTIVE=1 INVBENCH_INSTALL_CACHE=1 \
+  bench/meter.sh run --cap 5 --label neon-aa1 gemini/models/gemini-4-neon --task regex-log --task overfull-hbox
+```
+
+**Limits.**
+- **Costs.** The rig's own spend gate prices only models in `prices.json` (DeepSeek's); it estimates
+  others from agent time. The proxy's cap is the hard stop. Past it the proxy answers 402, and the
+  trial fails with that error.
+- **Request fields.** The proxy passes only the top-level fields of Invincible-agent's golden requests
+  (`test/golden/requests`), and no `anthropic-beta` header. So Invincible-agent runs with its defaults,
+  as the adapter starts it. `--temperature`, `--thinking` or `--effort` would be refused (400) until
+  the golden requests carry them. `test/bench-meter-route.test.ts` checks that each route sends only
+  those fields.
+- **A stopped run.** A reply at another speed or service tier than the standard one stops the run: 502,
+  then 403 for every later request.
+- **After a cap or a stop.** The batch's remaining trials fail at their first request. Stop the batch
+  then (`bench/meter.sh --help`: SIGTERM to its Harbor process, by PID).
+- **Balance guard.** It doesn't run through the proxy, because the rig holds no key to read the
+  balance with.
+- **The network.** Keep `invbench-meter-net` while invmeter runs, since the proxy is bound to its
+  address. To remove it, stop invmeter first, then `docker network rm invbench-meter-net`.
 
 ## Tests
 
