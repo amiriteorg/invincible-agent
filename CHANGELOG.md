@@ -20,6 +20,8 @@
 - Before `bash` runs a command that commits or pushes, what it could send out is searched for credentials: the run's
   own keys, and tokens of a well-known format. A headless run refuses such a command, naming the file and the line,
   never the value. ACP asks each time, with no "allow all". Counted in `tool_errors_by` as `bash:secret`.
+- After a compaction, the history names the files changed so far with the file tools, and says to read a file again
+  before editing it: the summary may not hold what is in it now.
 - ACP gains a `plan` mode: only reading runs, and edits and other commands are refused without a question. The model
   is told it is planning, and the user switches the mode to have the plan carried out. `--mode plan` starts there.
 
