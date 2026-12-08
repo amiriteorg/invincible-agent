@@ -294,6 +294,29 @@ describe("headless runs", () => {
     }
   });
 
+  it("says in final which tools failed and how, by tool and kind", async () => {
+    const work = join(dir.path, "error-kinds");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    writeFileSync(join(work, "a.txt"), "one\ntwo\n");
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "bash", arguments: { command: "test -f missing.txt" } }] },
+      { toolCalls: [{ name: "bash", arguments: { command: "no-such-command-here" } }] },
+      { toolCalls: [{ name: "bash", arguments: { command: "echo 'unclosed" } }] },
+      { toolCalls: [{ name: "edit", arguments: { path: "a.txt", old_string: "three", new_string: "3" } }] },
+      { toolCalls: [{ name: "read", arguments: { path: "nope.txt" } }] },
+      { toolCalls: [{ name: "bash", arguments: { command: "true" } }] },
+      { text: "Done." },
+    ]);
+    try {
+      const run = await runCli(["-p", "Try things.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      const f = final(run.events);
+      assert.equal((f.counters as Record<string, number>).tool_errors, 5);
+      assert.deepEqual(f.tool_errors_by, { "bash:exit": 1, "bash:command_not_found": 1, "bash:shell_syntax": 1, "edit:no_match": 1, "read:not_found": 1 });
+    } finally {
+      await model.close();
+    }
+  });
+
   it("stops at the turn limit with exit code 1", async () => {
     const work = join(dir.path, "turns");
     await import("node:fs").then((fs) => fs.mkdirSync(work));

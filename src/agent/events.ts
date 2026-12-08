@@ -164,6 +164,8 @@ export type AgentEvent =
       cost_usd: number | null;
       cost_source: string;
       counters: Counters;
+      /** Failed tool calls by tool and kind ("bash:exit", "edit:no_match" …), most first. */
+      tool_errors_by: Record<string, number>;
       /** The last verify, or null when the run never called it. */
       checks: CheckSummary | null;
       elapsed_ms: number;

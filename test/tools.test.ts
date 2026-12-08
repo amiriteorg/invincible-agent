@@ -295,5 +295,6 @@ describe("verify", () => {
     assert.match(slow.content, /^1\. FAIL \(timed out after 1 s\): slow$/m);
     const none = await call("verify", { checks: [] }, context());
     assert.equal(none.isError, true);
+    assert.equal(none.errorKind, "bad_args", "counted by kind, as every tool's failures are");
   });
 });

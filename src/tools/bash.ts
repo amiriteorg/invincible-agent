@@ -97,6 +97,20 @@ function format(result: CommandResult, ctx: ToolContext, timeoutS: number, maxTi
   return lines.join("\n");
 }
 
+/**
+ * How a command failed, for the count of tool errors by kind: a timeout, too much output, cancelled, killed by a signal,
+ * a command not found (127), a shell syntax error (2, as a quoting slip gives), or another non-zero exit.
+ */
+function commandFailure(result: CommandResult): string {
+  if (result.timedOut) return "timeout";
+  if (result.flooded) return "flooded";
+  if (result.cancelled) return "cancelled";
+  if (result.exitCode === null) return "signal";
+  if (result.exitCode === 127) return "command_not_found";
+  if (result.exitCode === 2 && /syntax error|unexpected EOF|unterminated quoted string/i.test(result.output)) return "shell_syntax";
+  return "exit";
+}
+
 export function bashTools(options: BashToolOptions = {}): Tool[] {
   const defaultTimeoutS = options.defaultTimeoutS ?? 120;
   const maxTimeoutS = Math.max(defaultTimeoutS, options.maxTimeoutS ?? 3600);
@@ -199,16 +213,16 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
     title: (args) => `Run ${preview(String(args.command ?? ""), 80)}`,
     async run(args, ctx) {
       const command = String(args.command);
-      if (!command.trim()) return fail("The command is empty.");
+      if (!command.trim()) return fail("The command is empty.", { errorKind: "empty" });
       // With secrets masked, a placeholder the model holds would go into a file (sed -i, a heredoc) in place of the value.
       const masked = ctx.masksSecrets ? writesMaskedSecret(command) : null;
-      if (masked) return fail(masked);
+      if (masked) return fail(masked, { errorKind: "masked_secret" });
       // apply_patch typed as a command, as models trained on Codex-style edits run it: there's no such program, so the
       // agent applies the patch itself, asking about each file as an edit.
       const patch = patchInCommand(command);
       if (patch) return applyPatch(patch.text, ctx, patch.cd ? resolve(ctx.shell.cwd, patch.cd) : ctx.shell.cwd);
       const rule = blockedBy(command, ctx.blockRules ?? []);
-      if (rule) return fail(blockedNote(rule));
+      if (rule) return fail(blockedNote(rule), { errorKind: "blocked" });
       // A command that can only read, inside the working directory: accept-edits mode runs it without asking. One that
       // destroys what can't be got back: ACP asks first, in auto only when it reaches past the session's folder.
       const readOnly = readsOnly(command) && (ctx.allowOutside || insideRoot(command, ctx.shell.cwd, ctx.root));
@@ -221,7 +235,7 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
         ...(readOnly ? { readOnly } : {}),
         ...(danger ? { destructive: danger } : {}),
       });
-      if (!allowed) return fail("The user declined to run this command. Don't run it again; choose another approach or explain what you need.");
+      if (!allowed) return fail("The user declined to run this command. Don't run it again; choose another approach or explain what you need.", { errorKind: "declined" });
       // The record keeps every destructive command run, asked about or not.
       if (danger) ctx.onNotice?.("destructive", destroyedNote(danger, command));
       if (args.run_in_background === true) {
@@ -242,7 +256,7 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
       let timeoutS = typeof args.timeout === "number" ? args.timeout : defaultTimeoutS;
       const left = secondsLeft(ctx);
       if (left !== null) {
-        if (left <= 0) return fail("There is no time left in this run to start a command. Finish now with a summary of what was done.");
+        if (left <= 0) return fail("There is no time left in this run to start a command. Finish now with a summary of what was done.", { errorKind: "no_time" });
         timeoutS = Math.max(1, Math.min(timeoutS, Math.floor(left)));
       }
       const wait = timeoutS > foregroundWaitS ? { detachAfterMs: foregroundWaitS * 1000 } : {};
@@ -268,7 +282,8 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
           }
         }
       }
-      return failed ? fail(content, result.exitCode !== null ? { exitCode: result.exitCode } : {}) : ok(content, { exitCode: 0 });
+      if (!failed) return ok(content, { exitCode: 0 });
+      return fail(content, { ...(result.exitCode !== null ? { exitCode: result.exitCode } : {}), errorKind: commandFailure(result) });
     },
   };
 
@@ -300,7 +315,7 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
     title: (args) => `Output of ${String(args.id ?? "?")}`,
     async run(args, ctx) {
       const job = ctx.shell.job(String(args.id));
-      if (!job) return fail(unknownJob(String(args.id), ctx));
+      if (!job) return fail(unknownJob(String(args.id), ctx), { errorKind: "unknown_job" });
       let waitS = typeof args.wait_seconds === "number" ? args.wait_seconds : 0;
       const left = secondsLeft(ctx);
       if (left !== null) waitS = Math.max(0, Math.min(waitS, Math.floor(left)));
@@ -329,7 +344,7 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
     title: (args) => `Stop ${String(args.id ?? "?")}`,
     async run(args, ctx) {
       const job = ctx.shell.job(String(args.id));
-      if (!job) return fail(unknownJob(String(args.id), ctx));
+      if (!job) return fail(unknownJob(String(args.id), ctx), { errorKind: "unknown_job" });
       const wasDone = job.done;
       await ctx.shell.killJob(job);
       job.endShown = true;
@@ -380,8 +395,8 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
     title: (args) => `Verify ${Array.isArray(args.checks) ? args.checks.length : 0} requirement${Array.isArray(args.checks) && args.checks.length === 1 ? "" : "s"}`,
     async run(args, ctx) {
       const checks = (Array.isArray(args.checks) ? args.checks : []) as { requirement?: unknown; command?: unknown; timeout?: unknown }[];
-      if (!checks.length) return fail("Give at least one check: a requirement, and a command that exits 0 only if it holds.");
-      if (checks.length > 30) return fail(`Give at most 30 checks in a call, not ${checks.length}: the requirements that matter most first.`);
+      if (!checks.length) return fail("Give at least one check: a requirement, and a command that exits 0 only if it holds.", { errorKind: "bad_args" });
+      if (checks.length > 30) return fail(`Give at most 30 checks in a call, not ${checks.length}: the requirements that matter most first.`, { errorKind: "bad_args" });
       const lines: string[] = [];
       let passed = 0;
       const failed: string[] = [];

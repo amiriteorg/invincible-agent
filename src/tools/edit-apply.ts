@@ -21,9 +21,11 @@ export interface EditApplied {
 export interface EditRefused {
   ok: false;
   error: string;
+  /** no_match: old_string isn't in the file; ambiguous: it is there more than once; bad_args: nothing to do. */
+  kind: "no_match" | "ambiguous" | "bad_args";
 }
 
-const refuse = (error: string): EditRefused => ({ ok: false, error });
+const refuse = (error: string, kind: EditRefused["kind"]): EditRefused => ({ ok: false, error, kind });
 
 /** A line as compared when nothing matches exactly. */
 export function plainLine(line: string): string {
@@ -66,6 +68,7 @@ function manyPlaces(text: string, starts: number[], loosely: boolean): EditRefus
   const where = starts.slice(0, 10).map((s) => lineAt(text, s));
   return refuse(
     `old_string ${loosely ? "(compared ignoring whitespace) " : ""}is in the file ${starts.length} times, at lines ${where.join(", ")}${starts.length > 10 ? ", …" : ""}. Include more of the surrounding lines so it is found once, or set replace_all to change every one.`,
+    "ambiguous",
   );
 }
 
@@ -178,8 +181,8 @@ export function closestLines(text: string, old: string): string {
 }
 
 export function applyEdit(text: string, oldString: string, newString: string, replaceAll = false): EditApplied | EditRefused {
-  if (oldString === "") return refuse("old_string is empty. To create a file, or replace all of it, use write.");
-  if (oldString === newString) return refuse("old_string and new_string are the same: nothing would change.");
+  if (oldString === "") return refuse("old_string is empty. To create a file, or replace all of it, use write.", "bad_args");
+  if (oldString === newString) return refuse("old_string and new_string are the same: nothing would change.", "bad_args");
   // A file whose lines end in CRLF keeps them.
   const crlf = text.includes("\r\n");
   const toFile = (s: string): string => (crlf ? s.replace(/\r?\n/g, "\r\n") : s);
@@ -211,6 +214,7 @@ export function applyEdit(text: string, oldString: string, newString: string, re
   const near = closestLines(text, old);
   return refuse(
     `old_string was not found in the file${done}.${near ? `\nThe lines most like it:\n${near}\n` : " "}Read the file again and copy old_string exactly as it is there, without the line numbers read shows.`,
+    "no_match",
   );
 }
 

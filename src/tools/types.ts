@@ -111,6 +111,8 @@ export interface ToolResult {
   /** One diff for each file a call changed, when it changed several (apply_patch). */
   diffs?: { path: string; oldText: string | null; newText: string }[];
   locations?: { path: string; line?: number }[];
+  /** A failed call, by kind (exit, timeout, no_match …), for the run's count of tool errors by tool and kind. */
+  errorKind?: string;
 }
 
 export interface Tool {
