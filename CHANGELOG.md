@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- The done-gate: before a headless run that used tools ends, the task is quoted back, and its checkable requirements
+  go to a new tool, `verify`, each as a command that exits 0 only if it holds. The harness runs them. The run may end
+  once a `verify` made after that request, and after the last file change, passes every check (it asks three times at
+  most). A check that can't fail (`true`, `exit 0`, an `echo` on its own) counts as unchecked. `final` gains `checks`,
+  and the counters `gate_rounds` and `verify_calls`.
+- `final` gains `tool_errors_by`: failed tool calls by tool and kind (`bash:exit`, `bash:shell_syntax`,
+  `edit:no_match`, …).
+
 ## 0.2.0
 
 The first release on npm, as `invincible-agent`. 0.1.0 was never published.
