@@ -257,16 +257,6 @@ describe("the command line", () => {
     assert.equal(resolveConfig({ model: "m", "base-url": "http://localhost:1" }, { INVINCIBLE_AGENT_BASH_TIMEOUT: "0.4" }).bashTimeoutS, 1, "never below a second");
   });
 
-  it("for ACP, records a model or base URL that isn't set instead of failing, and leaves the model's own checks till one is", () => {
-    const acp = { allowUnset: true };
-    assert.deepEqual(resolveConfig({}, {}, acp).unset, ["INVINCIBLE_AGENT_MODEL"], "no model: the URL it needs isn't known yet");
-    assert.deepEqual(resolveConfig({ model: "deepseek-flash" }, {}, acp).unset, ["INVINCIBLE_AGENT_BASE_URL"]);
-    assert.deepEqual(resolveConfig({ model: "claude-opus-5-5" }, {}, acp).unset, []);
-    assert.doesNotThrow(() => resolveConfig({ "max-budget-usd": "1" }, {}, acp), "a price waits for the model");
-    assert.throws(() => resolveConfig({ "max-budget-usd": "0" }, {}, acp), /--max-budget-usd must be a number above 0/, "a wrong value still fails");
-    assert.throws(() => resolveConfig({}, {}), /No model/, "a headless run still fails at once");
-  });
-
   it("hides every key variable it knows from the shell, unless passed through by name", () => {
     const env = { MY_KEY: "secret-0123456789", ANTHROPIC_API_KEY: "ak-0123456789", OPENAI_API_KEY: "ok-0123456789" };
     const plain = resolveConfig({ model: "m", "base-url": "https://api.deepseek.com", "api-key-env": "MY_KEY" }, env);
@@ -320,6 +310,17 @@ describe("the command line", () => {
     assert.equal(blank.apiKey, undefined);
     assert.match(blank.warnings.join("\n"), /INVINCIBLE_AGENT_API_KEY/, "the warning names it");
   });
+
+  it("for ACP, records a model or base URL that isn't set instead of failing, and leaves the model's own checks till one is", () => {
+    const acp = { allowUnset: true };
+    assert.deepEqual(resolveConfig({}, {}, acp).unset, ["INVINCIBLE_AGENT_MODEL"], "no model: the URL it needs isn't known yet");
+    assert.deepEqual(resolveConfig({ model: "deepseek-flash" }, {}, acp).unset, ["INVINCIBLE_AGENT_BASE_URL"]);
+    assert.deepEqual(resolveConfig({ model: "claude-opus-5-5" }, {}, acp).unset, []);
+    assert.doesNotThrow(() => resolveConfig({ "max-budget-usd": "1" }, {}, acp), "a price waits for the model");
+    assert.throws(() => resolveConfig({ "max-budget-usd": "0" }, {}, acp), /--max-budget-usd must be a number above 0/, "a wrong value still fails");
+    assert.throws(() => resolveConfig({}, {}), /No model/, "a headless run still fails at once");
+  });
+
 
   const built = join(ROOT, "dist", "cli.js");
   it("runs from the built JavaScript too (the published bin)", { skip: existsSync(built) ? false : "dist/ isn't built: run npm run build" }, () => {
