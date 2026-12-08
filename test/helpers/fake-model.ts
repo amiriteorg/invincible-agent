@@ -10,9 +10,13 @@ export interface FakeCall {
   name: string;
   /** A JSON string (sent as is, malformed or not) or an object. */
   arguments: string | Record<string, unknown>;
+  /** More fields on the call's first delta (OpenAI streams), as Gemini sends a thought signature in `extra_content`. */
+  extra?: Record<string, unknown>;
 }
 
 export interface FakeTurn {
+  /** More fields on the reply's first delta (OpenAI streams), beside its role. */
+  extra?: Record<string, unknown>;
   text?: string;
   reasoning?: string;
   toolCalls?: FakeCall[];
@@ -69,18 +73,18 @@ function openAIEvents(turn: FakeTurn, n: number): string[] {
   const id = `chatcmpl-${n}`;
   const chunk = (delta: Record<string, unknown>, finish: string | null = null): string =>
     JSON.stringify({ id, object: "chat.completion.chunk", model: "fake", choices: [{ index: 0, delta, finish_reason: finish }] });
-  const events = [chunk({ role: "assistant" })];
+  const events = [chunk({ role: "assistant", ...turn.extra })];
   for (const p of pieces(turn.reasoning ?? "", turn.chunk)) events.push(chunk({ reasoning_content: p }));
   for (const p of pieces(turn.text ?? "", turn.chunk)) events.push(chunk({ content: p }));
   (turn.toolCalls ?? []).forEach((call, i) => {
     const callId = call.id ?? `call_${n}_${i}`;
     const index = turn.noIndex ? {} : { index: i };
     if (turn.argsAsObject && typeof call.arguments === "object") {
-      events.push(chunk({ tool_calls: [{ ...index, id: callId, type: "function", function: { name: call.name, arguments: call.arguments } }] }));
+      events.push(chunk({ tool_calls: [{ ...index, id: callId, type: "function", function: { name: call.name, arguments: call.arguments }, ...call.extra }] }));
       return;
     }
     const args = typeof call.arguments === "string" ? call.arguments : JSON.stringify(call.arguments);
-    events.push(chunk({ tool_calls: [{ ...index, id: callId, type: "function", function: { name: call.name, arguments: "" } }] }));
+    events.push(chunk({ tool_calls: [{ ...index, id: callId, type: "function", function: { name: call.name, arguments: "" }, ...call.extra }] }));
     for (const p of pieces(args, turn.chunk)) events.push(chunk({ tool_calls: [{ ...index, ...(turn.noIndex ? { id: callId } : {}), function: { arguments: p } }] }));
   });
   const finish = turn.finish ?? (turn.toolCalls?.length ? "tool_calls" : "stop");

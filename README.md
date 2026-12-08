@@ -179,6 +179,9 @@ And `reasoning_chars_replayed`: the reasoning sent back to a Chat Completions en
 requests. Reasoning that came as `reasoning_content` (DeepSeek's thinking mode, and others like it) goes back with every
 assistant turn, tool calls or not, as DeepSeek's docs require when a request carries tools, so each request pays for
 it again as input.
+Fields a Chat Completions endpoint sends with a tool call, or with its reply, beyond what IA reads go back with them
+unchanged too. Gemini's thought signatures are such fields: Gemini 4 refuses function calling (a 4xx) when they don't
+come back.
 
 **The transcript** (`--transcript`) has every event above plus `system` (the prompt and tools), `model_request` and
 `model_response` (the model's text, reasoning and raw tool calls), each with `seq` and `t_ms`. Given the same model
