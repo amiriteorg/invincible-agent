@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { writesMaskedSecret } from "../util/secrets.ts";
 import { formatDuration, preview } from "../util/text.ts";
 import { blockedBy, blockedNote, destroyedNote, destructive, insideRoot, readsOnly } from "./approval.ts";
+import { goingOut, goingOutRefusal, goingOutTitle } from "./git-secrets.ts";
 import { missingCommands, notFoundHint, notFoundProbe } from "./notfound.ts";
 import { applyPatch } from "./patch.ts";
 import { patchInCommand } from "./patch-apply.ts";
@@ -227,14 +228,20 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
       // destroys what can't be got back: ACP asks first, in auto only when it reaches past the session's folder.
       const readOnly = readsOnly(command) && (ctx.allowOutside || insideRoot(command, ctx.shell.cwd, ctx.root));
       const danger = destructive(command, ctx.shell.cwd, ctx.root);
-      const allowed = await ctx.permissions.ask("command", {
-        toolCallId: ctx.callId,
-        title: `Run ${preview(command, 200)}`,
-        toolKind: "execute",
-        rawInput: args,
-        ...(readOnly ? { readOnly } : {}),
-        ...(danger ? { destructive: danger } : {}),
-      });
+      // A commit or a push that would send out what looks like a credential: asked about each time (ACP), refused
+      // where there is no one to ask (headless). The one question about this command.
+      const secrets = ctx.findSecrets ? await goingOut(command, ctx.shell.cwd, ctx.root, ctx.findSecrets, ctx.signal) : null;
+      const allowed = secrets
+        ? await ctx.permissions.ask("secret", { toolCallId: ctx.callId, title: goingOutTitle(command, secrets), toolKind: "execute", rawInput: args, ...(danger ? { destructive: danger } : {}) })
+        : await ctx.permissions.ask("command", {
+            toolCallId: ctx.callId,
+            title: `Run ${preview(command, 200)}`,
+            toolKind: "execute",
+            rawInput: args,
+            ...(readOnly ? { readOnly } : {}),
+            ...(danger ? { destructive: danger } : {}),
+          });
+      if (!allowed && secrets) return fail(goingOutRefusal(secrets), { errorKind: "secret" });
       if (!allowed) return fail("The user declined to run this command. Don't run it again; choose another approach or explain what you need.", { errorKind: "declined" });
       // The record keeps every destructive command run, asked about or not.
       if (danger) ctx.onNotice?.("destructive", destroyedNote(danger, command));

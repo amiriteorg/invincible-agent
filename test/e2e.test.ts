@@ -2,6 +2,7 @@
  * The CLI end to end, headless, against a scripted model: real tools, a real shell, a temp folder.
  */
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -312,6 +313,40 @@ describe("headless runs", () => {
       const f = final(run.events);
       assert.equal((f.counters as Record<string, number>).tool_errors, 5);
       assert.deepEqual(f.tool_errors_by, { "bash:exit": 1, "bash:command_not_found": 1, "bash:shell_syntax": 1, "edit:no_match": 1, "read:not_found": 1 });
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("refuses a commit that would add the run's API key, never showing it, and counts it in tool_errors_by (bash:secret)", async () => {
+    const work = join(dir.path, "secret-commit");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    for (const args of [["init", "-q"], ["config", "user.email", "test@example.com"], ["config", "user.name", "Test"], ["config", "commit.gpgsign", "false"], ["config", "core.hooksPath", ".git/no-hooks"]]) {
+      execFileSync("git", args, { cwd: work });
+    }
+    const key = testEnv().FAKE_KEY!;
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "write", arguments: { path: "client.cfg", content: `endpoint = local\nkey = ${key}\n` } }] },
+      { toolCalls: [{ name: "bash", arguments: { command: "git add -A && git commit -qm config" } }] },
+      (req) => {
+        const said = lastToolResult(req);
+        assert.match(said, /^Not run: this would commit what looks like a credential:\n- client\.cfg:2: a key from the environment\n/);
+        assert.ok(!said.includes(key), "the key isn't shown");
+        assert.equal(execFileSync("git", ["rev-list", "--all", "--count"], { cwd: work, encoding: "utf8" }).trim(), "0", "nothing committed");
+        return { toolCalls: [{ name: "write", arguments: { path: "client.cfg", content: "endpoint = local\nkey_from = MODEL_API_KEY\n" } }] };
+      },
+      { toolCalls: [{ name: "bash", arguments: { command: "git add -A && git commit -qm config" } }] },
+      (req) => {
+        assert.match(lastToolResult(req), /\[exit code 0\]/, "with the key taken out, the commit goes through");
+        return { text: "Committed the config, with the key read from the environment." };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "Commit the config.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
+      assert.deepEqual(final(run.events).tool_errors_by, { "bash:secret": 1 });
+      assert.equal(execFileSync("git", ["rev-list", "--all", "--count"], { cwd: work, encoding: "utf8" }).trim(), "1");
+      assert.ok(!execFileSync("git", ["show", "HEAD:client.cfg"], { cwd: work, encoding: "utf8" }).includes(key));
     } finally {
       await model.close();
     }

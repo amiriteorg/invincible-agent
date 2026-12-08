@@ -27,6 +27,8 @@ const AWS_SECRET = /(aws_secret_access_key\s*[=:]\s*["']?)[A-Za-z0-9/+]{40}(?![A
 
 const MASKED = "[secret masked:";
 const masked = (kind: string): string => `${MASKED} ${kind}]`;
+/** What a value the agent knows is secret is called, where one is found. */
+const KNOWN_KIND = "a key from the environment";
 
 /**
  * Why a file tool won't write what it was given, or null: some of it holds a masked secret, and writing that would
@@ -46,10 +48,27 @@ export function secretMasker(known: readonly (string | undefined)[]): (text: str
   const values = [...new Set(known.filter((v): v is string => typeof v === "string" && v.length >= 8))].sort((a, b) => b.length - a.length);
   return (text: string): string => {
     let out = text;
-    for (const value of values) if (out.includes(value)) out = out.split(value).join(masked("a key from the environment"));
+    for (const value of values) if (out.includes(value)) out = out.split(value).join(masked(KNOWN_KIND));
     out = out.replace(AWS_SECRET, (_, name: string) => `${name}${masked("AWS secret access key")}`);
     for (const [kind, pattern] of PATTERNS) out = out.replace(pattern, masked(kind));
     return out;
+  };
+}
+
+/**
+ * A function that names the credentials in a text, by kind and never by value: each of `known` (values of 8
+ * characters or more, "a key from the environment"), and tokens of a well-known format (the masker's kinds).
+ */
+export function secretFinder(known: readonly (string | undefined)[]): (text: string) => string[] {
+  const values = [...new Set(known.filter((v): v is string => typeof v === "string" && v.length >= 8))];
+  // Copies without the g flag: test() on a global pattern would carry its position from one text to the next.
+  const once = (p: RegExp): RegExp => new RegExp(p.source, p.flags.replace("g", ""));
+  const tests: (readonly [string, RegExp])[] = [["AWS secret access key", once(AWS_SECRET)], ...PATTERNS.map(([kind, p]) => [kind, once(p)] as const)];
+  return (text: string): string[] => {
+    const kinds = new Set<string>();
+    if (values.some((value) => text.includes(value))) kinds.add(KNOWN_KIND);
+    for (const [kind, pattern] of tests) if (pattern.test(text)) kinds.add(kind);
+    return [...kinds];
   };
 }
 

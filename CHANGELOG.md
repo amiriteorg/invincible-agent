@@ -9,6 +9,9 @@
   and the counters `gate_rounds` and `verify_calls`.
 - `final` gains `tool_errors_by`: failed tool calls by tool and kind (`bash:exit`, `bash:shell_syntax`,
   `edit:no_match`, …).
+- Before `bash` runs a command that commits or pushes, what it could send out is searched for credentials: the run's
+  own keys, and tokens of a well-known format. A headless run refuses such a command, naming the file and the line,
+  never the value. ACP asks each time, with no "allow all". Counted in `tool_errors_by` as `bash:secret`.
 
 ## 0.2.0
 

@@ -3,7 +3,7 @@
  * client, with a scripted model behind it.
  */
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -307,6 +307,42 @@ describe("ACP", () => {
         assert.equal((await agent.request("session/prompt", { sessionId: strict.sessionId, prompt: [{ type: "text", text: "Clean up." }] })).stopReason, "end_turn", h.stderr());
         assert.equal(h.permissions.at(-1)!.toolCall.title, "Run rm -r build2 (destructive: rm -r)", "accept-edits asks for the whole set");
         assert.ok(existsSync(join(work, "build2")));
+        if (model.errors.length) throw model.errors[0];
+      });
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("asks before a commit that would add the API key, in auto too, with no 'allow all', never showing the key", async () => {
+    const work = join(dir.path, "secret-commit");
+    mkdirSync(work);
+    for (const args of [["init", "-q"], ["config", "user.email", "test@example.com"], ["config", "user.name", "Test"], ["config", "commit.gpgsign", "false"], ["config", "core.hooksPath", ".git/no-hooks"]]) {
+      execFileSync("git", args, { cwd: work });
+    }
+    const key = testEnv().FAKE_KEY!;
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "write", arguments: { path: "client.cfg", content: `key = ${key}\n` } }] },
+      { toolCalls: [{ name: "bash", arguments: { command: "git add -A && git commit -qm config" } }] },
+      (req) => {
+        assert.match(lastToolResult(req), /^Not run: this would commit what looks like a credential:/);
+        return { text: "Left it." };
+      },
+    ]);
+    try {
+      await withAgent(model, { decide: () => "reject_once" }, async (agent, h) => {
+        const { sessionId, modes } = await agent.request("session/new", { cwd: work, mcpServers: [] });
+        assert.equal(modes?.currentModeId, "auto");
+        const result = await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Commit the config." }] });
+        assert.equal(result.stopReason, "end_turn", h.stderr());
+        assert.deepEqual(
+          h.permissions.map((p) => p.toolCall.title),
+          ["Run git add -A && git commit -qm config (it would commit what looks like a credential: client.cfg:1, a key from the environment)"],
+          "auto asks about this one",
+        );
+        assert.equal(h.permissions[0]!.options.map((o) => o.kind).join(), "allow_once,reject_once", "no 'allow all'");
+        assert.ok(!JSON.stringify(h.permissions).includes(key), "the key isn't in the request");
+        assert.equal(execFileSync("git", ["rev-list", "--all", "--count"], { cwd: work, encoding: "utf8" }).trim(), "0", "nothing committed");
         if (model.errors.length) throw model.errors[0];
       });
     } finally {
