@@ -56,6 +56,8 @@ export interface MeterConfig {
   prices?: Record<string, Price>;
   /** Requests forwarded at once, over every run (default 8). */
   maxInFlight?: number;
+  /** Requests one run may have under way at once (default 4), so one run can't take every slot. */
+  maxInFlightPerRun?: number;
   /** The largest request body (default 2 MB). */
   maxBodyBytes?: number;
   /** One deadline per request, start to end: its body coming in, the provider's reply, and that reply's delivery to the
@@ -396,6 +398,7 @@ const ERRORS = {
   maxTokens: [400, "meter: the request must give max_tokens, a whole number"],
   noPrice: [400, "meter: that model has no price"],
   busy: [429, "meter: too many requests at once; try again"],
+  runBusy: [429, "meter: this run has too many requests at once; try again"],
   dayCap: [402, "meter: the day's cap is reached"],
   runCap: [402, "meter: this run's cap is reached"],
   unreachable: [502, "meter: the provider could not be reached"],
@@ -598,6 +601,7 @@ export class Meter {
     // The slot comes before the body is read, and one deadline runs from here to the reply's last byte. So a client
     // that sends or reads slowly, or a provider that hangs, holds a slot (and keeps its run from closing) no longer.
     if (this.inFlight >= (this.config.maxInFlight ?? 8)) return fail(res, "busy");
+    if (run.inFlight >= (this.config.maxInFlightPerRun ?? 4)) return fail(res, "runBusy");
     this.inFlight++;
     run.inFlight++;
     const abort = new AbortController();

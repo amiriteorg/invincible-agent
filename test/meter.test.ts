@@ -610,6 +610,19 @@ describe("the metering proxy", () => {
     }
   });
 
+  it("holds a run to 4 slots by default, so one run can't take them all", async () => {
+    const up = await fake("openai", turns(10, { text: "slow", delayMs: 600 }));
+    const m = await startMeter("slots-run", { deep: deep(up.url) }, { maxInFlight: 8 });
+    const a = await open(m.socket, "a", 0.5);
+    const b = await open(m.socket, "b", 0.5);
+    const four = Array.from({ length: 4 }, () => post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${a}` }, chat()));
+    await new Promise((r) => setTimeout(r, 200));
+    const fifth = await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${a}` }, chat());
+    assert.deepEqual([fifth.status, message(fifth)], [429, "meter: this run has too many requests at once; try again"]);
+    assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${b}` }, chat())).status, 200, "another run still gets a slot");
+    for (const r of await Promise.all(four)) assert.equal(r.status, 200);
+  });
+
   it("writes each request's reservation to the ledger before forwarding it, and a restart counts one never settled", async () => {
     let reservedFirst = false;
     let ledgerPath = "";
@@ -696,6 +709,13 @@ describe("the metering proxy", () => {
     assert.ok(unit.split("\n").includes("After=network-online.target docker.service"), "after docker");
     assert.ok(!/^(Wants|Requires|BindsTo)=.*docker/m.test(unit), "docker isn't pulled in");
     assert.ok(unit.split("\n").includes("Restart=no"), "a bind that fails stays failed");
+  });
+
+  it("sets each upstream's worst case per image from its provider's documented maximum: Anthropic 4,784, Gemini 2,240, none on DeepSeek", () => {
+    const { script } = installStep();
+    assert.match(script, /^have deepseek && add '"deepseek": \{[^\n]*"imageTokens": 0\}'$/m);
+    assert.match(script, /^have gemini && add '"gemini": \{[^\n]*"imageTokens": 2240\}'$/m);
+    assert.match(script, /^have anthropic && add '"anthropic": \{[^\n]*"imageTokens": 4784\}'$/m);
   });
 
   it("N3: writes the unit from the install step's own text, and installs nothing from a checkout that isn't root's throughout", () => {

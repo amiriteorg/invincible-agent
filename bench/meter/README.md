@@ -51,9 +51,10 @@ it holds the spend caps for every paid run.
 - **Caps (HTTP 402).** Every request reserves its worst case before it is forwarded, in one synchronous step, so
   requests in parallel can't overshoot a cap.
   - **The worst case:** each byte of the body counts as a prompt token at the dearest input rate (for Anthropic, an
-    hour-long cache write). Each image is added at the most an image costs on that upstream (`imageTokens`, by default
-    4,784, Anthropic's largest), since a small image's base64 can be far fewer bytes than its tokens. Then comes
-    `max_tokens` of output, at the hour's price.
+    hour-long cache write). Each image is added at the most an image costs on that upstream (`imageTokens`), since a
+    small image's base64 can be far fewer bytes than its tokens. The install sets it from each provider's documents:
+    4,784 for Anthropic (its high-resolution tier) and 2,240 for Gemini (Gemini 4's `ultra_high` media resolution), and
+    none for DeepSeek. An upstream without it gets 4,784. Then comes `max_tokens` of output, at the hour's price.
   - **A run** is refused once its spend and reservations would pass its cap.
   - **The day (UTC)** is refused once the day's spend and reservations would pass the day's cap. A run opens only if
     what open runs could still spend leaves room for its cap.
@@ -61,7 +62,8 @@ it holds the spend caps for every paid run.
     (5 minutes at 1.25× input, an hour at 2×). It stays whole when the reply's counts can't be read: a non-number,
     a broken stream, a timeout, the client gone.
 - **Limits.**
-  - **Slots:** at most 8 requests are under way at once, 429 past that. A request takes its slot before its body is
+  - **Slots:** at most 8 requests are under way at once, and 4 for any one run (`maxInFlightPerRun`), so one run can't
+    take them all; 429 past either. A request takes its slot before its body is
     read, so 8 bodies at most are ever in memory, and the unit caps the service at `MemoryMax=1G`.
   - **One deadline per request,** 15 minutes, start to end: its body coming in, the provider's reply, and that reply's
     delivery to the client. Past it, the provider call stops and the reservation is the cost. A client still sending
