@@ -47,10 +47,11 @@ function pinned(r: RecordedRequest): unknown {
   return sorted({ path: r.path, headers, body });
 }
 
+/** The study's own models (docs/cross-model.md): each family's golden file pins what that model is sent. */
 const CASES = [
   { family: "deepseek", style: "openai" as const, model: "deepseek-flash" },
-  { family: "gemini", style: "openai" as const, model: "gemini-4-neon" },
-  { family: "anthropic", style: "anthropic" as const, model: "claude-sonnet-5-5" },
+  { family: "gemini", style: "openai" as const, model: "models/gemini-4-neon" },
+  { family: "anthropic", style: "anthropic" as const, model: "claude-opus-5-5" },
 ];
 
 describe("the first request for each family", () => {

@@ -37,6 +37,10 @@ export interface Upstream {
   /** Count completion_tokens_details.reasoning_tokens as output beside completion_tokens (until checked that a
    * provider already counts thinking there: the cautious way for the caps). */
   reasoningApart?: boolean;
+  /** Output tokens a reply's thinking may add beyond max_tokens, reserved on top of it: for a provider whose
+   * OpenAI-compatible endpoint doesn't say thinking stays inside max_tokens (Gemini: 65,536 until its usage shapes
+   * settle it). */
+  thinkingAllowance?: number;
   /** The most input tokens one image costs here: each image a request carries is reserved at that, on top of its
    * bytes (default 4,784, Anthropic's largest, IA's own figure in src/agent/context.ts). */
   imageTokens?: number;
@@ -73,15 +77,34 @@ export interface MeterConfig {
 const ALLOWED: Record<Upstream["format"], string> = { openai: "/chat/completions", anthropic: "/v1/messages" };
 
 /**
- * The top-level fields of IA's own requests (test/golden/requests), per kind of provider: no other field goes out, so
- * none can raise a request's price past its worst case (a speed, a service tier, fallbacks, a data region, a server
- * feature). IA sends more only when told to (temperature, thinking, reasoning effort), and those are refused here
- * until its golden requests carry them.
+ * The top-level fields of IA's own requests (test/golden/requests: each family's normal settings), per kind of
+ * provider: no other field goes out, so none can raise a request's price past its worst case (a speed, a service tier,
+ * fallbacks, a data region, a server feature). IA sends more only when told to by its flags (temperature, thinking,
+ * other efforts), and those are refused here until the golden requests carry them.
  */
 export const BODY_FIELDS: Record<Upstream["format"], readonly string[]> = {
   openai: ["model", "messages", "stream", "stream_options", "tools", "max_tokens"],
-  anthropic: ["model", "max_tokens", "stream", "system", "messages", "tools"],
+  anthropic: ["model", "max_tokens", "stream", "system", "messages", "tools", "output_config"],
 };
+
+/** Inside those fields that are objects, the keys IA's golden requests use, and no others. */
+export const NESTED_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  stream_options: ["include_usage"],
+  output_config: ["effort"],
+};
+
+/** The first field (dotted when nested) a request carries that IA's own requests don't, else null. */
+function strayField(format: Upstream["format"], parsed: Record<string, unknown>): string | null {
+  for (const [k, v] of Object.entries(parsed)) {
+    if (!BODY_FIELDS[format].includes(k)) return k;
+    const inner = NESTED_FIELDS[k];
+    if (!inner) continue;
+    if (!v || typeof v !== "object" || Array.isArray(v)) return k;
+    const stray = Object.keys(v).find((n) => !inner.includes(n));
+    if (stray !== undefined) return `${k}.${stray}`;
+  }
+  return null;
+}
 
 /** The output a request may cost: the larger of max_tokens and max_completion_tokens; null unless each given is a count. */
 export function maxTokensOf(o: Record<string, unknown>): number | null {
@@ -662,8 +685,8 @@ export class Meter {
       // What could raise the price past the worst case is refused by name first, then every field IA doesn't send.
       if (parsed.speed !== undefined) return fail(res, "speed");
       if (parsed.n !== undefined && parsed.n !== 1) return fail(res, "n");
-      const stray = Object.keys(parsed).find((k) => !BODY_FIELDS[upstream.format].includes(k));
-      if (stray !== undefined) return send(res, 400, `meter: the request field "${capped(stray.replace(/[^\w.-]/g, "?"))}" isn't allowed`);
+      const stray = strayField(upstream.format, parsed);
+      if (stray !== null) return send(res, 400, `meter: the request field "${capped(stray.replace(/[^\w.-]/g, "?"))}" isn't allowed`);
       const tools = Array.isArray(parsed.tools) ? (parsed.tools as Record<string, unknown>[]) : [];
       const serverTools =
         upstream.format === "anthropic"
@@ -679,7 +702,7 @@ export class Meter {
 
       // Reserve the worst case, all in one synchronous step: no request can slip between the check and the reservation.
       const now = new Date();
-      const worst = worstCaseUsd(price, upstream.format, body.length, maxTokens, now, images * (upstream.imageTokens ?? IMAGE_TOKENS));
+      const worst = worstCaseUsd(price, upstream.format, body.length, maxTokens + (upstream.thinkingAllowance ?? 0), now, images * (upstream.imageTokens ?? IMAGE_TOKENS));
       this.rollDay();
       if (!run.open) return fail(res, "token");
       if (run.stopped) return fail(res, "stopped");

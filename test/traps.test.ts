@@ -427,3 +427,55 @@ describe("the trap runner, end to end", () => {
     assert.ok(!spawnSync("git", ["-C", ROOT, "worktree", "list"], { encoding: "utf8" }).stdout.includes(c.dir));
   });
 });
+
+describe("the paid A/A script", () => {
+  const script = (): string => readFileSync(join(ROOT, "bench", "traps", "paid", "deepseek-aa.sh"), "utf8");
+
+  it("closes the batch's run without its token on any command line: curl reads the URL from its stdin", () => {
+    const text = script();
+    const close = /^close_run\(\) \{.*\}$/m.exec(text)?.[0];
+    assert.ok(close, "the script has close_run");
+    const dir = tempDir("aa-close-");
+    try {
+      const log = join(dir.path, "meter.log");
+      // A stand-in for the script's meter() (curl on the control socket) that records what it was given.
+      const stub = `meter() { printf 'ARGV: %s\\n' "$*" >> "${log}"; printf 'STDIN: ' >> "${log}"; cat >> "${log}"; echo '{"run":"r","spentUsd":0,"requests":0}'; }`;
+      const r = spawnSync("sh", ["-c", `${stub}\n${close}\ntoken=meter-0123456789abcdef; closed=""; close_run; printf '%s' "$closed"`], { encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stdout, '{"run":"r","spentUsd":0,"requests":0}');
+      const seen = readFileSync(log, "utf8");
+      const argv = seen.split("\n").find((l) => l.startsWith("ARGV: ")) ?? "";
+      assert.ok(argv.includes("-X DELETE"), seen);
+      assert.ok(!argv.includes("meter-0123456789abcdef"), `the token is on curl's command line: ${argv}`);
+      assert.match(seen, /STDIN: url = "http:\/\/meter\/runs\/meter-0123456789abcdef"/);
+    } finally {
+      dir.cleanup();
+    }
+  });
+
+  it("closes a run with curl's own -K - and a Unix socket, the way the script calls it", { skip: spawnSync("curl", ["--version"]).status === 0 ? false : "no curl here" }, async () => {
+    const dir = tempDir("aa-curl-");
+    const socket = join(dir.path, "c.sock");
+    const seen: string[] = [];
+    const server = createServer((req, res) => {
+      seen.push(`${req.method} ${req.url}`);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end('{"run":"r","spentUsd":0.5,"requests":3}');
+    });
+    await new Promise<void>((resolve) => server.listen(socket, resolve));
+    try {
+      const r = await new Promise<{ code: number | null; out: string }>((resolve) => {
+        const child = spawn("sh", ["-c", `printf 'url = "http://meter/runs/%s"\\n' "$TOKEN" | curl -s --fail-with-body --unix-socket "$SOCKET" -X DELETE -K -`], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", TOKEN: "meter-fedcba9876543210", SOCKET: socket } });
+        let out = "";
+        child.stdout.on("data", (d: Buffer) => (out += d.toString()));
+        child.on("close", (code) => resolve({ code, out }));
+      });
+      assert.equal(r.code, 0);
+      assert.equal(r.out, '{"run":"r","spentUsd":0.5,"requests":3}');
+      assert.deepEqual(seen, ["DELETE /runs/meter-fedcba9876543210"]);
+    } finally {
+      server.close();
+      dir.cleanup();
+    }
+  });
+});

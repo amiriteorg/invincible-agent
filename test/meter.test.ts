@@ -477,9 +477,16 @@ describe("the metering proxy", () => {
     assert.deepEqual([...BODY_FIELDS.openai!].sort(), Object.keys(golden("deepseek")).sort());
     assert.deepEqual([...BODY_FIELDS.openai!].sort(), Object.keys(golden("gemini")).sort());
     assert.deepEqual([...BODY_FIELDS.anthropic!].sort(), Object.keys(golden("anthropic")).sort());
+    const { NESTED_FIELDS } = (await import("../bench/meter/proxy.ts")) as { NESTED_FIELDS?: Record<string, readonly string[]> };
+    assert.ok(NESTED_FIELDS, "the proxy has nested allow lists");
+    const nested: Record<string, Set<string>> = {};
+    for (const family of ["deepseek", "gemini", "anthropic"] as const) {
+      for (const [k, v] of Object.entries(golden(family))) if (v && typeof v === "object" && !Array.isArray(v)) for (const n of Object.keys(v)) (nested[k] ??= new Set()).add(n);
+    }
+    assert.deepEqual(Object.fromEntries(Object.entries(NESTED_FIELDS).map(([k, v]) => [k, [...v].sort()])), Object.fromEntries(Object.entries(nested).map(([k, v]) => [k, [...v].sort()])), "nested keys: exactly the goldens'");
     const up = await fake("openai", turns(4));
     const upA = await fake("anthropic", turns(2));
-    const m = await startMeter("g", { deep: deep(up.url), gem: { ...deep(up.url), models: ["gemini-4-neon"] }, anth: anthUp(upA.url, "claude-sonnet-5-5") }, { dayCapUsd: 10 });
+    const m = await startMeter("g", { deep: deep(up.url), gem: { ...deep(up.url), models: [String(golden("gemini").model)] }, anth: anthUp(upA.url, String(golden("anthropic").model)) }, { dayCapUsd: 10 });
     const token = await open(m.socket, "golden", 5);
     for (const [route, family, headers] of [
       ["deep/chat/completions", "deepseek", { authorization: `Bearer ${token}` }],
@@ -525,6 +532,38 @@ describe("the metering proxy", () => {
     const beta = await post(`${m.base}/anth/v1/messages`, { ...anthAuth, "anthropic-beta": "fast-mode-2026-02-01" }, JSON.stringify({ model: "claude-haiku-5-5", max_tokens: 100, stream: true, messages: [{ role: "user", content: "hi" }] }));
     assert.deepEqual([beta.status, message(beta)], [400, "meter: beta headers aren't allowed"]);
     assert.equal(up.requests.length + upA.requests.length, 0, "nothing reached a provider");
+  });
+
+  it("refuses a nested key IA doesn't send, in output_config or stream_options, by its dotted name", async () => {
+    const up = await fake("openai", turns(3));
+    const upA = await fake("anthropic", turns(3));
+    const m = await startMeter("nest", { deep: deep(up.url), anth: anthUp(upA.url, "claude-opus-5-5") });
+    const token = await open(m.socket, "nested", 0.5);
+    const anth = (extra: Record<string, unknown>): string => JSON.stringify({ model: "claude-opus-5-5", max_tokens: 100, stream: true, messages: [{ role: "user", content: "hi" }], ...extra });
+    const anthAuth = { "x-api-key": token, "anthropic-version": "2023-06-01" };
+    for (const [extra, name] of [
+      [{ output_config: { effort: "high", task_budget: { type: "tokens", total: 20000 } } }, "output_config.task_budget"],
+      [{ output_config: { format: { type: "json_schema" } } }, "output_config.format"],
+      [{ output_config: "high" }, "output_config"],
+    ] as const) {
+      const r = await post(`${m.base}/anth/v1/messages`, anthAuth, anth({ ...extra }));
+      assert.deepEqual([r.status, message(r)], [400, `meter: the request field "${name}" isn't allowed`], JSON.stringify(extra));
+    }
+    const r = await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, JSON.stringify({ ...JSON.parse(chat()), stream_options: { include_usage: true, continuous_usage_stats: true } }));
+    assert.deepEqual([r.status, message(r)], [400, 'meter: the request field "stream_options.continuous_usage_stats" isn\'t allowed']);
+    assert.equal(up.requests.length + upA.requests.length, 0, "nothing reached a provider");
+    assert.equal((await post(`${m.base}/anth/v1/messages`, anthAuth, anth({ output_config: { effort: "high" } }))).status, 200, "IA's own output_config goes");
+  });
+
+  it("reserves a Gemini reply's thinking on top of max_tokens: its upstream's thinkingAllowance", async () => {
+    const up = await fake("openai", turns(2));
+    const m = await startMeter("think", { gem: { ...deep(up.url), models: ["gemini-4-neon"], thinkingAllowance: 65_536 } as Upstream }, { dayCapUsd: 10 });
+    const token = await open(m.socket, "thinking", 5);
+    const body = chat("gemini-4-neon", 1000);
+    assert.equal((await post(`${m.base}/gem/chat/completions`, { authorization: `Bearer ${token}` }, body)).status, 200);
+    const reserved = readFileSync(join(m.config.stateDir, "requests.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { reservedUsd: number }).at(-1)!;
+    const want = worstCaseUsd(PRICES["gemini-4-neon"]!, "openai", Buffer.byteLength(body), 1000 + 65_536, new Date());
+    assert.ok(Math.abs(reserved.reservedUsd - want) < 1e-9, `reserved ${reserved.reservedUsd} for ${want}`);
   });
 
   it("N2: refuses content the provider would fetch itself, a URL or a file, and takes it inline", async () => {
@@ -711,6 +750,12 @@ describe("the metering proxy", () => {
     assert.ok(unit.split("\n").includes("After=network-online.target docker.service"), "after docker");
     assert.ok(!/^(Wants|Requires|BindsTo)=.*docker/m.test(unit), "docker isn't pulled in");
     assert.ok(unit.split("\n").includes("Restart=no"), "a bind that fails stays failed");
+  });
+
+  it("gives the Gemini upstream a thinking allowance of 65,536 tokens over max_tokens, until its usage shapes settle it", () => {
+    const { script } = installStep();
+    assert.match(script, /^have gemini && add '"gemini": \{[^\n]*"thinkingAllowance": 65536[,}]/m);
+    assert.doesNotMatch(script, /^have (deepseek|anthropic) && add [^\n]*thinkingAllowance/m);
   });
 
   it("sets each upstream's worst case per image from its provider's documented maximum: Anthropic 4,784, Gemini 2,240, none on DeepSeek", () => {
