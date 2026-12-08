@@ -83,24 +83,34 @@ node bench/traps/run.ts --config arms.json --reps 3 --concurrency 2 --out /tmp/a
 - With `--day-cap-usd` and `--ledger`, each run reserves its cap against the UTC day's total before it starts and
   settles at its cost after. When the cap would be crossed, no more runs start and the runner exits 3.
 - One runner uses a ledger at a time: its reservations aren't locked against another process.
-- For paid runs on shared hosts, the metering proxy (`bench/meter`) replaces both the key file and the ledger. An arm
-  with `"meter": {"socket": "/run/invmeter/control.sock", "url": "http://127.0.0.1:8787", "upstream": "deepseek"}`
-  and no `keyFile` works like this:
-  - before each run, the runner opens that run on the proxy's control socket, reserving `--run-cap-usd` against the
-    proxy's day cap, and gets a token;
-  - IA gets the token as its key and the proxy's URL plus the upstream as its base URL. `baseUrl` stays the
+- For paid runs on shared hosts, the metering proxy (`bench/meter`) replaces both the key file and the ledger. Only
+  root opens and closes runs on the proxy, so the runner never touches its control socket. An arm with
+  `"meter": {"url": "http://127.0.0.1:8787", "upstream": "deepseek", "tokenEnv": "METER_TOKEN"}` and no `keyFile`
+  works like this:
+  - root opens one run for the whole batch, with the batch's cap, and starts the runner with that run's token in
+    `$METER_TOKEN`;
+  - IA gets the token as its key, and the proxy's URL plus the upstream as its base URL. `baseUrl` stays the
     provider's own, for the record;
-  - after the run, the runner closes it, and the run's cost is the proxy's count of the provider's own usage
-    (`costSource: "meter"`);
-  - when the proxy won't open a run (its day cap), no more runs start, and the runner exits 3.
+  - each run's cost is IA's own count (`costSource: "agent"`). The batch's total is the proxy's count, when root
+    closes the run;
+  - once the proxy refuses a run's request for a cap (its HTTP 402), that run is marked `meterRefused`, no more
+    runs start, and the runner exits 3. The report says the batch stopped early, and lists the runs the proxy cut off
+    apart from every count, since they measure the cap rather than the agent.
 
 **Output.** Each run's folder holds `events.jsonl`, `transcript.jsonl`, `stderr.txt`, `command.json` and
 `run.json`. The out folder holds `results.json` and `results.md`. `--note TEXT` puts a line under the report's title.
 `node bench/traps/run.ts --report DIR` rebuilds the report from `results.json`.
 
-**The first paid run,** `paid/deepseek-aa.sh`, is for the operator to read and run as the runner's user, once the proxy is
-started. It is DeepSeek Flash against itself through the proxy, 13 traps × 3 runs per arm, and the noise floor every
-later A/B is read against. It prints the proxy's day spend before and after.
+**The first paid run,** `paid/deepseek-aa.sh`, is for the operator to read and run as root, once the proxy is started
+(`systemctl start invmeter`).
+- It opens the batch's run on the proxy, capped at `BATCH_CAP` (default $5).
+- It runs the runner as `invbuild` with only the token. That is DeepSeek Flash against itself, 13 traps × 3 runs per
+  arm: the noise floor every later A/B is read against.
+- It closes the run, also on an early exit, and prints the proxy's count for the batch and the day's spend before and
+  after.
+- Root writes only into a fresh folder of its own (the arms file), and changes no file's owner. The results folder
+  (`OUT`, which `invbuild` must be able to make) and git run as `invbuild`. A link planted in a folder `invbuild`
+  owns therefore can't redirect anything root does.
 
 ## Reading the report
 

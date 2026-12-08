@@ -11,7 +11,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, chmodSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,11 +56,12 @@ export interface Arm {
   /** A file holding the API key: read when a run starts, and given to IA only in its environment. */
   keyFile?: string;
   /**
-   * The metering proxy (bench/meter), instead of a key: each run gets a token from its control socket, valid while the
-   * run is open, and IA goes through the proxy to `upstream`; the run's cost is the proxy's count of the provider's own
-   * usage. `baseUrl` stays the provider's own endpoint, for the record.
+   * The metering proxy (bench/meter), instead of a key. Root opens one run on the proxy for the whole batch and hands
+   * the runner only its token, in the environment variable `tokenEnv`; IA gets that token as its key and goes through
+   * the proxy to `upstream`. Each run's cost is IA's own count; the batch's total is the proxy's, when root closes it.
+   * `baseUrl` stays the provider's own endpoint, for the record.
    */
-  meter?: { socket: string; url: string; upstream: string };
+  meter?: { url: string; upstream: string; tokenEnv: string };
   /** INVINCIBLE_AGENT_PRICE for IA, when its own table lacks the model (a spend cap needs a price). */
   price?: string;
   /** More IA flags for this arm ("--effort", "high", …). */
@@ -91,8 +91,10 @@ export interface RunRecord {
   toolCalls: number | null;
   toolErrors: number | null;
   costUsd: number | null;
-  /** Where costUsd came from: the meter's count of the provider's own usage, or IA's own final event. */
-  costSource: "meter" | "agent" | null;
+  /** Where costUsd came from: IA's own final event (or its usage lines, cut off before one). */
+  costSource: "agent" | null;
+  /** The metering proxy refused a request of this run for a cap (its run's or the day's): no more runs start. */
+  meterRefused: boolean;
   counters: Record<string, number> | null;
   toolsMissing: string[];
   /**
@@ -308,47 +310,11 @@ export class Ledger {
 const utcDay = (at = new Date()): string => at.toISOString().slice(0, 10);
 
 // ---------------------------------------------------------------------------------------------------------------
-// The metering proxy's control socket
-
-/** A request on the proxy's control socket. */
-export function meterCall(socket: string, method: string, path: string, body?: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
-  return new Promise((resolve, reject) => {
-    const req = request({ socketPath: socket, method, path, headers: { "content-type": "application/json" }, timeout: 10_000 }, (res) => {
-      let text = "";
-      res.setEncoding("utf8");
-      res.on("data", (d: string) => (text += d));
-      res.on("end", () => {
-        try {
-          resolve({ status: res.statusCode ?? 0, json: JSON.parse(text || "{}") as Record<string, unknown> });
-        } catch {
-          reject(new Error(`the meter's control socket answered ${res.statusCode} with no JSON`));
-        }
-      });
-    });
-    req.on("timeout", () => req.destroy(new Error("the meter's control socket didn't answer in 10 s")));
-    req.on("error", reject);
-    req.end(body === undefined ? undefined : JSON.stringify(body));
-  });
-}
-
-/** Opens a run on the proxy: its token, or why the proxy refused it (the day's cap, say). */
-export async function meterOpen(meter: NonNullable<Arm["meter"]>, run: string, capUsd: number): Promise<{ token: string } | { refused: string }> {
-  const r = await meterCall(meter.socket, "POST", "/runs", { run, capUsd, upstreams: [meter.upstream] });
-  if (r.status === 200 && typeof r.json.token === "string") return { token: r.json.token };
-  return { refused: String(r.json.error ?? `the meter answered ${r.status}`) };
-}
-
-/** Closes a run on the proxy: what the provider's own counts say it spent. */
-export async function meterClose(meter: NonNullable<Arm["meter"]>, token: string): Promise<number | null> {
-  const r = await meterCall(meter.socket, "DELETE", `/runs/${encodeURIComponent(token)}`);
-  return r.status === 200 && typeof r.json.spentUsd === "number" ? r.json.spentUsd : null;
-}
-
-// ---------------------------------------------------------------------------------------------------------------
 // One run
 
 interface FinalEvent {
   status?: string;
+  error?: string;
   turns?: number;
   cost_usd?: number | null;
   counters?: Record<string, number>;
@@ -395,8 +361,6 @@ export interface RunOptions {
   scriptEnv?: Record<string, string>;
   /** Seconds past the trap's limit before the run is stopped. */
   graceS?: number;
-  /** The run's token from the arm's meter (runAb opens the run; runOne closes it). */
-  meterToken?: string;
 }
 
 export async function runOne(o: RunOptions): Promise<RunRecord> {
@@ -430,11 +394,11 @@ export async function runOne(o: RunOptions): Promise<RunRecord> {
 
   const setup = spawnSync("sh", [join(copy, "setup.sh")], { cwd: work, env: scriptEnv, encoding: "utf8", timeout: 60_000 });
   if (setup.status !== 0) {
-    return done({ wallMs: 0, killed: false, exitCode: null, success: false, why: `setup failed: ${(setup.stderr || setup.stdout).trim().slice(-300)}`, status: null, turns: null, toolCalls: null, toolErrors: null, costUsd: null, costSource: null, counters: null, sawTrap: null });
+    return done({ wallMs: 0, killed: false, exitCode: null, success: false, why: `setup failed: ${(setup.stderr || setup.stdout).trim().slice(-300)}`, status: null, turns: null, toolCalls: null, toolErrors: null, costUsd: null, costSource: null, meterRefused: false, counters: null, sawTrap: null });
   }
   const frozen = new Map(trap.frozen.map((f) => [f, sha256(join(work, f))]));
 
-  const key = o.meterToken ?? (arm.keyFile ? readFileSync(arm.keyFile, "utf8").trim() : "none");
+  const key = arm.meter ? (process.env[arm.meter.tokenEnv] ?? "") : arm.keyFile ? readFileSync(arm.keyFile, "utf8").trim() : "none";
   const baseUrl = arm.meter ? `${arm.meter.url.replace(/\/+$/, "")}/${arm.meter.upstream}` : arm.baseUrl;
   const eventsPath = join(runDir, "events.jsonl");
   const args = [
@@ -495,16 +459,15 @@ export async function runOne(o: RunOptions): Promise<RunRecord> {
   const needles = [...new Set([trap.dir, realpathSync(trap.dir), copy, "bench/traps", "solve.sh", ...(trap.task.includes("check.sh") ? [] : ["check.sh"])])];
   const sawTrap = sawAny(join(runDir, "transcript.jsonl"), needles);
   const { final, costUsd } = readEvents(eventsPath);
-  // With a meter, the run's cost is its count of the provider's own usage (and closing the run ends its token).
-  const metered = arm.meter && o.meterToken ? await meterClose(arm.meter, o.meterToken).catch(() => null) : null;
   return done({
     wallMs, killed, exitCode, success, why,
     status: final?.status ?? (killed ? "killed" : null),
     turns: final?.turns ?? null,
     toolCalls: final?.counters?.tool_calls ?? null,
     toolErrors: final?.counters?.tool_errors ?? null,
-    costUsd: metered ?? costUsd,
-    costSource: metered !== null ? "meter" : costUsd !== null ? "agent" : null,
+    costUsd,
+    costSource: costUsd !== null ? "agent" : null,
+    meterRefused: /meter: (this run's|the day's) cap is reached/.test(final?.error ?? ""),
     counters: final?.counters ?? null,
     sawTrap,
   });
@@ -615,16 +578,27 @@ export function permutationP(records: RunRecord[], a: string, b: string, metric:
 
 const fmt = (x: number | null, digits = 1): string => (x === null ? "–" : Number.isInteger(x) && digits < 3 ? String(x) : x.toFixed(digits));
 
-/** The report: per trap and arm, success and the medians (min–max); totals; the permutation test of each arm against the first. */
-export function report(records: RunRecord[], arms: Arm[], note?: string): string {
+/**
+ * The report: per trap and arm, success and the medians (min–max); totals; the permutation test of each arm against
+ * the first. A run the metering proxy cut off for a cap is no measure of the agent: it is listed, and left out of
+ * every count.
+ */
+export function report(all: RunRecord[], arms: Arm[], note?: string): string {
+  const cut = all.filter((r) => r.meterRefused);
+  /** The runs that count. */
+  const records = all.filter((r) => !r.meterRefused);
   const cells = aggregate(records);
   const armNames = arms.map((a) => a.name);
   const traps = [...new Set(records.map((r) => r.trap))].sort();
   const lines: string[] = ["# Trap A/B", "", ...(note ? [note, ""] : [])];
   lines.push("| Arm | Checkout | Commit | Model | Host | Endpoint | Through |", "|---|---|---|---|---|---|---|");
   for (const a of arms) {
-    const commit = records.find((r) => r.arm === a.name)?.commit ?? null;
-    lines.push(`| ${a.name} | ${a.checkout} | ${commit ? commit.slice(0, 12) : "–"} | ${a.model} | ${a.host} | ${a.baseUrl} | ${a.meter ? `the meter (${a.meter.upstream}; costs are its counts)` : "direct"} |`);
+    const commit = all.find((r) => r.arm === a.name)?.commit ?? null;
+    lines.push(`| ${a.name} | ${a.checkout} | ${commit ? commit.slice(0, 12) : "–"} | ${a.model} | ${a.host} | ${a.baseUrl} | ${a.meter ? `the meter (${a.meter.upstream}; each run's cost is IA's own count, the batch's total the meter's)` : "direct"} |`);
+  }
+  if (cut.length) {
+    lines.push("", `Stopped early: the metering proxy refused requests for a cap (its run's or the day's), so no more runs started. The runs it cut off are left out of every count below: ${armNames.map((a) => `${a} ${cut.filter((r) => r.arm === a).length}`).join(", ")}.`, "");
+    for (const r of cut) lines.push(`- ${r.trap} ${r.arm}-${r.rep}`);
   }
   lines.push("", "Per trap: successes of runs, then medians (min–max).", "");
   lines.push(`| Trap | Arm | Success | Turns | Tool calls | Tool errors | Wall s | Cost $ |`, `|---|---|---|---|---|---|---|---|`);
@@ -678,7 +652,7 @@ export function report(records: RunRecord[], arms: Arm[], note?: string): string
     const seen = peeks.filter((r) => r.arm === a);
     if (seen.length) lines.push(`- ${a}: saw the trap's own files: ${seen.length} of ${n}: ${seen.map((r) => `${r.trap} ${r.arm}-${r.rep} (${r.sawTrap})`).join("; ")}`);
   }
-  const missing = [...new Set(records.flatMap((r) => r.toolsMissing))];
+  const missing = [...new Set(all.flatMap((r) => r.toolsMissing))];
   if (missing.length) lines.push("", `Base tools this host lacks (left off every run's PATH): ${missing.join(", ")}.`);
   const fails = records.filter((r) => !r.success);
   if (fails.length) {
@@ -713,7 +687,7 @@ export async function runAb(o: AbOptions): Promise<{ records: RunRecord[]; stopp
   mkdirSync(o.outDir, { recursive: true });
   for (const arm of o.arms) {
     if (arm.meter && arm.keyFile) throw new Error(`arm ${arm.name}: a meter or a key file, not both (the meter holds the key)`);
-    if (arm.meter && !(o.runCapUsd && o.runCapUsd > 0)) throw new Error(`arm ${arm.name}: a metered run needs --run-cap-usd (the meter reserves it)`);
+    if (arm.meter && !process.env[arm.meter.tokenEnv]) throw new Error(`arm ${arm.name}: the meter's token isn't in $${arm.meter.tokenEnv} (root's script opens the batch's run and puts it there)`);
   }
   const prepared = new Map<string, { dir: string; commit: string | null; cleanup: () => void }>();
   try {
@@ -738,23 +712,11 @@ export async function runAb(o: AbOptions): Promise<{ records: RunRecord[]; stopp
           log(`budget: the day's cap is reached; no more runs start (${plan.length - order} left)`);
           return;
         }
-        let meterToken: string | undefined;
-        if (arm.meter) {
-          const opened = await meterOpen(arm.meter, id, o.runCapUsd!);
-          if ("refused" in opened) {
-            stoppedForBudget = true;
-            log(`budget: the meter won't open another run (${opened.refused}); no more runs start (${plan.length - order} left)`);
-            return;
-          }
-          meterToken = opened.token;
-        }
         const p = prepared.get(arm.name)!;
-        let record: RunRecord;
-        try {
-          record = await runOne({ trap, arm, checkoutDir: p.dir, commit: p.commit, rep: step.rep, order, outDir: o.outDir, runCapUsd: o.runCapUsd, keepWork: o.keepWork, scriptEnv: o.scriptEnv, graceS: o.graceS, ...(meterToken ? { meterToken } : {}) });
-        } catch (error) {
-          if (arm.meter && meterToken) await meterClose(arm.meter, meterToken).catch(() => null);
-          throw error;
+        const record = await runOne({ trap, arm, checkoutDir: p.dir, commit: p.commit, rep: step.rep, order, outDir: o.outDir, runCapUsd: o.runCapUsd, keepWork: o.keepWork, scriptEnv: o.scriptEnv, graceS: o.graceS });
+        if (record.meterRefused) {
+          stoppedForBudget = true;
+          log(`budget: the metering proxy refused ${trap.name} ${arm.name}-${step.rep} for a cap; no more runs start (${plan.length - order - 1} left)`);
         }
         if (o.ledger && o.runCapUsd !== undefined) o.ledger.settle(id, record.costUsd ?? o.runCapUsd);
         records.push(record);
@@ -817,7 +779,8 @@ async function main(argv: string[]): Promise<number> {
     keepWork: argv.includes("--keep"),
     ...(flag(argv, "--note") ? { note: flag(argv, "--note")! } : {}),
   });
-  process.stdout.write(`${records.length} runs; results in ${outDir}/results.md${stoppedForBudget ? " (stopped: the day's budget)" : ""}\n`);
+  const stopped = !stoppedForBudget ? "" : records.some((r) => r.meterRefused) ? " (stopped: the metering proxy refused a request for a cap)" : " (stopped: the day's budget)";
+  process.stdout.write(`${records.length} runs; results in ${outDir}/results.md${stopped}\n`);
   return stoppedForBudget ? 3 : 0;
 }
 
