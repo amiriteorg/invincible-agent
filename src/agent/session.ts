@@ -73,6 +73,8 @@ export interface SessionOptions {
   blockRules?: readonly (readonly string[])[];
   /** Masks credentials in what a tool returns, before the model or a record sees it (util/secrets.ts). */
   maskSecrets?: (text: string) => string;
+  /** Names the credentials in a text, by kind: for the check before a commit or a push (tools/git-secrets.ts). */
+  findSecrets?: (text: string) => string[];
 }
 
 export interface RunOptions {
@@ -791,6 +793,7 @@ export class AgentSession {
         ...(this.options.images ? { images: true } : {}),
         ...(this.options.blockRules?.length ? { blockRules: this.options.blockRules } : {}),
         ...(this.options.maskSecrets ? { masksSecrets: true } : {}),
+        ...(this.options.findSecrets ? { findSecrets: this.options.findSecrets } : {}),
         ...(this.options.syntaxCheck === false ? { syntaxCheck: false } : {}),
         onNotice: (kind, message) => this.notice(kind, message),
         onPlan: (items) => this.options.sink.emit({ type: "plan", turn: this.turn, items }),
