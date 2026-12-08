@@ -9,3 +9,13 @@ The first release on npm, as `invincible-agent`. 0.1.0 was never published.
 - It needs Node.js 22.18 or later.
 - In ACP mode it starts without a model: `initialize` and its sign-in methods answer, and `session/new` names what to
   set (`INVINCIBLE_AGENT_MODEL`, or the base URL a model needs).
+- ACP `initialize` advertises sign-in methods. `environment`, an `agent` method: Invincible-agent has no sign-in, so
+  `authenticate` checks that what it needs is set and names what is missing (`data.missing`). And `env_var` methods
+  naming the variables it reads, for clients that ask for them by name: `deepseek`, `anthropic`, `gemini` and
+  `openai-compatible`.
+- API keys: `GEMINI_API_KEY` is read at Google's endpoint (`generativelanguage.googleapis.com`), like the other hosts'
+  usual variables, and `INVINCIBLE_AGENT_API_KEY` holds the key itself, for any endpoint. The order: the variable named
+  by `--api-key-env` (or `INVINCIBLE_AGENT_API_KEY_ENV`), then `INVINCIBLE_AGENT_API_KEY`, then the host's usual
+  variable.
+- Under `--timeout` without `--max-turns`, the turn cap follows the time limit: a turn a second, at least 200.
+  Without a time limit it stays 200.
