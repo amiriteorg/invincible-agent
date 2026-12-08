@@ -39,7 +39,8 @@ commit=$(runuser -u "$RUNNER" -- git -C "$CHECKOUT" rev-parse HEAD 2> /dev/null 
 conf=$(mktemp -d)
 token=""
 closed=""
-close_run() { [ -z "$token" ] || [ -n "$closed" ] || closed=$(meter -X DELETE "http://meter/runs/$token" || echo "(the close failed)"); }
+# The token reaches curl on its stdin (-K -), never on a command line, where any user on the host could read it.
+close_run() { [ -z "$token" ] || [ -n "$closed" ] || closed=$(printf 'url = "http://meter/runs/%s"\n' "$token" | meter -X DELETE -K - || echo "(the close failed)"); }
 trap 'close_run; rm -rf "$conf"' EXIT
 chmod 0755 "$conf"
 arm() {

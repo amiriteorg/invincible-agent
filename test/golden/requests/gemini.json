@@ -11,7 +11,7 @@
     "role": "user"
    }
   ],
-  "model": "gemini-4-neon",
+  "model": "models/gemini-4-neon",
   "stream": true,
   "stream_options": {
    "include_usage": true

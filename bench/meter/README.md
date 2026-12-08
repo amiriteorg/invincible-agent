@@ -14,6 +14,11 @@ it holds the spend caps for every paid run.
   - Root alone opens and closes runs, on a control socket that is mode 0600 inside the service's 0700 runtime folder:
     - `POST /runs` with `{run, capUsd, upstreams?}`;
     - `DELETE /runs/<token>`;
+    - `GET /runs`: the open runs by name, never a token. Each has `capUsd`, `spentUsd`, `reservedUsd`, `inFlight`,
+      `requests`, `stopped` (a reply came at a non-standard speed or tier) and `refused` (its requests refused for its
+      own cap, `runCap`, and for the day's, `dayCap`; the day's is checked first). A closed run isn't listed.
+      `runs.example.json` shows the shape. The rig's `meter.sh` reads it to stop a batch whose run is stopped,
+      refused or gone;
     - `GET /status`.
   - A run's token is 192 random bits and works only while the run is open. The runner and the agent only ever get
     the token.
@@ -27,14 +32,15 @@ it holds the spend caps for every paid run.
   - Every other method or path gets a 404 and goes nowhere.
 - **What may be asked.** Only what Invincible-agent itself sends, so that nothing in a request can raise its price
   past its worst case.
-  - **The fields:** exactly the top-level fields of IA's own requests (`test/golden/requests`, `BODY_FIELDS`).
-    - OpenAI-style: `model`, `messages`, `stream`, `stream_options`, `tools`, `max_tokens`.
-    - Anthropic: `model`, `max_tokens`, `stream`, `system`, `messages`, `tools`.
+  - **The fields:** exactly the fields of IA's own requests, which carry each family's normal settings
+    (`test/golden/requests`; `BODY_FIELDS`, and `NESTED_FIELDS` for the keys inside object fields).
+    - OpenAI-style: `model`, `messages`, `stream`, `stream_options` (`include_usage` only), `tools`, `max_tokens`.
+    - Anthropic: `model`, `max_tokens`, `stream`, `system`, `messages`, `tools`, `output_config` (`effort` only).
 
-    Any other field is refused by name. That covers `speed` (fast mode, twice the price), `n` above 1,
-    `service_tier`, `inference_geo`, `fallbacks`, `context_management` and top-level `cache_control`. IA's optional
-    `temperature`, `thinking`, `reasoning_effort` and `output_config` are refused too, until its golden requests
-    carry them.
+    Any other field is refused by name, dotted when nested (`output_config.task_budget`). That covers `speed` (fast
+    mode, twice the price), `n` above 1, `service_tier`, `inference_geo`, `fallbacks`, `context_management` and
+    top-level `cache_control`. IA's optional `temperature`, `thinking` and `reasoning_effort`, which it sends only
+    when its flags say so, are refused too, until the golden requests carry them.
   - **No beta headers** (`anthropic-beta`): each can switch on a feature the worst case doesn't cover. Only
     `anthropic-version` is passed on.
   - **Inline content only:** the block and part types IA sends, with images in base64 (Anthropic) or as `data:` URLs
@@ -43,7 +49,7 @@ it holds the spend caps for every paid run.
   - `max_tokens` must be a whole number; with `max_completion_tokens` as well, the larger counts.
   - Server-side tools are refused: for Anthropic, a tool with a `type` other than `custom`, `mcp_servers` or
     `container`; for OpenAI-style providers, a tool that isn't a `function`.
-  - A body over 8 MB is refused.
+  - A body over 6 MB is refused: one large image's base64 fits under it, with the rest of a request.
 - **What comes back.** A reply that reports a speed or service tier other than the standard one (`usage.speed` or
   `usage.service_tier` for Anthropic, `service_tier` for OpenAI-style) stops its run: no more of its requests go out.
   - The reply goes no further: the client gets a fixed 502 if nothing had been passed on yet, or loses its connection.
@@ -51,7 +57,13 @@ it holds the spend caps for every paid run.
 - **Caps (HTTP 402).** Every request reserves its worst case before it is forwarded, in one synchronous step, so
   requests in parallel can't overshoot a cap.
   - **The worst case:** each byte of the body counts as a prompt token at the dearest input rate (for Anthropic, an
-    hour-long cache write), plus `max_tokens` of output, at the hour's price.
+    hour-long cache write). Each image is added at the most an image costs on that upstream (`imageTokens`), since a
+    small image's base64 can be far fewer bytes than its tokens. The install sets it from each provider's documents:
+    4,784 for Anthropic (its high-resolution tier) and 2,240 for Gemini (Gemini 4's `ultra_high` media resolution), and
+    none for DeepSeek. An upstream without it gets 4,784. Then comes `max_tokens` of output, at the hour's price.
+    Where a provider doesn't say its thinking stays inside `max_tokens`, its upstream's `thinkingAllowance` is added
+    to the output. Gemini's is 65,536: Google's thinking page says `max_output_tokens` includes thought tokens, but
+    only for its own API, not the OpenAI-compatible endpoint. It stays until the usage shapes settle it.
   - **A run** is refused once its spend and reservations would pass its cap.
   - **The day (UTC)** is refused once the day's spend and reservations would pass the day's cap. A run opens only if
     what open runs could still spend leaves room for its cap.
@@ -59,8 +71,9 @@ it holds the spend caps for every paid run.
     (5 minutes at 1.25× input, an hour at 2×). It stays whole when the reply's counts can't be read: a non-number,
     a broken stream, a timeout, the client gone.
 - **Limits.**
-  - **Slots:** at most 8 requests are under way at once, 429 past that. A request takes its slot before its body is
-    read, so 8 bodies at most are ever in memory, and the unit caps the service at `MemoryMax=512M`.
+  - **Slots:** at most 8 requests are under way at once, and 4 for any one run (`maxInFlightPerRun`), so one run can't
+    take them all; 429 past either. A request takes its slot before its body is
+    read, so 8 bodies at most are ever in memory, and the unit caps the service at `MemoryMax=1G`.
   - **One deadline per request,** 15 minutes, start to end: its body coming in, the provider's reply, and that reply's
     delivery to the client. Past it, the provider call stops and the reservation is the cost. A client still sending
     gets 408, one waiting for the provider gets 504, and one reading the reply loses its connection. Either way the
@@ -73,7 +86,9 @@ it holds the spend caps for every paid run.
   - A provider's error text goes into no record.
 - **No key switch.** No other key is ever tried on its own. Using the spare key means changing the config.
 - **Records** under `stateDir`, mode 600, with every logged field capped:
-  - `ledger.jsonl`: opened runs, each request's cost, closed runs. The day's and the month's spend survive a restart.
+  - `ledger.jsonl`: opened runs, each request's reservation (written before it goes out) and then its cost, and closed
+    runs. The day's and the month's spend survive a restart. A reservation with no cost after it, from a request
+    under way when the proxy stopped, counts in full.
   - `requests.jsonl`: each request's run, upstream, host, model, status, counts, cost and reservation.
   - `usage-shapes.jsonl`, for upstreams marked `recordUsageShape`: each reply's usage fields, names and numbers only.
     This is for checking whether Gemini counts thinking inside `completion_tokens`. Until that is checked, Gemini's

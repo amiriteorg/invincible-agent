@@ -26,7 +26,7 @@
  */
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, request, type ClientRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -364,13 +364,16 @@ describe("the metering proxy", () => {
     assert.ok(Math.abs(Number(closed.json.spentUsd) - want) < 1e-12, `${String(closed.json.spentUsd)} for ${want}`);
   });
 
-  it("11: refuses a body over 8 MB, and a request past the in-flight limit, with fixed text", async () => {
+  it("11: refuses a body over 6 MB (a large image's base64 fits under it), and a request past the in-flight limit, with fixed text", async () => {
     const up = await fake("openai", turns(5, { text: "slow", delayMs: 400 }));
     const m = await startMeter("o", { deep: deep(up.url) }, { maxInFlight: 1 });
     const token = await open(m.socket, "limits", 0.5);
     const auth = { authorization: `Bearer ${token}` };
-    const big = await post(`${m.base}/deep/chat/completions`, auth, JSON.stringify({ model: "deepseek-flash", max_tokens: 10, messages: [{ role: "user", content: "x".repeat(9 * 1024 * 1024) }] }));
+    const big = await post(`${m.base}/deep/chat/completions`, auth, JSON.stringify({ model: "deepseek-flash", max_tokens: 10, messages: [{ role: "user", content: "x".repeat(7 * 1024 * 1024) }] }));
     assert.equal(big.status, 413);
+    assert.equal(message(big), "meter: the request is too large");
+    const imageSized = await post(`${m.base}/deep/chat/completions`, auth, JSON.stringify({ model: "deepseek-flash", max_tokens: 10, messages: [{ role: "user", content: "x".repeat(5 * 1024 * 1024) }] }));
+    assert.notEqual(imageSized.status, 413, "a 5 MB body (one large image in base64) is taken");
     const first = post(`${m.base}/deep/chat/completions`, auth, chat());
     await new Promise((r) => setTimeout(r, 100));
     const second = await post(`${m.base}/deep/chat/completions`, auth, chat());
@@ -474,9 +477,16 @@ describe("the metering proxy", () => {
     assert.deepEqual([...BODY_FIELDS.openai!].sort(), Object.keys(golden("deepseek")).sort());
     assert.deepEqual([...BODY_FIELDS.openai!].sort(), Object.keys(golden("gemini")).sort());
     assert.deepEqual([...BODY_FIELDS.anthropic!].sort(), Object.keys(golden("anthropic")).sort());
+    const { NESTED_FIELDS } = (await import("../bench/meter/proxy.ts")) as { NESTED_FIELDS?: Record<string, readonly string[]> };
+    assert.ok(NESTED_FIELDS, "the proxy has nested allow lists");
+    const nested: Record<string, Set<string>> = {};
+    for (const family of ["deepseek", "gemini", "anthropic"] as const) {
+      for (const [k, v] of Object.entries(golden(family))) if (v && typeof v === "object" && !Array.isArray(v)) for (const n of Object.keys(v)) (nested[k] ??= new Set()).add(n);
+    }
+    assert.deepEqual(Object.fromEntries(Object.entries(NESTED_FIELDS).map(([k, v]) => [k, [...v].sort()])), Object.fromEntries(Object.entries(nested).map(([k, v]) => [k, [...v].sort()])), "nested keys: exactly the goldens'");
     const up = await fake("openai", turns(4));
     const upA = await fake("anthropic", turns(2));
-    const m = await startMeter("g", { deep: deep(up.url), gem: { ...deep(up.url), models: ["gemini-4-neon"] }, anth: anthUp(upA.url, "claude-sonnet-5-5") }, { dayCapUsd: 10 });
+    const m = await startMeter("g", { deep: deep(up.url), gem: { ...deep(up.url), models: [String(golden("gemini").model)] }, anth: anthUp(upA.url, String(golden("anthropic").model)) }, { dayCapUsd: 10 });
     const token = await open(m.socket, "golden", 5);
     for (const [route, family, headers] of [
       ["deep/chat/completions", "deepseek", { authorization: `Bearer ${token}` }],
@@ -522,6 +532,38 @@ describe("the metering proxy", () => {
     const beta = await post(`${m.base}/anth/v1/messages`, { ...anthAuth, "anthropic-beta": "fast-mode-2026-02-01" }, JSON.stringify({ model: "claude-haiku-5-5", max_tokens: 100, stream: true, messages: [{ role: "user", content: "hi" }] }));
     assert.deepEqual([beta.status, message(beta)], [400, "meter: beta headers aren't allowed"]);
     assert.equal(up.requests.length + upA.requests.length, 0, "nothing reached a provider");
+  });
+
+  it("refuses a nested key IA doesn't send, in output_config or stream_options, by its dotted name", async () => {
+    const up = await fake("openai", turns(3));
+    const upA = await fake("anthropic", turns(3));
+    const m = await startMeter("nest", { deep: deep(up.url), anth: anthUp(upA.url, "claude-opus-5-5") });
+    const token = await open(m.socket, "nested", 0.5);
+    const anth = (extra: Record<string, unknown>): string => JSON.stringify({ model: "claude-opus-5-5", max_tokens: 100, stream: true, messages: [{ role: "user", content: "hi" }], ...extra });
+    const anthAuth = { "x-api-key": token, "anthropic-version": "2023-06-01" };
+    for (const [extra, name] of [
+      [{ output_config: { effort: "high", task_budget: { type: "tokens", total: 20000 } } }, "output_config.task_budget"],
+      [{ output_config: { format: { type: "json_schema" } } }, "output_config.format"],
+      [{ output_config: "high" }, "output_config"],
+    ] as const) {
+      const r = await post(`${m.base}/anth/v1/messages`, anthAuth, anth({ ...extra }));
+      assert.deepEqual([r.status, message(r)], [400, `meter: the request field "${name}" isn't allowed`], JSON.stringify(extra));
+    }
+    const r = await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, JSON.stringify({ ...JSON.parse(chat()), stream_options: { include_usage: true, continuous_usage_stats: true } }));
+    assert.deepEqual([r.status, message(r)], [400, 'meter: the request field "stream_options.continuous_usage_stats" isn\'t allowed']);
+    assert.equal(up.requests.length + upA.requests.length, 0, "nothing reached a provider");
+    assert.equal((await post(`${m.base}/anth/v1/messages`, anthAuth, anth({ output_config: { effort: "high" } }))).status, 200, "IA's own output_config goes");
+  });
+
+  it("reserves a Gemini reply's thinking on top of max_tokens: its upstream's thinkingAllowance", async () => {
+    const up = await fake("openai", turns(2));
+    const m = await startMeter("think", { gem: { ...deep(up.url), models: ["gemini-4-neon"], thinkingAllowance: 65_536 } as Upstream }, { dayCapUsd: 10 });
+    const token = await open(m.socket, "thinking", 5);
+    const body = chat("gemini-4-neon", 1000);
+    assert.equal((await post(`${m.base}/gem/chat/completions`, { authorization: `Bearer ${token}` }, body)).status, 200);
+    const reserved = readFileSync(join(m.config.stateDir, "requests.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { reservedUsd: number }).at(-1)!;
+    const want = worstCaseUsd(PRICES["gemini-4-neon"]!, "openai", Buffer.byteLength(body), 1000 + 65_536, new Date());
+    assert.ok(Math.abs(reserved.reservedUsd - want) < 1e-9, `reserved ${reserved.reservedUsd} for ${want}`);
   });
 
   it("N2: refuses content the provider would fetch itself, a URL or a file, and takes it inline", async () => {
@@ -609,7 +651,116 @@ describe("the metering proxy", () => {
     }
   });
 
-  /** The install step (bench/meter/install-ultra.sh) and the unit text it writes, from its own heredocs. */
+  it("holds a run to 4 slots by default, so one run can't take them all", async () => {
+    const up = await fake("openai", turns(10, { text: "slow", delayMs: 600 }));
+    const m = await startMeter("slots-run", { deep: deep(up.url) }, { maxInFlight: 8 });
+    const a = await open(m.socket, "a", 0.5);
+    const b = await open(m.socket, "b", 0.5);
+    const four = Array.from({ length: 4 }, () => post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${a}` }, chat()));
+    await new Promise((r) => setTimeout(r, 200));
+    const fifth = await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${a}` }, chat());
+    assert.deepEqual([fifth.status, message(fifth)], [429, "meter: this run has too many requests at once; try again"]);
+    assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${b}` }, chat())).status, 200, "another run still gets a slot");
+    for (const r of await Promise.all(four)) assert.equal(r.status, 200);
+  });
+
+  it("writes each request's reservation to the ledger before forwarding it, and a restart counts one never settled", async () => {
+    let reservedFirst = false;
+    let ledgerPath = "";
+    const up = await startFakeModel("openai", [
+      () => {
+        // What the ledger holds when the provider gets the request.
+        reservedFirst = existsSync(ledgerPath) && readFileSync(ledgerPath, "utf8").includes('"kind":"reserve"');
+        return { text: "ok" };
+      },
+    ]);
+    fakes.push(up);
+    const m = await startMeter("rv", { deep: deep(up.url) });
+    ledgerPath = join(m.config.stateDir, "ledger.jsonl");
+    const token = await open(m.socket, "reserve", 0.5);
+    assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat())).status, 200);
+    assert.ok(reservedFirst, "the reservation was in the ledger before the request went out");
+    const lines = readFileSync(ledgerPath, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { kind: string; id?: string; usd: number });
+    const reserve = lines.find((e) => e.kind === "reserve");
+    const spend = lines.find((e) => e.kind === "spend");
+    assert.ok(reserve?.id && spend?.id === reserve.id, "a reserve line, then its spend line, by the same id");
+    assert.ok(lines.indexOf(reserve) < lines.indexOf(spend));
+    // A reservation never settled (the proxy stopped mid-request) counts in full once it starts again.
+    const now = new Date();
+    appendFileSync(ledgerPath, `${JSON.stringify({ t: now.toISOString(), day: now.toISOString().slice(0, 10), month: now.toISOString().slice(0, 7), kind: "reserve", id: "dangling-1", run: "x", upstream: "deep", model: "deepseek-flash", usd: 0.3 })}\n`);
+    const restarted = new Meter({ ...m.config, control: join(dir.path, "rv2.sock") });
+    assert.ok(Math.abs(Number(restarted.status().spentTodayUsd) - (spend.usd + 0.3)) < 1e-12, JSON.stringify(restarted.status()));
+  });
+
+  it("reserves each image at its upstream's worst case in tokens, however few bytes it takes", async () => {
+    const up = await fake("openai", turns(3));
+    const upA = await fake("anthropic", turns(3));
+    const m = await startMeter("im", { deep: deep(up.url), anth: anthUp(upA.url) });
+    const tiny = "iVBORw0KGgo=";
+    const toAnth = JSON.stringify({ model: "claude-haiku-5-5", max_tokens: 100, stream: true, messages: [{ role: "user", content: [...Array.from({ length: 20 }, () => ({ type: "image", source: { type: "base64", media_type: "image/png", data: tiny } })), { type: "text", text: "see" }] }] });
+    const toDeep = JSON.stringify({ ...JSON.parse(chat()), messages: [{ role: "user", content: [...Array.from({ length: 20 }, () => ({ type: "image_url", image_url: { url: `data:image/png;base64,${tiny}` } })), { type: "text", text: "see" }] }] });
+    const now = new Date();
+    const anthWorst = worstCaseUsd(PRICES["claude-haiku-5-5"]!, "anthropic", Buffer.byteLength(toAnth), 100, now, 20 * 4784);
+    const anthBytesOnly = worstCaseUsd(PRICES["claude-haiku-5-5"]!, "anthropic", Buffer.byteLength(toAnth), 100, now);
+    assert.ok(anthBytesOnly < 0.1 && anthWorst > 0.1, `${anthBytesOnly} and ${anthWorst} around a $0.10 cap`);
+    const small = await open(m.socket, "images-small", 0.1);
+    assert.equal((await post(`${m.base}/anth/v1/messages`, { "x-api-key": small, "anthropic-version": "2023-06-01" }, toAnth)).status, 402, "20 images don't fit $0.10 at 4,784 tokens each");
+    assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${small}` }, toDeep)).status, 200, "nor at DeepSeek's price: $0.15/M, 20 images fit");
+    const big = await open(m.socket, "images-big", 0.5);
+    assert.equal((await post(`${m.base}/anth/v1/messages`, { "x-api-key": big, "anthropic-version": "2023-06-01" }, toAnth)).status, 200);
+    const reserved = readFileSync(join(m.config.stateDir, "requests.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { run: string; reservedUsd: number }).find((e) => e.run === "images-big")!;
+    assert.ok(Math.abs(reserved.reservedUsd - anthWorst) < 1e-9, `reserved ${reserved.reservedUsd} for ${anthWorst}`);
+  });
+
+  it("lists its open runs on the control socket by name, with their spend, slots and refusals, never a token", async () => {
+    const up = await fake("openai", turns(6, { text: "ok", usage: { input: 10, output: 250_000 } }));
+    const m = await startMeter("runs", { deep: deep(up.url) }, { dayCapUsd: 1 });
+    const empty = await control(m.socket, "GET", "/runs");
+    assert.deepEqual([empty.status, empty.json], [200, { runs: [] }]);
+    const a = await open(m.socket, "batch-a", 0.2);
+    const b = await open(m.socket, "batch-b", 0.2);
+    // Each request may cost $0.15 (250,000 output tokens at $0.60/M): the second on batch-a passes its $0.20 cap.
+    assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${a}` }, chat("deepseek-flash", 250_000))).status, 200);
+    assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${a}` }, chat("deepseek-flash", 250_000))).status, 402);
+    const listed = await control(m.socket, "GET", "/runs");
+    assert.equal(listed.status, 200);
+    const text = JSON.stringify(listed.json);
+    assert.ok(!text.includes(a) && !text.includes(b), "no token in the list");
+    const runs = (listed.json as { runs: Record<string, unknown>[] }).runs;
+    assert.deepEqual(runs.map((r) => r.run), ["batch-a", "batch-b"]);
+    const ra = runs[0]!;
+    assert.deepEqual([ra.capUsd, ra.inFlight, ra.requests, ra.stopped, ra.refused], [0.2, 0, 1, false, { runCap: 1, dayCap: 0 }]);
+    assert.ok(Math.abs(Number(ra.spentUsd) - priceOf(10, 250_000, PRICES["deepseek-flash"]!)) < 1e-12);
+    assert.equal(ra.reservedUsd, 0);
+    // The rig's fake control socket reads this fixture: it has exactly the live list's keys and types.
+    const fixture = JSON.parse(readFileSync(join(ROOT, "bench", "meter", "runs.example.json"), "utf8")) as { runs: Record<string, unknown>[] };
+    const shape = (o: Record<string, unknown>): string[] => Object.entries(o).map(([k, v]) => `${k}:${v && typeof v === "object" ? `{${shape(v as Record<string, unknown>).join(",")}}` : typeof v}`).sort();
+    assert.ok(fixture.runs.length > 0);
+    for (const r of fixture.runs) assert.deepEqual(shape(r), shape(ra), "the fixture has the live shape");
+    // A closed run drops out of the list.
+    await control(m.socket, "DELETE", `/runs/${a}`);
+    assert.deepEqual(((await control(m.socket, "GET", "/runs")).json as { runs: { run: string }[] }).runs.map((r) => r.run), ["batch-b"]);
+  });
+
+  it("counts a run's refusals for the day's cap apart from its own, and shows a run stopped for a reply's speed or tier", async () => {
+    const up = await fake("openai", turns(2));
+    const tier = `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", service_tier: "priority", choices: [{ index: 0, delta: { content: "hi" } }] })}\n\n`;
+    const upT = await fake("openai", [{ status: 200, headers: { "content-type": "text/event-stream" }, body: tier }]);
+    const m = await startMeter("runs2", { deep: deep(up.url), tier: deep(upT.url) }, { dayCapUsd: 0.2 });
+    const listed = async (): Promise<Record<string, Record<string, unknown>>> =>
+      Object.fromEntries(((await control(m.socket, "GET", "/runs")).json as { runs: Record<string, unknown>[] }).runs.map((r) => [String(r.run), r]));
+    // A request past both caps: the day's is checked first, so it counts as the day's.
+    const a = await open(m.socket, "day", 0.1);
+    assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${a}` }, chat("deepseek-flash", 400_000))).status, 402);
+    assert.deepEqual((await listed()).day!.refused, { runCap: 0, dayCap: 1 });
+    // A run whose reply came at another tier is listed as stopped.
+    const t = await open(m.socket, "tier", 0.1);
+    assert.equal((await post(`${m.base}/tier/chat/completions`, { authorization: `Bearer ${t}` }, chat())).status, 502);
+    const after = await listed();
+    assert.deepEqual([after.tier!.stopped, after.day!.stopped], [true, false]);
+  });
+
+  /** The install step (bench/meter/install-ultra.sh) and the unit text it writes, from its own heredocs. */  /** The install step (bench/meter/install-ultra.sh) and the unit text it writes, from its own heredocs. */
   const installStep = (): { script: string; unit: string } => {
     const script = readFileSync(join(ROOT, "bench", "meter", "install-ultra.sh"), "utf8");
     return { script, unit: [...script.matchAll(/<<'UNIT'\n([\s\S]*?)\nUNIT\n/g)].map((m) => m[1]!).join("\n") };
@@ -617,7 +768,7 @@ describe("the metering proxy", () => {
 
   it("12: runs under systemd as its own user, with its keys by LoadCredential and a sandbox", () => {
     const { script, unit } = installStep();
-    for (const line of ["User=invmeter", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "CapabilityBoundingSet=", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6", "RuntimeDirectoryMode=0700", "StateDirectory=invmeter", "UMask=0077", "MemoryMax=512M"]) {
+    for (const line of ["User=invmeter", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "CapabilityBoundingSet=", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6", "RuntimeDirectoryMode=0700", "StateDirectory=invmeter", "UMask=0077", "MemoryMax=1G"]) {
       assert.ok(unit.split("\n").includes(line), line);
     }
     assert.match(unit, /^ExecStart=\/opt\/invmeter\/bin\/node \/opt\/invmeter\/app\/bench\/meter\/proxy\.ts --config \/etc\/invmeter\/meter\.json$/m);
@@ -647,6 +798,19 @@ describe("the metering proxy", () => {
     assert.ok(unit.split("\n").includes("After=network-online.target docker.service"), "after docker");
     assert.ok(!/^(Wants|Requires|BindsTo)=.*docker/m.test(unit), "docker isn't pulled in");
     assert.ok(unit.split("\n").includes("Restart=no"), "a bind that fails stays failed");
+  });
+
+  it("gives the Gemini upstream a thinking allowance of 65,536 tokens over max_tokens, until its usage shapes settle it", () => {
+    const { script } = installStep();
+    assert.match(script, /^have gemini && add '"gemini": \{[^\n]*"thinkingAllowance": 65536[,}]/m);
+    assert.doesNotMatch(script, /^have (deepseek|anthropic) && add [^\n]*thinkingAllowance/m);
+  });
+
+  it("sets each upstream's worst case per image from its provider's documented maximum: Anthropic 4,784, Gemini 2,240, none on DeepSeek", () => {
+    const { script } = installStep();
+    assert.match(script, /^have deepseek && add '"deepseek": \{[^\n]*"imageTokens": 0\}'$/m);
+    assert.match(script, /^have gemini && add '"gemini": \{[^\n]*"imageTokens": 2240\}'$/m);
+    assert.match(script, /^have anthropic && add '"anthropic": \{[^\n]*"imageTokens": 4784\}'$/m);
   });
 
   it("N3: writes the unit from the install step's own text, and installs nothing from a checkout that isn't root's throughout", () => {
