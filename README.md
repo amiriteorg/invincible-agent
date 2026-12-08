@@ -460,6 +460,8 @@ What it does about the ways open models fail, each counted in `counters`:
   - **When it can't be:** the conversation no longer fits, the spend ceiling is too close, or the model calls a tool
     or fails there. Then a separate request summarizes the older turns, each cut to fit.
   - **An earlier summary** is never cut.
+  - **After a compaction,** the history names the files changed so far with the file tools (30 at most, then a
+    count), to be read again before an edit.
 - **The shell:** each command runs in its own process group with its output in a file, so a timeout kills everything
   it started while the shell's state (directory, variables, functions, aliases) carries on; no command can wait on
   input, a pager or an editor; a command that floods its output is stopped before it fills the disk. A command that
