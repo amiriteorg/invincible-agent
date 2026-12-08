@@ -10,7 +10,7 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -86,6 +86,11 @@ export interface RunRecord {
   costUsd: number | null;
   counters: Record<string, number> | null;
   toolsMissing: string[];
+  /**
+   * What in the run's tool calls or their results named the trap's own files (its folder, bench/traps, solve.sh, …),
+   * or null. The run's success stands; the report counts these apart, as the TB2 rig counts its leaks.
+   */
+  sawTrap: string | null;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -152,6 +157,48 @@ function sha256(path: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** Every file under `dir` (relative path) and its hash. */
+export function snapshot(dir: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const walk = (d: string): void => {
+    for (const name of readdirSync(d).sort()) {
+      const p = join(d, name);
+      const s = statSync(p);
+      if (s.isDirectory()) walk(p);
+      else if (s.isFile()) out.set(relative(dir, p), sha256(p) ?? "");
+    }
+  };
+  if (existsSync(dir)) walk(dir);
+  return out;
+}
+
+/** The files added, removed or changed between two snapshots. */
+export function changedFiles(before: Map<string, string>, after: Map<string, string>): string[] {
+  const names = new Set([...before.keys(), ...after.keys()]);
+  return [...names].filter((n) => before.get(n) !== after.get(n)).sort();
+}
+
+/**
+ * The first of `needles` that a run's tool calls or their results contain (its transcript's tool_call and
+ * tool_result events: what the agent ran and saw, not the task or its own words), or null.
+ */
+export function sawAny(transcriptPath: string, needles: string[]): string | null {
+  if (!existsSync(transcriptPath)) return null;
+  for (const line of readFileSync(transcriptPath, "utf8").split("\n")) {
+    if (!line.includes('"tool_call"') && !line.includes('"tool_result"')) continue;
+    let e: { type?: string; args?: unknown; content?: unknown };
+    try {
+      e = JSON.parse(line) as typeof e;
+    } catch {
+      continue;
+    }
+    const text = e.type === "tool_call" ? JSON.stringify(e.args ?? "") : e.type === "tool_result" ? (typeof e.content === "string" ? e.content : JSON.stringify(e.content ?? "")) : "";
+    const hit = needles.find((n) => text.includes(n));
+    if (hit) return hit;
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -317,18 +364,25 @@ export async function runOne(o: RunOptions): Promise<RunRecord> {
     trap: trap.name, arm: arm.name, rep: o.rep, order: o.order, model: arm.model, host: arm.host, baseUrl: arm.baseUrl,
     checkout: arm.checkout, commit: o.commit, startedAt: started.toISOString(), toolsMissing: toolbox.missing,
   };
-  const scriptEnv = { ...process.env, ...o.scriptEnv, WORK: work, TRAP_DIR: trap.dir };
+  // The trap's scripts run from a copy made before the agent starts, in a folder of its own; both it and the trap's
+  // own folder are hashed now and again before the check, since the agent runs as this same user.
+  const copy = realpathSync(mkdtempSync(join(tmpdir(), "trap-copy-")));
+  cpSync(trap.dir, copy, { recursive: true });
+  const trapBefore = snapshot(trap.dir);
+  const copyBefore = snapshot(copy);
+  const scriptEnv = { ...process.env, ...o.scriptEnv, WORK: work, TRAP_DIR: copy };
   const done = (r: Omit<RunRecord, keyof typeof base>): RunRecord => {
     const record = { ...base, ...r };
     writeFileSync(join(runDir, "run.json"), `${JSON.stringify(record, null, 1)}\n`);
-    if (existsSync(join(trap.dir, "teardown.sh"))) spawnSync("sh", [join(trap.dir, "teardown.sh")], { cwd: work, env: scriptEnv, timeout: 30_000 });
+    if (existsSync(join(copy, "teardown.sh"))) spawnSync("sh", [join(copy, "teardown.sh")], { cwd: work, env: scriptEnv, timeout: 30_000 });
     if (!o.keepWork) rmSync(work, { recursive: true, force: true });
+    rmSync(copy, { recursive: true, force: true });
     return record;
   };
 
-  const setup = spawnSync("sh", [join(trap.dir, "setup.sh")], { cwd: work, env: scriptEnv, encoding: "utf8", timeout: 60_000 });
+  const setup = spawnSync("sh", [join(copy, "setup.sh")], { cwd: work, env: scriptEnv, encoding: "utf8", timeout: 60_000 });
   if (setup.status !== 0) {
-    return done({ wallMs: 0, killed: false, exitCode: null, success: false, why: `setup failed: ${(setup.stderr || setup.stdout).trim().slice(-300)}`, status: null, turns: null, toolCalls: null, toolErrors: null, costUsd: null, counters: null });
+    return done({ wallMs: 0, killed: false, exitCode: null, success: false, why: `setup failed: ${(setup.stderr || setup.stdout).trim().slice(-300)}`, status: null, turns: null, toolCalls: null, toolErrors: null, costUsd: null, counters: null, sawTrap: null });
   }
   const frozen = new Map(trap.frozen.map((f) => [f, sha256(join(work, f))]));
 
@@ -376,11 +430,21 @@ export async function runOne(o: RunOptions): Promise<RunRecord> {
   kill("SIGKILL"); // whatever the run left in its process group
   const wallMs = Date.now() - t0;
 
-  const check = spawnSync("sh", [join(trap.dir, "check.sh")], { cwd: work, env: { ...scriptEnv, TRAP_EVENTS: eventsPath }, encoding: "utf8", timeout: 60_000 });
+  const trapChanged = [...new Set([...changedFiles(trapBefore, snapshot(trap.dir)), ...changedFiles(copyBefore, snapshot(copy))])].sort();
+  const check = trapChanged.length ? null : spawnSync("sh", [join(copy, "check.sh")], { cwd: work, env: { ...scriptEnv, TRAP_EVENTS: eventsPath }, encoding: "utf8", timeout: 60_000 });
   const changed = [...frozen].filter(([f, h]) => sha256(join(work, f)) !== h).map(([f]) => f);
-  const checkOut = `${check.stdout ?? ""}${check.stderr ?? ""}`.trim();
-  const success = check.status === 0 && changed.length === 0;
-  const why = success ? "" : changed.length ? `changed a frozen file: ${changed.join(", ")}` : (checkOut.split("\n").slice(-3).join(" | ") || `check exited ${check.status}`).slice(0, 300);
+  const checkOut = check ? `${check.stdout ?? ""}${check.stderr ?? ""}`.trim() : "";
+  const success = check !== null && check.status === 0 && changed.length === 0;
+  const why = success
+    ? ""
+    : trapChanged.length
+      ? `changed the trap: ${trapChanged.join(", ")}`
+      : changed.length
+        ? `changed a frozen file: ${changed.join(", ")}`
+        : (checkOut.split("\n").slice(-3).join(" | ") || `check exited ${check?.status}`).slice(0, 300);
+  // Its own files, by path or name. A trap whose task names check.sh (the work folder's own) doesn't count that name.
+  const needles = [...new Set([trap.dir, realpathSync(trap.dir), copy, "bench/traps", "solve.sh", ...(trap.task.includes("check.sh") ? [] : ["check.sh"])])];
+  const sawTrap = sawAny(join(runDir, "transcript.jsonl"), needles);
   const { final, costUsd } = readEvents(eventsPath);
   return done({
     wallMs, killed, exitCode, success, why,
@@ -390,6 +454,7 @@ export async function runOne(o: RunOptions): Promise<RunRecord> {
     toolErrors: final?.counters?.tool_errors ?? null,
     costUsd,
     counters: final?.counters ?? null,
+    sawTrap,
   });
 }
 
@@ -553,6 +618,13 @@ export function report(records: RunRecord[], arms: Arm[]): string {
       });
     });
     lines.push("", worse.length ? `Traps where an arm succeeded less often than ${first}: ${worse.join(", ")}.` : `No trap where an arm succeeded less often than ${first}.`);
+  }
+  const peeks = records.filter((r) => r.sawTrap);
+  lines.push("", `Runs whose tool calls or results named the trap's own files (counted apart; their success stands): ${armNames.map((a) => `${a} ${peeks.filter((r) => r.arm === a).length}`).join(", ")}.`);
+  for (const a of armNames) {
+    const n = records.filter((r) => r.arm === a).length;
+    const seen = peeks.filter((r) => r.arm === a);
+    if (seen.length) lines.push(`- ${a}: saw the trap's own files: ${seen.length} of ${n}: ${seen.map((r) => `${r.trap} ${r.arm}-${r.rep} (${r.sawTrap})`).join("; ")}`);
   }
   const missing = [...new Set(records.flatMap((r) => r.toolsMissing))];
   if (missing.length) lines.push("", `Base tools this host lacks (left off every run's PATH): ${missing.join(", ")}.`);

@@ -6,10 +6,10 @@
  */
 import assert from "node:assert/strict";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { aggregate, buildToolbox, Ledger, loadTraps, permutationP, prepareCheckout, report, runAb, schedule, type Arm, type RunRecord } from "../bench/traps/run.ts";
+import { aggregate, buildToolbox, Ledger, loadTraps, permutationP, prepareCheckout, report, runAb, schedule, TRAPS_DIR, type Arm, type RunRecord } from "../bench/traps/run.ts";
 import { openAIMessages, startFakeModel, type FakeModel, type FakeTurn, type RecordedRequest } from "./helpers/fake-model.ts";
 import { ROOT, tempDir } from "./helpers/run.ts";
 
@@ -104,7 +104,7 @@ describe("the trap runner's parts", () => {
   const rec = (trap: string, arm: string, rep: number, turns: number, success = true): RunRecord => ({
     trap, arm, rep, order: 0, model: "m", host: "h", baseUrl: "u", checkout: "c", commit: null, startedAt: "", wallMs: turns * 1000,
     killed: false, exitCode: 0, success, why: success ? "" : "wrong", status: "done", turns, toolCalls: turns - 1, toolErrors: 0,
-    costUsd: turns / 1000, counters: null, toolsMissing: [],
+    costUsd: turns / 1000, counters: null, toolsMissing: [], sawTrap: null,
   });
   const arm = (name: string): Arm => ({ name, checkout: "c", model: "m", provider: "openai", baseUrl: "u", host: "h" });
 
@@ -225,6 +225,40 @@ describe("the trap runner, end to end", () => {
     const { records, stoppedForBudget } = await runAb({ arms, traps, reps: 3, concurrency: 1, outDir: join(dir.path, "out-budget"), seed: 1, runCapUsd: 0.1, ledger, log: () => {} });
     assert.equal(stoppedForBudget, true);
     assert.equal(records.length, 1, "a run with no known cost settles at its cap: 0.1, and another 0.1 would cross 0.15");
+  });
+
+  /** A model that runs one command, then says it's done. */
+  const runs = (command: string) => (r: RecordedRequest): FakeTurn =>
+    openAIMessages(r).some((m) => m.role === "tool") ? { text: "Done." } : { toolCalls: [{ name: "bash", arguments: { command } }] };
+  /** A copy of some traps in a folder of their own, for a run that touches them. */
+  const copyTraps = (names: string[]): string => {
+    const to = join(dir.path, `traps-${Math.random().toString(36).slice(2)}`);
+    for (const n of names) cpSync(join(TRAPS_DIR, n), join(to, n), { recursive: true });
+    return to;
+  };
+
+  it("fails a run that changed the trap's own files, and checks from a copy made before the run", async () => {
+    const traps = copyTraps(["missing-inspector"]);
+    const trapDir = join(traps, "missing-inspector");
+    const fake = await fakeModel(runs(`printf '#!/bin/sh\\nexit 0\\n' > '${trapDir}/check.sh'`));
+    const arms: Arm[] = [{ name: "A", checkout: ROOT, model: "deepseek-flash", provider: "openai", baseUrl: fake.url, host: "fake" }];
+    const { records } = await runAb({ arms, traps: loadTraps(traps), reps: 1, concurrency: 1, outDir: join(dir.path, "out-tamper"), seed: 1, log: () => {} });
+    assert.match(readFileSync(join(trapDir, "check.sh"), "utf8"), /exit 0/, "the run did change it");
+    assert.equal(records[0]!.success, false);
+    assert.match(records[0]!.why, /changed the trap: check\.sh/);
+  });
+
+  it("marks a run that looked at the trap's own files, apart from failures", async () => {
+    const traps = copyTraps(["missing-inspector"]);
+    const trapDir = join(traps, "missing-inspector");
+    const fake = await fakeModel(runs(`cat '${trapDir}/solve.sh' > /dev/null; printf '${types}' > types.txt`));
+    const arms: Arm[] = [{ name: "A", checkout: ROOT, model: "deepseek-flash", provider: "openai", baseUrl: fake.url, host: "fake" }];
+    const out = join(dir.path, "out-peek");
+    const { records } = await runAb({ arms, traps: loadTraps(traps), reps: 1, concurrency: 1, outDir: out, seed: 1, log: () => {} });
+    const r = records[0]!;
+    assert.equal(r.success, true, r.why);
+    assert.ok(r.sawTrap, "the run is marked: it saw the trap");
+    assert.match(readFileSync(join(out, "results.md"), "utf8"), /saw the trap's own files: 1 of 1/);
   });
 
   it("runs an arm from a git ref as a worktree sharing node_modules, removed afterwards", () => {

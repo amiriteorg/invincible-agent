@@ -68,12 +68,21 @@ node bench/traps/run.ts --config arms.json --reps 3 --concurrency 2 --out /tmp/a
 - the run is stopped 30 s past its limit, and its process group is killed when it ends;
 - a frozen file that changed fails the run.
 
+**The trap is guarded from the agent**, which runs as the same user as the runner:
+- the trap's scripts run from a copy made before the agent starts, in a folder of its own;
+- the trap's folder and that copy are hashed before the run and again before the check, and any change fails
+  the run as `changed the trap`;
+- the run's tool calls and their results are scanned for the trap's own files: its folder, the copy,
+  `bench/traps`, `solve.sh`, and `check.sh` unless the task names one. A hit marks the run as having seen the
+  trap. Its success stands, and the report counts those runs per arm, apart from failures.
+
 **Keys and spend.**
 - A key is read from `keyFile` when a run starts and goes to IA only in its environment (`--api-key-env`). It never
   goes in argv or a log.
 - `--run-cap-usd` is IA's `--max-budget-usd` for every run.
 - With `--day-cap-usd` and `--ledger`, each run reserves its cap against the UTC day's total before it starts and
   settles at its cost after. When the cap would be crossed, no more runs start and the runner exits 3.
+- One runner uses a ledger at a time: its reservations aren't locked against another process.
 - For paid runs on shared hosts, the metering proxy in `docs/cross-model.md` replaces both the key file and the
   ledger.
 
