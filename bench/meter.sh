@@ -1,0 +1,221 @@
+#!/usr/bin/env bash
+# Paid runs through the metering proxy (invmeter.service; bench/meter/ in the repository): the rig's
+# side. Run as root on the rig host.
+#
+#   bench/meter.sh net      make the meter network, once, before `systemctl start invmeter`
+#   bench/meter.sh check    prove the route: the network, the proxy on it, reached from a container
+#                           by each provider's hostname; no token, no spend
+#   bench/meter.sh run --cap USD --label NAME <model> [bench/run.sh options]
+#                           one batch: open a run on the proxy with this cap, run Invincible-agent on
+#                           <model> through it, close the run
+#
+# The network (invbench-meter-net, 172.31.242.0/24, the host at 172.31.242.1) is the rig's and stays.
+# invmeter listens on the host's address on it (172.31.242.1:8787: its install step's
+# TASK_NET_ADDR), so the network must exist before invmeter starts, and must not be removed while
+# invmeter runs. Task containers join it (compose/meter.yaml). In them the model providers'
+# hostnames resolve to the proxy, so Invincible-agent's base URL keeps the provider's host
+# (invbench/model_route.py).
+#
+# run:
+#   - It checks the route first. Then it opens one run for the batch on the proxy's control socket
+#     (root's alone; INVBENCH_METER_CONTROL, default /run/invmeter/control.sock), with --cap as the
+#     run's cap and the model's upstream as the only one the run may use.
+#   - Only the run's token goes on, in bench/run.sh's environment, and from there to the task
+#     containers as the agent's key. Never a provider key; never on a command line; never printed or
+#     written down.
+#   - The run is closed when the batch ends, however it ends (a stop by SIGTERM waits for bench/run.sh
+#     to end first). The proxy's count (requests, spend) goes into the job's meter-run.json and its
+#     summary.
+#   - Models: deepseek/deepseek-flash, gemini/models/gemini-4-neon, anthropic/claude-opus-5-5 (or
+#     another the proxy lists for that upstream).
+#   - Options after the model go to bench/run.sh, e.g. --task NAME (repeatable) or --concurrency C.
+#     The job is named as compare.sh names its jobs: <label>__invincible-agent__<model>__<tasks>.
+#   - Blocked, headless, install cache: set INVBENCH_BLOCK_BENCHMARK=1, INVBENCH_NONINTERACTIVE=1 and
+#     INVBENCH_INSTALL_CACHE=1 as for any run; they pass through.
+set -euo pipefail
+
+RIG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BENCH_ROOT="${BENCH_ROOT:-/srv/invincible-bench}"
+VENV="$BENCH_ROOT/tools/venv"
+CONTROL="${INVBENCH_METER_CONTROL:-/run/invmeter/control.sock}"
+PROBE_IMAGE=python:3.13-slim-bookworm   # filter.sh's test image: the base of 41 Terminal-Bench 2.0 task images
+LABEL_KV="cc.invincible-bench.rig=amiriteorg/invincible-agent bench"
+
+log() { printf '[meter %s] %s\n' "$(date -u +%H:%M:%SZ)" "$*" >&2; }
+die() { printf '[meter] error: %s\n' "$1" >&2; exit "${2:-2}"; }
+usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"; }
+
+[[ $# -ge 1 ]] || { usage >&2; exit 2; }
+COMMAND=$1
+shift
+case $COMMAND in
+  -h|--help) usage; exit 0 ;;
+  net|check|run) ;;
+  *) die "unknown command '$COMMAND' (net, check, run; see --help)" ;;
+esac
+[[ $(id -u) -eq 0 ]] || die "run as root: the proxy's control socket and Docker are root's"
+[[ -x $VENV/bin/python ]] || die "Harbor's Python is not installed in $VENV; run bench/setup-ultra.sh first"
+
+# invbench.model_route, the one place the network, the address and the routes are written down.
+route_py() {
+  PYTHONPATH="$RIG_DIR" "$VENV/bin/python" -I -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from invbench.model_route import main
+sys.exit(main(sys.argv[2:]))' "$RIG_DIR" "$@"
+}
+env_lines=$(route_py meter-env) || die "invbench.model_route failed (above)"
+eval "$env_lines"   # METER_NETWORK METER_SUBNET METER_ADDRESS METER_PORT METER_HOSTS METER_UPSTREAMS
+
+net_ok() {
+  [[ $(docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{.Gateway}}{{end}}' "$METER_NETWORK" 2>/dev/null) \
+     == "$METER_SUBNET $METER_ADDRESS" ]]
+}
+
+make_net() {
+  if docker network inspect "$METER_NETWORK" >/dev/null 2>&1; then
+    net_ok || die "$METER_NETWORK exists but isn't $METER_SUBNET with the host at $METER_ADDRESS: remove it (with invmeter stopped) and run this again"
+    log "$METER_NETWORK is there ($METER_SUBNET, the host at $METER_ADDRESS)"
+  else
+    docker network create --driver bridge --subnet "$METER_SUBNET" --gateway "$METER_ADDRESS" \
+      --label "$LABEL_KV" "$METER_NETWORK" >/dev/null
+    log "created $METER_NETWORK ($METER_SUBNET, the host at $METER_ADDRESS): invmeter can listen on $METER_ADDRESS:$METER_PORT now"
+  fi
+}
+
+check_route() {
+  net_ok || die "no $METER_NETWORK as it should be ($METER_SUBNET, the host at $METER_ADDRESS): run bench/meter.sh net"
+  [[ -S $CONTROL ]] || die "no control socket at $CONTROL: is invmeter running? (systemctl start invmeter)"
+  # The proxy's answer to a request with no route: a 404, given before any token is looked at.
+  local reply
+  reply=$(curl -s --max-time 10 "http://$METER_ADDRESS:$METER_PORT/" || true)
+  [[ $reply == *"meter: no such route"* ]] \
+    || die "the proxy doesn't answer on $METER_ADDRESS:$METER_PORT: its listen needs that address (TASK_NET_ADDR=$METER_ADDRESS in its install step)"
+  # The same from a container on the network, by each provider's hostname, as a task container asks.
+  local hosts=() host
+  for host in $METER_HOSTS; do hosts+=(--add-host "$host:$METER_ADDRESS"); done
+  # shellcheck disable=SC2086 # METER_HOSTS: hostnames, one word each
+  docker run --rm --network "$METER_NETWORK" "${hosts[@]}" --label "$LABEL_KV" --cpu-shares 64 \
+    "$PROBE_IMAGE" python3 -I -c '
+import sys, urllib.error, urllib.request
+port = sys.argv[1]
+for host in sys.argv[2:]:
+    try:
+        urllib.request.urlopen(f"http://{host}:{port}/", timeout=10)
+        sys.exit(f"{host}: a request with no route got 200, so this is not the metering proxy")
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace")
+        if e.code != 404 or "meter: no such route" not in body:
+            sys.exit(f"{host}: {e.code} {body[:200]!r}, not the metering proxy")
+    except OSError as e:
+        sys.exit(f"{host}: no answer ({e})")
+    print(f"{host}:{port} reaches the metering proxy")' "$METER_PORT" $METER_HOSTS >&2 \
+    || die "a container on $METER_NETWORK doesn't reach the proxy (above)"
+  log "route checked: the proxy at $METER_ADDRESS:$METER_PORT on $METER_NETWORK, reached from a container by $METER_HOSTS"
+}
+
+# The batch's run on the proxy: CLOSE_TOKEN while it is open, JOB_DIR where its count goes.
+CLOSE_TOKEN="" JOB_DIR="" CAP="" UPSTREAM=""
+close_run() {
+  [[ -n $CLOSE_TOKEN ]] || return 0
+  local reply=""
+  # The token is in the URL, so curl reads the URL from stdin, never from its command line. A run
+  # closes once its requests under way have ended (each has 15 minutes at most).
+  reply=$(printf 'url = "http://meter/runs/%s"\n' "$CLOSE_TOKEN" \
+    | curl -s --max-time 960 --unix-socket "$CONTROL" -X DELETE --config -) || reply=""
+  CLOSE_TOKEN=""
+  if [[ $reply != *'"spentUsd"'* ]]; then
+    log "could not close the run on the proxy (${reply:-no answer}); systemctl restart invmeter drops every open run"
+    return 0
+  fi
+  if [[ -d $JOB_DIR ]]; then
+    printf '%s' "$reply" | "$VENV/bin/python" -I -c '
+import json, sys
+out, cap, upstream, closed = sys.argv[1:]
+r = json.load(sys.stdin)
+record = {"run": r.get("run"), "upstream": upstream, "capUsd": float(cap), "spentUsd": r.get("spentUsd"),
+          "requests": r.get("requests"), "closed_utc": closed}
+with open(out, "w", encoding="utf-8") as fh:
+    json.dump(record, fh, indent=2)' "$JOB_DIR/meter-run.json" "$CAP" "$UPSTREAM" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    PYTHONPATH="$RIG_DIR" "$VENV/bin/python" -m invbench.summarize "$JOB_DIR" --out-dir "$BENCH_ROOT/results" >/dev/null \
+      || log "could not summarize $JOB_DIR again with the proxy's count"
+  fi
+  log "closed the run on the proxy: ${reply}"
+}
+
+run_batch() {
+  local label="" model a route reply token rc
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      --cap) CAP=${2:?--cap needs a value}; shift 2 ;;
+      --label) label=${2:?--label needs a value}; shift 2 ;;
+      *) break ;;
+    esac
+  done
+  if ! [[ $CAP =~ ^[0-9]+([.][0-9]+)?$ ]] || ! awk -v c="$CAP" 'BEGIN { exit !(c > 0) }'; then
+    die "--cap must be a number of US dollars above 0"
+  fi
+  [[ $label =~ ^[A-Za-z0-9._-]+$ ]] || die "--label is needed: letters, digits, '.', '_' and '-'"
+  [[ $# -ge 1 ]] || die "name the model, e.g. gemini/models/gemini-4-neon"
+  model=$1
+  shift
+  for a in "$@"; do
+    [[ $a != --job-name ]] || die "the job is named after --label: leave out --job-name"
+  done
+  route=$(route_py shell --harness invincible-agent --model "$model") || die "no route through the proxy for $model (above)"
+  eval "$route"   # METER_UPSTREAM, METER_BASE_URL, ...
+  UPSTREAM=$METER_UPSTREAM
+  # Named as compare.sh names its jobs: label, harness, model, and the tasks (all, tN or namedN).
+  local scope=all named=0 i next
+  for (( i = 1; i <= $#; i++ )); do
+    case ${!i} in
+      --task) named=$((named + 1)) ;;
+      --tasks) next=$((i + 1)); scope="t${!next:-}" ;;
+    esac
+  done
+  (( named == 0 )) || scope="named$named"
+  local job="${label}__invincible-agent__${model//\//-}__${scope}"
+  JOB_DIR="$BENCH_ROOT/jobs/$job"
+  [[ ! -e $JOB_DIR ]] || die "job $job already exists: pick another --label"
+  check_route
+
+  # Open the run. Its token stays in this process, and in bench/run.sh's environment.
+  reply=$(printf '{"run": "%s", "capUsd": %s, "upstreams": ["%s"]}' "$job" "$CAP" "$UPSTREAM" \
+    | curl -s --max-time 30 --unix-socket "$CONTROL" -X POST -H 'content-type: application/json' \
+        --data-binary @- http://meter/runs) || die "the proxy's control socket did not answer"
+  token=$(printf '%s' "$reply" | "$VENV/bin/python" -I -c '
+import json, sys
+try:
+    print(json.load(sys.stdin).get("token") or "")
+except ValueError:
+    print("")')
+  if [[ ! $token =~ ^meter-[0-9a-f]{48}$ ]]; then
+    die "the proxy did not open the run: $(printf '%s' "$reply" | "$VENV/bin/python" -I -c '
+import json, sys
+try:
+    print(json.load(sys.stdin).get("error") or "no error given")
+except ValueError:
+    print("an answer that is not JSON")')"
+  fi
+  CLOSE_TOKEN=$token
+  trap close_run EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  log "opened run $job on the proxy: cap \$$CAP, upstream $UPSTREAM only"
+
+  set +e
+  INVBENCH_METER=1 INVBENCH_METER_TOKEN="$token" INVBENCH_JOB_CAP_USD="$CAP" \
+    "$RIG_DIR/run.sh" invincible-agent "$model" --job-name "$job" "$@"
+  rc=$?
+  set -e
+  token=""
+  close_run
+  exit "$rc"
+}
+
+case $COMMAND in
+  net) make_net ;;
+  check) check_route ;;
+  run) run_batch "$@" ;;
+esac

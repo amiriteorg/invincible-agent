@@ -1,0 +1,399 @@
+"""bench/run.sh and bench/meter.sh through the metering proxy, run for real in a sandbox.
+
+Docker, Harbor, the proxy's control socket and the root check are fakes. No model is called, no
+container starts and nothing runs as root. These tests need bash 4 or later and curl; they are
+skipped without them.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socketserver
+import subprocess
+import sys
+import tempfile
+import textwrap
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+
+BENCH = Path(__file__).resolve().parents[1]
+TOKEN = "meter-" + "cd" * 24
+NET_OK = "172.31.242.0/24 172.31.242.1"
+
+
+def _bash() -> str | None:
+    bash = shutil.which("bash")
+    if bash is None:
+        return None
+    major = subprocess.run([bash, "-c", "echo ${BASH_VERSINFO[0]}"], capture_output=True, text=True).stdout
+    return bash if major.strip().isdigit() and int(major) >= 4 else None
+
+
+BASH = _bash()
+CURL = shutil.which("curl")
+SKIP = "needs bash 4+ and curl"
+
+
+def _script(path: Path, text: str) -> None:
+    path.write_text(textwrap.dedent(text).lstrip(), encoding="utf-8")
+    path.chmod(0o755)
+
+
+class Sandbox:
+    """A temp BENCH_ROOT with a stand-in venv, and fake commands first on PATH."""
+
+    def __init__(self, test: unittest.TestCase):
+        tmp = Path(tempfile.mkdtemp(prefix="invbench-meter-"))
+        test.addCleanup(shutil.rmtree, tmp, True)
+        self.tmp = tmp
+        self.root = tmp / "root"
+        self.bin = tmp / "bin"
+        self.log = tmp / "calls.log"
+        self.capture = tmp / "capture.json"
+        venv_bin = self.root / "tools" / "venv" / "bin"
+        venv_bin.mkdir(parents=True)
+        self.bin.mkdir()
+        (venv_bin / "python").symlink_to(sys.executable)
+        _script(venv_bin / "harbor", f"""
+            #!{sys.executable}
+            import json, os, sys
+            argv = sys.argv[1:]
+            if argv[:1] == ["--version"]:
+                print("harbor 0.28.0")
+                sys.exit(0)
+            keys = ["INVBENCH_METER_TOKEN", "INVBENCH_MODEL_ROUTE", "DEEPSEEK_API_KEY", "GEMINI_API_KEY",
+                    "GOOGLE_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"]
+            with open(os.environ["FAKE_CAPTURE"], "w") as fh:
+                json.dump({{"argv": argv, "env": {{k: os.environ.get(k) for k in keys}}}}, fh)
+            if "--dry-run" not in argv:
+                job = os.path.join(argv[argv.index("--jobs-dir") + 1], argv[argv.index("--job-name") + 1])
+                os.makedirs(job, exist_ok=True)
+                with open(os.path.join(job, "result.json"), "w") as fh:
+                    fh.write("{{}}")
+            """)
+        _script(self.bin / "id", """
+            #!/bin/sh
+            if [ "$1" = -u ]; then echo 0; else exec /usr/bin/id "$@"; fi
+            """)
+        _script(self.bin / "df", """
+            #!/bin/sh
+            printf 'Avail\\n 500G\\n'
+            """)
+        _script(self.bin / "ionice", """
+            #!/bin/sh
+            shift 2
+            exec "$@"
+            """)
+        _script(self.bin / "docker", """
+            #!/bin/sh
+            echo "docker $*" >> "$FAKE_LOG"
+            case "$1 $2" in
+              "network inspect")
+                for last in "$@"; do :; done
+                if [ "$last" = invbench-meter-net ] && [ -n "$FAKE_METER_NET" ]; then
+                  [ "$3" = -f ] && echo "$FAKE_METER_NET"
+                  exit 0
+                fi
+                exit 1 ;;
+              "network create") exit 0 ;;
+              "run --rm") echo "probe: ${FAKE_PROBE_RC:-0}" >&2; exit "${FAKE_PROBE_RC:-0}" ;;
+            esac
+            case "$1" in ps) exit 0 ;; inspect|image) exit 1 ;; esac
+            exit 0
+            """)
+        _script(self.bin / "curl", f"""
+            #!/bin/sh
+            echo "curl $*" >> "$FAKE_LOG"
+            for a in "$@"; do
+              case $a in
+                http://172.31.242.1:8787/*)
+                  [ -n "$FAKE_PROXY_UP" ] && printf '{{"error":{{"message":"meter: no such route"}}}}'
+                  exit 0 ;;
+              esac
+            done
+            exec {CURL} "$@"
+            """)
+
+    def env(self, **extra: str) -> dict[str, str]:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("INVBENCH_")}
+        env.update(
+            PATH=f"{self.bin}:{os.environ['PATH']}",
+            BENCH_ROOT=str(self.root),
+            INVBENCH_KEY_DIR=str(self.tmp / "no-keys"),   # a run through the proxy must never look here
+            FAKE_LOG=str(self.log),
+            FAKE_CAPTURE=str(self.capture),
+            FAKE_METER_NET=NET_OK,
+            FAKE_PROXY_UP="1",
+        )
+        env.update(extra)
+        return env
+
+    def calls(self) -> str:
+        return self.log.read_text(encoding="utf-8") if self.log.is_file() else ""
+
+
+@unittest.skipUnless(BASH and CURL, SKIP)
+class RunShMeterTest(unittest.TestCase):
+    def setUp(self):
+        self.box = Sandbox(self)
+        self.package = self.box.tmp / "ia.tgz"
+        self.package.write_bytes(b"not really a tarball")
+
+    def run_sh(self, model: str, *args: str, **env: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [BASH, str(BENCH / "run.sh"), "invincible-agent", model, "--task", "regex-log",
+             "--agent-package", str(self.package), "--concurrency", "1", *args],
+            env=self.box.env(**env), capture_output=True, text=True, timeout=120,
+        )
+
+    def capture(self) -> dict:
+        return json.loads(self.box.capture.read_text())
+
+    def meter_env(self, **extra: str) -> dict[str, str]:
+        # Real provider keys in the caller's environment: none may reach Harbor.
+        return dict(INVBENCH_METER="1", INVBENCH_METER_TOKEN=TOKEN, DEEPSEEK_API_KEY="sk-real-deepseek-key",
+                    GEMINI_API_KEY="real-gemini-key", GOOGLE_API_KEY="real-google-key",
+                    ANTHROPIC_API_KEY="sk-ant-api-real-key", **extra)
+
+    def test_gemini_through_the_proxy(self):
+        run = self.run_sh("gemini/models/gemini-4-neon", **self.meter_env())
+        self.assertEqual(run.returncode, 0, run.stderr)
+        cap = self.capture()
+        argv = " ".join(cap["argv"])
+        self.assertIn("-m gemini/models/gemini-4-neon", argv)
+        self.assertIn("--api-format openai_chat_completions --base-url "
+                      "http://generativelanguage.googleapis.com:8787/gemini --api-key-name INVBENCH_METER_TOKEN", argv)
+        self.assertIn(f"--extra-docker-compose {BENCH / 'compose' / 'meter.yaml'}", argv)
+        self.assertNotIn("balance_key_env", argv)
+        env = cap["env"]
+        self.assertEqual(env["INVBENCH_METER_TOKEN"], TOKEN)
+        self.assertEqual(json.loads(env["INVBENCH_MODEL_ROUTE"])["upstream"], "gemini")
+        for key in ("DEEPSEEK_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+            self.assertIsNone(env[key], key)
+        job = next((self.box.root / "jobs").iterdir())
+        record = json.loads((job / "invbench-run.json").read_text())
+        self.assertEqual(record["route"], "openai")
+        self.assertEqual(record["model_route"]["endpoint"],
+                         "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
+        log = (self.box.root / "logs" / f"{job.name}.log").read_text()
+        self.assertNotIn(TOKEN, run.stdout + run.stderr + log)
+        # The route was checked before the run: the network, then the proxy's own 404.
+        calls = self.box.calls()
+        self.assertIn("docker network inspect -f", calls)
+        self.assertIn("curl -s --max-time 10 http://172.31.242.1:8787/", calls)
+
+    def test_claude_through_the_proxy_speaks_messages(self):
+        run = self.run_sh("anthropic/claude-opus-5-5", **self.meter_env())
+        self.assertEqual(run.returncode, 0, run.stderr)
+        argv = " ".join(self.capture()["argv"])
+        self.assertIn("--api-format anthropic_messages --base-url http://api.anthropic.com:8787/anthropic", argv)
+        job = next((self.box.root / "jobs").iterdir())
+        self.assertEqual(json.loads((job / "invbench-run.json").read_text())["route"], "anthropic")
+
+    def test_gemini_and_claude_never_go_direct(self):
+        for model in ("gemini/models/gemini-4-neon", "anthropic/claude-opus-5-5"):
+            run = self.run_sh(model)
+            self.assertEqual(run.returncode, 2)
+            self.assertIn("runs only through the metering proxy", run.stderr)
+            self.assertFalse(self.box.capture.exists())
+
+    def test_only_invincible_agent_goes_through_the_proxy(self):
+        run = subprocess.run(
+            [BASH, str(BENCH / "run.sh"), "claude-code", "anthropic/claude-opus-5-5", "--task", "regex-log"],
+            env=self.box.env(**self.meter_env()), capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(run.returncode, 2)
+        self.assertIn("only invincible-agent runs through the metering proxy", run.stderr)
+
+    def test_no_token_no_run(self):
+        run = self.run_sh("gemini/models/gemini-4-neon", INVBENCH_METER="1")
+        self.assertEqual(run.returncode, 2)
+        self.assertIn("needs the open run's token", run.stderr)
+        self.assertFalse(self.box.capture.exists())
+
+    def test_no_route_no_run(self):
+        for env, said in ((dict(FAKE_METER_NET=""), "no invbench-meter-net network"),
+                          (dict(FAKE_METER_NET="172.31.243.0/24 172.31.243.1"), "not '172.31.242.0/24 172.31.242.1'"),
+                          (dict(FAKE_PROXY_UP=""), "does not answer on 172.31.242.1:8787")):
+            run = self.run_sh("gemini/models/gemini-4-neon", **self.meter_env(**env))
+            self.assertEqual(run.returncode, 2, env)
+            self.assertIn(said, run.stderr)
+            self.assertFalse(self.box.capture.exists())
+
+    def test_deepseek_direct_is_unchanged(self):
+        run = self.run_sh("deepseek/deepseek-flash", "--dry-run")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        argv = " ".join(self.capture()["argv"])
+        self.assertIn("--api-format openai_chat_completions --base-url https://api.deepseek.com -i regex-log", argv)
+        self.assertIn("balance_key_env=DEEPSEEK_API_KEY", argv)
+        self.assertNotIn("meter.yaml", argv)
+        self.assertNotIn("--api-key-name", argv)
+
+    def test_deepseek_through_the_proxy_for_parity(self):
+        run = self.run_sh("deepseek/deepseek-flash", **self.meter_env())
+        self.assertEqual(run.returncode, 0, run.stderr)
+        argv = " ".join(self.capture()["argv"])
+        self.assertIn("--base-url http://api.deepseek.com:8787/deepseek --api-key-name INVBENCH_METER_TOKEN", argv)
+        self.assertNotIn("balance_key_env", argv)   # no key here to read the balance with
+
+
+class _Control(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+
+def start_control(test: unittest.TestCase, open_reply: tuple[int, dict]) -> tuple[Path, list]:
+    """A stand-in for the proxy's control socket: POST /runs, DELETE /runs/<token>."""
+    seen: list = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def reply(self, status: int, body: dict) -> None:
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            seen.append(("POST", self.path, body))
+            self.reply(*open_reply)
+
+        def do_DELETE(self):
+            seen.append(("DELETE", self.path, None))
+            if self.path == f"/runs/{TOKEN}":
+                self.reply(200, {"run": "batch", "spentUsd": 0.42, "requests": 17})
+            else:
+                self.reply(404, {"error": "no open run with that token"})
+
+    # macOS caps a socket's path near 104 bytes, so a short folder of its own.
+    folder = Path(tempfile.mkdtemp(prefix="im", dir="/tmp"))
+    test.addCleanup(shutil.rmtree, folder, True)
+    path = folder / "c.sock"
+    server = _Control(str(path), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    test.addCleanup(server.server_close)
+    test.addCleanup(server.shutdown)
+    return path, seen
+
+
+@unittest.skipUnless(BASH and CURL, SKIP)
+class MeterShTest(unittest.TestCase):
+    def setUp(self):
+        self.box = Sandbox(self)
+        # bench/meter.sh calls the run.sh beside it: a stand-in there that records how it was called.
+        self.rig = self.box.tmp / "rig"
+        self.rig.mkdir()
+        shutil.copy2(BENCH / "meter.sh", self.rig / "meter.sh")
+        (self.rig / "invbench").symlink_to(BENCH / "invbench")
+        self.run_capture = self.box.tmp / "run.json"
+        _script(self.rig / "run.sh", f"""
+            #!{sys.executable}
+            import json, os, sys
+            keys = ["INVBENCH_METER", "INVBENCH_METER_TOKEN", "INVBENCH_JOB_CAP_USD", "DEEPSEEK_API_KEY"]
+            with open({str(self.run_capture)!r}, "w") as fh:
+                json.dump({{"argv": sys.argv[1:], "env": {{k: os.environ.get(k) for k in keys}}}}, fh)
+            job = os.path.join(os.environ["BENCH_ROOT"], "jobs", sys.argv[sys.argv.index("--job-name") + 1])
+            os.makedirs(job, exist_ok=True)
+            with open(os.path.join(job, "result.json"), "w") as fh:
+                fh.write("{{}}")
+            sys.exit(int(os.environ.get("FAKE_RUN_RC", "0")))
+            """)
+
+    def meter(self, *args: str, control: Path | None = None, **env: str) -> subprocess.CompletedProcess:
+        extra = {"INVBENCH_METER_CONTROL": str(control or self.box.tmp / "no.sock"), **env}
+        return subprocess.run([BASH, str(self.rig / "meter.sh"), *args], env=self.box.env(**extra),
+                              capture_output=True, text=True, timeout=120)
+
+    def test_a_batch_opens_one_capped_run_passes_only_its_token_and_closes_it(self):
+        control, seen = start_control(self, (200, {"token": TOKEN}))
+        run = self.meter("run", "--cap", "2.5", "--label", "neon-aa1", "gemini/models/gemini-4-neon",
+                         "--task", "regex-log", control=control, FAKE_RUN_RC="3",
+                         DEEPSEEK_API_KEY="sk-real-deepseek-key")
+        self.assertEqual(run.returncode, 3, run.stderr)   # run.sh's own exit status
+        job = "neon-aa1__invincible-agent__gemini-models-gemini-4-neon__named1"
+        self.assertEqual(seen[0], ("POST", "/runs", {"run": job, "capUsd": 2.5, "upstreams": ["gemini"]}))
+        self.assertEqual(seen[1], ("DELETE", f"/runs/{TOKEN}", None))
+        called = json.loads(self.run_capture.read_text())
+        self.assertEqual(called["argv"], ["invincible-agent", "gemini/models/gemini-4-neon", "--job-name", job,
+                                          "--task", "regex-log"])
+        self.assertEqual(called["env"]["INVBENCH_METER"], "1")
+        self.assertEqual(called["env"]["INVBENCH_METER_TOKEN"], TOKEN)
+        self.assertEqual(called["env"]["INVBENCH_JOB_CAP_USD"], "2.5")
+        counted = json.loads((self.box.root / "jobs" / job / "meter-run.json").read_text())
+        self.assertEqual((counted["spentUsd"], counted["requests"], counted["capUsd"], counted["upstream"]),
+                         (0.42, 17, 2.5, "gemini"))
+        # The token is never printed, and never on a command line (curl reads the close's URL from stdin).
+        self.assertNotIn(TOKEN, run.stdout + run.stderr)
+        self.assertNotIn(TOKEN, self.box.calls())
+        self.assertIn("--config -", self.box.calls())
+
+    def test_a_refused_run_starts_nothing(self):
+        control, seen = start_control(self, (402, {"error": "the day's cap can't hold that run"}))
+        run = self.meter("run", "--cap", "500", "--label", "big", "anthropic/claude-opus-5-5", control=control)
+        self.assertEqual(run.returncode, 2)
+        self.assertIn("the proxy did not open the run: the day's cap can't hold that run", run.stderr)
+        self.assertFalse(self.run_capture.exists())
+        self.assertEqual([s[0] for s in seen], ["POST"])
+
+    def test_a_bad_batch_is_refused_before_the_proxy(self):
+        control, seen = start_control(self, (200, {"token": TOKEN}))
+        for args, said in ((["--cap", "0", "--label", "x", "gemini/models/gemini-4-neon"], "--cap must be"),
+                           (["--cap", "1", "gemini/models/gemini-4-neon"], "--label is needed"),
+                           (["--cap", "1", "--label", "x", "gemini/models/gemini-4-neon", "--job-name", "y"],
+                            "leave out --job-name"),
+                           (["--cap", "1", "--label", "x", "openai/gpt-x"], "no route through the proxy")):
+            run = self.meter("run", *args, control=control)
+            self.assertEqual(run.returncode, 2, args)
+            self.assertIn(said, run.stderr)
+        self.assertEqual(seen, [])
+        self.assertFalse(self.run_capture.exists())
+
+    def test_check(self):
+        control, _ = start_control(self, (200, {"token": TOKEN}))
+        ok = self.meter("check", control=control)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertIn("route checked", ok.stderr)
+        probe = next(line for line in self.box.calls().splitlines() if line.startswith("docker run"))
+        for host in ("api.deepseek.com", "generativelanguage.googleapis.com", "api.anthropic.com"):
+            self.assertIn(f"--add-host {host}:172.31.242.1", probe)
+        self.assertIn("--network invbench-meter-net", probe)
+        for env, said in ((dict(FAKE_METER_NET=""), "run bench/meter.sh net"),
+                          (dict(FAKE_PROXY_UP=""), "doesn't answer on 172.31.242.1:8787"),
+                          (dict(FAKE_PROBE_RC="1"), "a container on invbench-meter-net doesn't reach the proxy")):
+            bad = self.meter("check", control=control, **env)
+            self.assertEqual(bad.returncode, 2, env)
+            self.assertIn(said, bad.stderr)
+        self.assertIn("no control socket", self.meter("check").stderr)
+
+    def test_net(self):
+        made = self.meter("net", FAKE_METER_NET="")
+        self.assertEqual(made.returncode, 0, made.stderr)
+        self.assertIn("docker network create --driver bridge --subnet 172.31.242.0/24 --gateway 172.31.242.1",
+                      self.box.calls())
+        again = self.meter("net")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("invbench-meter-net is there", again.stderr)
+        wrong = self.meter("net", FAKE_METER_NET="172.31.243.0/24 172.31.243.1")
+        self.assertEqual(wrong.returncode, 2)
+        self.assertIn("exists but isn't 172.31.242.0/24", wrong.stderr)
+
+    def test_only_root(self):
+        _script(self.box.bin / "id", """
+            #!/bin/sh
+            if [ "$1" = -u ]; then echo 1000; else exec /usr/bin/id "$@"; fi
+            """)
+        run = self.meter("check")
+        self.assertEqual(run.returncode, 2)
+        self.assertIn("run as root", run.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
