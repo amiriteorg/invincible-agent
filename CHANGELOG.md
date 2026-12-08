@@ -30,8 +30,10 @@
   is told it is planning, and the user switches the mode to have the plan carried out. `--mode plan` starts there.
 - `--api-key-file <path>` (`INVINCIBLE_AGENT_API_KEY_FILE`): the key is read from a file at each model request, so a
   key that changes in it (a metering proxy's run token after a restart) is sent from the next request on, in a live
-  ACP session too. It comes after `--api-key-env` and before `INVINCIBLE_AGENT_API_KEY`. A file that gives no key
-  fails that request, naming the file, never what it holds. ACP's `authenticate` counts the file while it holds a key.
+  ACP session too. It comes after `--api-key-env` and before `INVINCIBLE_AGENT_API_KEY`. A request refused for its key
+  (401, 403) is sent once more if the file holds another key by then. A file that gives no key fails that request,
+  naming the file, never what it holds. ACP's `authenticate` counts the file while it holds a key. Commands can read
+  the file: use it for a key whose loss is bounded, such as a metering proxy's run token.
 
 ## 0.2.0
 

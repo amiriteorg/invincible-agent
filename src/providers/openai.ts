@@ -6,7 +6,7 @@
  * the endpoint ignored `stream: true`.
  */
 import type { ToolSpec } from "../tools/registry.ts";
-import { adaptiveCall, joinUrl, mapFinish, requestKey, tokenCount, type Adaptable, type ProviderConfig } from "./common.ts";
+import { adaptiveCall, joinUrl, mapFinish, tokenCount, withKeyRetry, type Adaptable, type ProviderConfig } from "./common.ts";
 import { isContextOverflow, postStream, redact } from "./http.ts";
 import { openAIReasoning } from "./reasoning.ts";
 import { ProviderError, type ChatMessage, type ModelRequest, type ModelResponse, type Provider, type StreamHandlers, type Usage, type ImageBlock } from "./types.ts";
@@ -173,8 +173,11 @@ export class OpenAIProvider implements Provider {
     return adaptiveCall(this.state, request, handlers, this.config.retry, (maxTokens) => this.once(request, handlers, maxTokens));
   }
 
-  private async once(request: ModelRequest, handlers: StreamHandlers, maxTokens: number): Promise<ModelResponse> {
-    const key = requestKey(this.config);
+  private once(request: ModelRequest, handlers: StreamHandlers, maxTokens: number): Promise<ModelResponse> {
+    return withKeyRetry(this.config, handlers, (key) => this.attempt(request, handlers, maxTokens, key));
+  }
+
+  private async attempt(request: ModelRequest, handlers: StreamHandlers, maxTokens: number, key: string | undefined): Promise<ModelResponse> {
     const secrets = key ? [key] : [];
     let text = "";
     let reasoning = "";

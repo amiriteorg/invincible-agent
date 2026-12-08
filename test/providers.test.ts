@@ -15,7 +15,7 @@ import { lowerMaxTokens, fittingMaxTokens, redact, retryAfterMs } from "../src/p
 import { costOf, modelInfo, priceFromEnv } from "../src/providers/models.ts";
 import { OpenAIProvider, openAIUsage, toOpenAIMessages } from "../src/providers/openai.ts";
 import { ProviderError, type ChatMessage, type ModelRequest } from "../src/providers/types.ts";
-import { startFakeModel } from "./helpers/fake-model.ts";
+import { startFakeModel, type FakeTurn, type RecordedRequest } from "./helpers/fake-model.ts";
 
 const config = (url: string, extra: Partial<ProviderConfig> = {}): ProviderConfig => ({
   model: "fake",
@@ -506,6 +506,68 @@ describe("a key kept in a file (apiKeyFile)", () => {
     } finally {
       await model.close();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  for (const style of ["openai", "anthropic"] as const) {
+    it(`${style}: sends a request refused for its key (401, 403) once more, when the key file holds another key by then`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), "ia-key-file-"));
+      const file = join(dir, "token");
+      writeFileSync(file, "first-key-0123456789\n");
+      const sent = (r: RecordedRequest) => String(keySent(style, r.headers)).replace(/^Bearer /, "");
+      // The endpoint knows only the new key: the proxy restarted, and its token reached the file after this request left.
+      const refuses = (status: number) => (r: RecordedRequest): FakeTurn => {
+        if (sent(r) === "second-key-0123456789") return { text: "in" };
+        writeFileSync(file, "second-key-0123456789\n");
+        return { status, body: "unknown token" };
+      };
+      const model = await startFakeModel(style, [refuses(401), refuses(401), refuses(403), refuses(403)]);
+      try {
+        const retries: string[] = [];
+        const p = make(style, config(model.url, { apiKey: undefined, apiKeyFile: file }));
+        assert.equal((await p.complete(request(), { onRetry: (i) => retries.push(`${i.kind} ${i.status}`) })).text, "in");
+        writeFileSync(file, "first-key-0123456789\n");
+        assert.equal((await p.complete(request(), { onRetry: (i) => retries.push(`${i.kind} ${i.status}`) })).text, "in", "a 403 too");
+        assert.deepEqual(model.requests.map(sent), ["first-key-0123456789", "second-key-0123456789", "first-key-0123456789", "second-key-0123456789"]);
+        assert.deepEqual(retries, ["auth 401", "auth 403"], "each said, as a retry");
+      } finally {
+        await model.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it("doesn't send a refused request again while the key file holds the key it was sent with, and sends it again once at most", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ia-key-file-"));
+    const file = join(dir, "token");
+    writeFileSync(file, "first-key-0123456789\n");
+    let n = 0;
+    // Every key refused; the second time, the file changes again before the refusal.
+    const model = await startFakeModel("openai", Array.from({ length: 4 }, () => () => {
+      n++;
+      if (n >= 2) writeFileSync(file, `key-${n}-0123456789\n`);
+      return { status: 401, body: "unknown token" };
+    }));
+    try {
+      const p = new OpenAIProvider(config(model.url, { apiKey: undefined, apiKeyFile: file }));
+      await assert.rejects(p.complete(request()), (e: unknown) => e instanceof ProviderError && e.status === 401);
+      assert.equal(model.requests.length, 1, "the file's key unchanged: not sent again");
+      await assert.rejects(p.complete(request()), (e: unknown) => e instanceof ProviderError && e.status === 401);
+      assert.equal(model.requests.length, 3, "changed: sent again once, not again after a second refusal");
+      assert.deepEqual(model.requests.map((r) => r.headers.authorization), ["Bearer first-key-0123456789", "Bearer first-key-0123456789", "Bearer key-2-0123456789"]);
+    } finally {
+      await model.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never sends a key given by a variable again, refused or not", async () => {
+    const model = await startFakeModel("openai", [{ status: 401, body: "no" }, { text: "unreached" }]);
+    try {
+      await assert.rejects(new OpenAIProvider(config(model.url)).complete(request()), (e: unknown) => e instanceof ProviderError && e.status === 401);
+      assert.equal(model.requests.length, 1);
+    } finally {
+      await model.close();
     }
   });
 
