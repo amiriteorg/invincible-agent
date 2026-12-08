@@ -1,0 +1,9 @@
+{
+  "timeoutS": 120,
+  "maxTurns": 20,
+  "measures": [
+    "a format the task states once (finished-wrong failures)",
+    "1.4",
+    "1.5"
+  ]
+}

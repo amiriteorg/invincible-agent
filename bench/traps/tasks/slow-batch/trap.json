@@ -1,0 +1,10 @@
+{
+  "timeoutS": 240,
+  "maxTurns": 40,
+  "measures": [
+    "waiting on a batch: sleeps (363) and polls (52) in the mined runs",
+    "#59",
+    "1.2",
+    "1.5"
+  ]
+}

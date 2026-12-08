@@ -1,0 +1,1 @@
+Start the batch with ./start.sh. It works in the background, writes out/part1.txt to out/part8.txt one at a time, and creates out/DONE when it has finished. Once it has finished, write result.txt: the contents of out/part1.txt to out/part8.txt, in that order, one per line.
