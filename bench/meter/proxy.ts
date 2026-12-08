@@ -71,6 +71,8 @@ export interface MeterConfig {
   closeWaitMs?: number;
   /** Start only if node, the proxy's code and its config are root's and no one else can write them. */
   hardened?: boolean;
+  /** The clock (tests only): the time each request is reserved at, and so the UTC day it counts on. */
+  now?: () => Date;
 }
 
 /** The one request (a POST) IA makes to each kind of provider: nothing else is ever forwarded. */
@@ -381,8 +383,15 @@ interface Run {
   active: Set<() => void>;
   /** A reply came at a speed or tier other than the standard one: the run takes no more requests. */
   stopped: boolean;
-  /** Its requests refused for a cap (402): its own cap's, and the day's. */
+  /** Its requests refused for a cap (402): its own cap's (its day cap's included), and the day's. */
   refused: { runCap: number; dayCap: number };
+  /** Its own cap for each UTC day (POST /runs dayCapUsd), or null: then only its cap and the instance's day cap hold it. */
+  dayCapUsd: number | null;
+  /** The UTC day it is counted on, and its spend and its requests' worst cases that day. A request counts on the day
+   * it was reserved, when it settles too. */
+  day: string;
+  daySpentUsd: number;
+  dayReservedUsd: number;
 }
 
 /** What a request that has reserved its worst case settles against. */
@@ -391,6 +400,8 @@ interface Held {
   id: string;
   worst: number;
   at: Date;
+  /** The UTC day it was reserved on: its run's day it counts on. */
+  day: string;
   price: Price;
   model: string;
 }
@@ -426,6 +437,7 @@ const ERRORS = {
   runBusy: [429, "meter: this run has too many requests at once; try again"],
   dayCap: [402, "meter: the day's cap is reached"],
   runCap: [402, "meter: this run's cap is reached"],
+  runDayCap: [402, "meter: this run's spend for today (UTC) is at its day cap; it can go on tomorrow"],
   unreachable: [502, "meter: the provider could not be reached"],
   timeout: [504, "meter: the provider didn't answer in time"],
   slowBody: [408, "meter: the request's body didn't arrive in time"],
@@ -475,6 +487,7 @@ export class Meter {
 
   constructor(config: MeterConfig, opts: { configPath?: string } = {}) {
     this.config = config;
+    this.day = utcDay(this.now());
     if (config.hardened) {
       rootOnly(process.execPath, "node");
       for (const f of ["proxy.ts", "../../src/providers/models.ts", "../../src/providers/credentials.ts"]) rootOnly(fileURLToPath(new URL(f, import.meta.url)), "the proxy's code");
@@ -498,8 +511,8 @@ export class Meter {
    */
   private loadLedger(): void {
     if (!existsSync(this.ledgerPath)) return;
-    const day = utcDay();
-    const month = utcMonth();
+    const day = utcDay(this.now());
+    const month = utcMonth(this.now());
     type Entry = { kind: string; id?: string; day: string; month: string; usd: number; upstream?: string };
     const count = (e: Entry): void => {
       if (e.day === day) this.spentToday += e.usd;
@@ -523,8 +536,14 @@ export class Meter {
     for (const e of unsettled.values()) count(e);
   }
 
-  private rollDay(): void {
-    const day = utcDay();
+  /** What time it is: the system's, or the config's clock in tests. */
+  private now(): Date {
+    // A function only: the config file is JSON, where a stray "now" would be a string.
+    return typeof this.config.now === "function" ? this.config.now() : new Date();
+  }
+
+  private rollDay(at = this.now()): void {
+    const day = utcDay(at);
     if (day !== this.day) {
       this.day = day;
       this.spentToday = 0;
@@ -535,8 +554,16 @@ export class Meter {
   committed(): number {
     this.rollDay();
     let open = 0;
-    for (const r of this.runs.values()) if (r.open) open += Math.max(0, r.capUsd - r.spentUsd - r.reservedUsd);
+    for (const r of this.runs.values()) if (r.open) open += this.couldReserveToday(r);
     return this.spentToday + this.reservedToday + open;
+  }
+
+  /** What an open run could still reserve today: what is left of its cap, and no more than is left today of its day cap. */
+  private couldReserveToday(r: Run): number {
+    const left = Math.max(0, r.capUsd - r.spentUsd - r.reservedUsd);
+    if (r.dayCapUsd === null) return left;
+    const usedToday = r.day === this.day ? r.daySpentUsd + r.dayReservedUsd : 0;
+    return Math.min(left, Math.max(0, r.dayCapUsd - usedToday));
   }
 
   status(): Record<string, unknown> {
@@ -551,12 +578,17 @@ export class Meter {
     };
   }
 
-  openRun(run: string, capUsd: number, upstreams: string[] | null): { token: string } | { refused: string } {
+  /**
+   * Opens a run with its cap, and, with dayCapUsd, a cap for each UTC day too: then it can stay open across days, and
+   * what it could reserve today is the less of its cap and its day cap. The instance's day cap must hold that.
+   */
+  openRun(run: string, capUsd: number, upstreams: string[] | null, dayCapUsd: number | null = null): { token: string } | { refused: string } {
     if (!(Number.isFinite(capUsd) && capUsd > 0)) return { refused: "a run needs a cap above 0" };
-    if (this.committed() + capUsd > this.config.dayCapUsd + 1e-12) return { refused: "the day's cap can't hold that run" };
+    if (dayCapUsd !== null && !(Number.isFinite(dayCapUsd) && dayCapUsd > 0)) return { refused: "a run's day cap must be above 0" };
+    if (this.committed() + (dayCapUsd === null ? capUsd : Math.min(capUsd, dayCapUsd)) > this.config.dayCapUsd + 1e-12) return { refused: "the day's cap can't hold that run" };
     const token = `meter-${randomBytes(24).toString("hex")}`;
-    this.runs.set(token, { run: capped(run), token, capUsd, spentUsd: 0, reservedUsd: 0, inFlight: 0, requests: 0, upstreams, open: true, drained: null, active: new Set(), stopped: false, refused: { runCap: 0, dayCap: 0 } });
-    this.ledger({ kind: "open", run: capped(run), usd: capUsd });
+    this.runs.set(token, { run: capped(run), token, capUsd, spentUsd: 0, reservedUsd: 0, inFlight: 0, requests: 0, upstreams, open: true, drained: null, active: new Set(), stopped: false, refused: { runCap: 0, dayCap: 0 }, dayCapUsd, day: this.day, daySpentUsd: 0, dayReservedUsd: 0 });
+    this.ledger({ kind: "open", run: capped(run), usd: capUsd, ...(dayCapUsd === null ? {} : { dayUsd: dayCapUsd }) });
     return { token };
   }
 
@@ -588,7 +620,7 @@ export class Meter {
   }
 
   private ledger(e: Record<string, unknown>): void {
-    const at = new Date();
+    const at = this.now();
     appendFileSync(this.ledgerPath, `${JSON.stringify({ t: at.toISOString(), day: utcDay(at), month: utcMonth(at), ...e })}\n`, { mode: 0o600 });
   }
 
@@ -703,9 +735,9 @@ export class Meter {
       if (!price) return fail(res, "noPrice");
 
       // Reserve the worst case, all in one synchronous step: no request can slip between the check and the reservation.
-      const now = new Date();
+      const now = this.now();
       const worst = worstCaseUsd(price, upstream.format, body.length, maxTokens + (upstream.thinkingAllowance ?? 0), now, images * (upstream.imageTokens ?? IMAGE_TOKENS));
-      this.rollDay();
+      this.rollDay(now);
       if (!run.open) return fail(res, "token");
       if (run.stopped) return fail(res, "stopped");
       if (this.spentToday + this.reservedToday + worst > this.config.dayCapUsd + 1e-12) {
@@ -716,10 +748,24 @@ export class Meter {
         run.refused.runCap++;
         return fail(res, "runCap");
       }
+      // A run with a day cap of its own: counted on the UTC day each request is reserved on.
+      const day = utcDay(now);
+      if (run.dayCapUsd !== null) {
+        if (run.day !== day) {
+          run.day = day;
+          run.daySpentUsd = 0;
+          run.dayReservedUsd = 0;
+        }
+        if (run.daySpentUsd + run.dayReservedUsd + worst > run.dayCapUsd + 1e-12) {
+          run.refused.runCap++;
+          return fail(res, "runDayCap");
+        }
+        run.dayReservedUsd += worst;
+      }
       run.reservedUsd += worst;
       run.requests++;
       this.reservedToday += worst;
-      held = { id: randomBytes(8).toString("hex"), worst, at: now, price, model };
+      held = { id: randomBytes(8).toString("hex"), worst, at: now, day, price, model };
       // In the ledger before the request goes out: should the proxy stop mid-request, a restart counts it as spent.
       this.ledger({ kind: "reserve", id: held.id, run: run.run, upstream: name, model: capped(model), usd: worst });
       at.phase = "provider";
@@ -743,6 +789,11 @@ export class Meter {
     }
     run.reservedUsd -= held.worst;
     this.reservedToday -= held.worst;
+    // On the day it was reserved on: one reserved before midnight doesn't count on the next day.
+    if (run.dayCapUsd !== null && held.day === run.day) {
+      run.dayReservedUsd -= held.worst;
+      run.daySpentUsd += cost;
+    }
     run.spentUsd += cost;
     this.spentToday += cost;
     this.monthByUpstream.set(name, (this.monthByUpstream.get(name) ?? 0) + cost);
@@ -853,7 +904,7 @@ export class Meter {
     if (req.method === "GET" && path === "/runs") return json(200, { runs: this.openRuns() });
     if (req.method === "POST" && path === "/runs") {
       const body = await readBody(req, 64 * 1024);
-      let o: { run?: unknown; capUsd?: unknown; upstreams?: unknown };
+      let o: { run?: unknown; capUsd?: unknown; upstreams?: unknown; dayCapUsd?: unknown };
       try {
         o = JSON.parse(body?.toString("utf8") || "{}") as typeof o;
       } catch {
@@ -861,7 +912,7 @@ export class Meter {
       }
       const upstreams = Array.isArray(o.upstreams) ? o.upstreams.map(String) : null;
       if (upstreams?.some((u) => !Object.hasOwn(this.config.upstreams, u))) return json(400, { error: "an unknown upstream" });
-      const opened = this.openRun(String(o.run ?? ""), Number(o.capUsd), upstreams);
+      const opened = this.openRun(String(o.run ?? ""), Number(o.capUsd), upstreams, o.dayCapUsd === undefined ? null : Number(o.dayCapUsd));
       return "token" in opened ? json(200, { token: opened.token }) : json(402, { error: opened.refused });
     }
     if (req.method === "DELETE" && path.startsWith("/runs/")) {
