@@ -25,12 +25,29 @@ it holds the spend caps for every paid run.
   - The request goes unchanged, except that the run's token is replaced by the key.
   - Redirects aren't followed.
   - Every other method or path gets a 404 and goes nowhere.
-- **What may be asked.**
+- **What may be asked.** Only what Invincible-agent itself sends, so that nothing in a request can raise its price
+  past its worst case.
+  - **The fields:** exactly the top-level fields of IA's own requests (`test/golden/requests`, `BODY_FIELDS`).
+    - OpenAI-style: `model`, `messages`, `stream`, `stream_options`, `tools`, `max_tokens`.
+    - Anthropic: `model`, `max_tokens`, `stream`, `system`, `messages`, `tools`.
+
+    Any other field is refused by name. That covers `speed` (fast mode, twice the price), `n` above 1,
+    `service_tier`, `inference_geo`, `fallbacks`, `context_management` and top-level `cache_control`. IA's optional
+    `temperature`, `thinking`, `reasoning_effort` and `output_config` are refused too, until its golden requests
+    carry them.
+  - **No beta headers** (`anthropic-beta`): each can switch on a feature the worst case doesn't cover. Only
+    `anthropic-version` is passed on.
+  - **Inline content only:** the block and part types IA sends, with images in base64 (Anthropic) or as `data:` URLs
+    (OpenAI-style). An image or document the provider would fetch itself, from a URL or a file, is refused.
   - The model must be one the upstream lists, exactly.
-  - `max_tokens` must be a whole number.
+  - `max_tokens` must be a whole number; with `max_completion_tokens` as well, the larger counts.
   - Server-side tools are refused: for Anthropic, a tool with a `type` other than `custom`, `mcp_servers` or
     `container`; for OpenAI-style providers, a tool that isn't a `function`.
   - A body over 8 MB is refused.
+- **What comes back.** A reply that reports a speed or service tier other than the standard one (`usage.speed` or
+  `usage.service_tier` for Anthropic, `service_tier` for OpenAI-style) stops its run: no more of its requests go out.
+  - The reply goes no further: the client gets a fixed 502 if nothing had been passed on yet, or loses its connection.
+  - It costs at least twice its own counts (fast mode's price) and at least its reservation.
 - **Caps (HTTP 402).** Every request reserves its worst case before it is forwarded, in one synchronous step, so
   requests in parallel can't overshoot a cap.
   - **The worst case:** each byte of the body counts as a prompt token at the dearest input rate (for Anthropic, an

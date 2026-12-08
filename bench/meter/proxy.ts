@@ -66,6 +66,66 @@ export interface MeterConfig {
 
 /** The one request (a POST) IA makes to each kind of provider: nothing else is ever forwarded. */
 const ALLOWED: Record<Upstream["format"], string> = { openai: "/chat/completions", anthropic: "/v1/messages" };
+
+/**
+ * The top-level fields of IA's own requests (test/golden/requests), per kind of provider: no other field goes out, so
+ * none can raise a request's price past its worst case (a speed, a service tier, fallbacks, a data region, a server
+ * feature). IA sends more only when told to (temperature, thinking, reasoning effort), and those are refused here
+ * until its golden requests carry them.
+ */
+export const BODY_FIELDS: Record<Upstream["format"], readonly string[]> = {
+  openai: ["model", "messages", "stream", "stream_options", "tools", "max_tokens"],
+  anthropic: ["model", "max_tokens", "stream", "system", "messages", "tools"],
+};
+
+/** The output a request may cost: the larger of max_tokens and max_completion_tokens; null unless each given is a count. */
+export function maxTokensOf(o: Record<string, unknown>): number | null {
+  const given = [o.max_tokens, o.max_completion_tokens].filter((v) => v !== undefined);
+  if (!given.length || !given.every((v) => isCount(v) && v > 0 && v <= 1_000_000)) return null;
+  return Math.max(...(given as number[]));
+}
+
+/** The content IA sends: these block types (Anthropic) and part types (OpenAI-style), each inline. */
+const ANTHROPIC_BLOCKS = new Set(["text", "image", "tool_use", "tool_result", "thinking", "redacted_thinking"]);
+const OPENAI_PARTS = new Set(["text", "image_url"]);
+
+/** Content of a kind IA doesn't send, or that the provider would fetch itself (a URL, a file): its error, else null. */
+function contentProblem(format: Upstream["format"], parsed: Record<string, unknown>): "urlContent" | "contentType" | null {
+  const blocks = (content: unknown): "urlContent" | "contentType" | null => {
+    if (content === undefined || content === null || typeof content === "string") return null;
+    if (!Array.isArray(content)) return "contentType";
+    for (const b of content) {
+      if (!b || typeof b !== "object") return "contentType";
+      const o = b as Record<string, unknown>;
+      if (format === "anthropic") {
+        if (typeof o.type !== "string" || !ANTHROPIC_BLOCKS.has(o.type)) return "contentType";
+        if (o.source !== undefined || o.type === "image") {
+          const source = o.source as Record<string, unknown> | null | undefined;
+          if (!source || typeof source !== "object" || source.type !== "base64") return "urlContent";
+        }
+        if (o.type === "tool_result") {
+          const inner = blocks(o.content);
+          if (inner) return inner;
+        }
+      } else {
+        if (typeof o.type !== "string" || !OPENAI_PARTS.has(o.type)) return "contentType";
+        if (o.type === "image_url") {
+          const image = o.image_url as unknown;
+          const url = typeof image === "string" ? image : (image as Record<string, unknown> | null)?.url;
+          if (typeof url !== "string" || !url.startsWith("data:")) return "urlContent";
+        }
+      }
+    }
+    return null;
+  };
+  if (!Array.isArray(parsed.messages)) return "contentType";
+  for (const m of parsed.messages) {
+    if (!m || typeof m !== "object") return "contentType";
+    const problem = blocks((m as Record<string, unknown>).content);
+    if (problem) return problem;
+  }
+  return format === "anthropic" ? blocks(parsed.system) : null;
+}
 /** Tokens a provider may add to a prompt beyond its body (tool and system preambles), at most. */
 const OVERHEAD_TOKENS = 4096;
 const KEY_SHAPE = /^[\x21-\x7e]{16,512}$/;
@@ -170,6 +230,8 @@ export class UsageMeter {
   private bad = false;
   /** The last usage object as sent, for the shape record. */
   raw: unknown = null;
+  /** A speed or service tier the reply reports other than the standard one (fast mode costs twice as much). */
+  nonStandard: string | null = null;
 
   constructor(format: Upstream["format"], reasoningApart: boolean, hourWrites: boolean) {
     this.format = format;
@@ -199,11 +261,18 @@ export class UsageMeter {
     }
   }
 
+  /** Notes a speed or tier the reply reports, unless it is one of the standard ones. */
+  private standard(v: unknown, ok: readonly string[]): void {
+    if (v !== undefined && v !== null && !ok.includes(String(v))) this.nonStandard ??= capped(String(v));
+  }
+
   private take(o: Record<string, unknown>): void {
     if (this.format === "anthropic") {
       const u = (o.type === "message_start" ? (o.message as Record<string, unknown> | undefined)?.usage : o.usage) as Record<string, unknown> | undefined;
       if (!u || typeof u !== "object") return;
       this.raw = u;
+      this.standard(u.speed, ["standard"]);
+      this.standard(u.service_tier, ["standard"]);
       const prior = this.usage ?? { input: 0, cacheRead: 0, write5m: 0, write1h: 0, output: 0 };
       const count = (v: unknown, fallback: number): number => {
         if (v === undefined) return fallback;
@@ -226,6 +295,8 @@ export class UsageMeter {
       this.usage = { input: count(u.input_tokens, prior.input), cacheRead: count(u.cache_read_input_tokens, prior.cacheRead), write5m, write1h, output: count(u.output_tokens, prior.output) };
       return;
     }
+    // OpenAI-style replies may name their tier on any chunk.
+    this.standard(o.service_tier, ["default", "standard"]);
     const u = o.usage as Record<string, unknown> | undefined;
     if (!u || typeof u !== "object") return;
     this.raw = u;
@@ -268,6 +339,8 @@ interface Run {
   drained: (() => void) | null;
   /** Ends each of its requests under way: what closing the run uses once its wait is over. */
   active: Set<() => void>;
+  /** A reply came at a speed or tier other than the standard one: the run takes no more requests. */
+  stopped: boolean;
 }
 
 /** What a request that has reserved its worst case settles against. */
@@ -282,6 +355,8 @@ interface Outcome {
   usage: Usage | null;
   status: number;
   meter: UsageMeter | null;
+  /** The speed or tier the reply reported, when it wasn't the standard one. */
+  nonStandard: string | null;
 }
 
 /** The proxy's own errors: fixed text, never an exception's or a provider's. */
@@ -294,6 +369,13 @@ const ERRORS = {
   badBody: [400, "meter: the request isn't JSON"],
   model: [400, "meter: that model isn't one this upstream may use"],
   serverTools: [400, "meter: server-side tools aren't allowed"],
+  beta: [400, "meter: beta headers aren't allowed"],
+  n: [400, "meter: n above 1 isn't allowed"],
+  speed: [400, "meter: speed isn't allowed: only the standard speed is metered"],
+  urlContent: [400, "meter: content must be inline (base64), never a URL or a file"],
+  contentType: [400, "meter: that kind of content isn't allowed"],
+  stopped: [403, "meter: this run is stopped: a reply came at a speed or tier other than the standard one"],
+  nonStandard: [502, "meter: the provider replied at a speed or tier other than the standard one; this run is stopped"],
   maxTokens: [400, "meter: the request must give max_tokens, a whole number"],
   noPrice: [400, "meter: that model has no price"],
   busy: [429, "meter: too many requests at once; try again"],
@@ -415,7 +497,7 @@ export class Meter {
     if (!(Number.isFinite(capUsd) && capUsd > 0)) return { refused: "a run needs a cap above 0" };
     if (this.committed() + capUsd > this.config.dayCapUsd + 1e-12) return { refused: "the day's cap can't hold that run" };
     const token = `meter-${randomBytes(24).toString("hex")}`;
-    this.runs.set(token, { run: capped(run), token, capUsd, spentUsd: 0, reservedUsd: 0, inFlight: 0, requests: 0, upstreams, open: true, drained: null, active: new Set() });
+    this.runs.set(token, { run: capped(run), token, capUsd, spentUsd: 0, reservedUsd: 0, inFlight: 0, requests: 0, upstreams, open: true, drained: null, active: new Set(), stopped: false });
     this.ledger({ kind: "open", run: capped(run), usd: capUsd });
     return { token };
   }
@@ -478,7 +560,10 @@ export class Meter {
     const token = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : String(req.headers["x-api-key"] ?? "").trim();
     const run = this.runs.get(token);
     if (!run || !run.open) return fail(res, "token");
+    if (run.stopped) return fail(res, "stopped");
     if (run.upstreams && !run.upstreams.includes(name)) return fail(res, "upstreamDenied");
+    // A beta header can switch on features the worst case doesn't cover; IA sends none.
+    if (req.headers["anthropic-beta"] !== undefined) return fail(res, "beta");
 
     // The slot comes before the body is read, and one deadline runs from here to the reply's last byte. So a client
     // that sends or reads slowly, or a provider that hangs, holds a slot (and keeps its run from closing) no longer.
@@ -488,7 +573,7 @@ export class Meter {
     const abort = new AbortController();
     const at: { phase: "body" | "provider" | "reply" } = { phase: "body" };
     let held: Held | null = null;
-    let outcome: Outcome = { usage: null, status: 0, meter: null };
+    let outcome: Outcome = { usage: null, status: 0, meter: null, nonStandard: null };
     let released = false;
     // Settles the request (if it reserved) and frees its slot: once, when it ends, however it ends.
     const release = (): void => {
@@ -540,14 +625,21 @@ export class Meter {
       }
       const model = typeof parsed.model === "string" ? parsed.model : "";
       if (!upstream.models.includes(model)) return fail(res, "model");
+      // What could raise the price past the worst case is refused by name first, then every field IA doesn't send.
+      if (parsed.speed !== undefined) return fail(res, "speed");
+      if (parsed.n !== undefined && parsed.n !== 1) return fail(res, "n");
+      const stray = Object.keys(parsed).find((k) => !BODY_FIELDS[upstream.format].includes(k));
+      if (stray !== undefined) return send(res, 400, `meter: the request field "${capped(stray.replace(/[^\w.-]/g, "?"))}" isn't allowed`);
       const tools = Array.isArray(parsed.tools) ? (parsed.tools as Record<string, unknown>[]) : [];
       const serverTools =
         upstream.format === "anthropic"
           ? tools.some((t) => t && t.type !== undefined && t.type !== "custom") || parsed.mcp_servers !== undefined || parsed.container !== undefined
           : tools.some((t) => !t || t.type !== "function");
       if (serverTools) return fail(res, "serverTools");
-      const maxTokens = parsed.max_tokens ?? parsed.max_completion_tokens;
-      if (!isCount(maxTokens) || maxTokens === 0 || maxTokens > 1_000_000) return fail(res, "maxTokens");
+      const problem = contentProblem(upstream.format, parsed);
+      if (problem) return fail(res, problem);
+      const maxTokens = maxTokensOf(parsed);
+      if (maxTokens === null) return fail(res, "maxTokens");
       const price = this.price(model);
       if (!price) return fail(res, "noPrice");
 
@@ -556,6 +648,7 @@ export class Meter {
       const worst = worstCaseUsd(price, upstream.format, body.length, maxTokens, now);
       this.rollDay();
       if (!run.open) return fail(res, "token");
+      if (run.stopped) return fail(res, "stopped");
       if (this.spentToday + this.reservedToday + worst > this.config.dayCapUsd + 1e-12) return fail(res, "dayCap");
       if (run.spentUsd + run.reservedUsd + worst > run.capUsd + 1e-12) return fail(res, "runCap");
       run.reservedUsd += worst;
@@ -569,24 +662,32 @@ export class Meter {
     }
   }
 
-  /** The reply's own counts, priced; the whole reservation when they can't be read, or none came. */
+  /**
+   * The reply's own counts, priced; the whole reservation when they can't be read, or none came. A reply at a speed or
+   * tier other than the standard one costs at least twice its counts (fast mode's price, on every model that has it)
+   * and at least the reservation, and stops its run.
+   */
   private settle(run: Run, name: string, upstream: Upstream, held: Held, outcome: Outcome): void {
-    const { usage, status, meter } = outcome;
-    const cost = usage ? usageCostUsd(usage, held.price, held.at) : held.worst;
+    const { usage, status, meter, nonStandard } = outcome;
+    let cost = usage ? usageCostUsd(usage, held.price, held.at) : held.worst;
+    if (nonStandard) {
+      cost = Math.max(held.worst, 2 * cost);
+      run.stopped = true;
+    }
     run.reservedUsd -= held.worst;
     this.reservedToday -= held.worst;
     run.spentUsd += cost;
     this.spentToday += cost;
     this.monthByUpstream.set(name, (this.monthByUpstream.get(name) ?? 0) + cost);
     this.ledger({ kind: "spend", run: run.run, upstream: name, model: capped(held.model), usd: cost });
-    this.log(this.requestsPath, { run: run.run, upstream: name, host: capped(new URL(upstream.baseUrl).host), model: capped(held.model), status, ...(usage ?? {}), usageKnown: usage !== null, costUsd: cost, reservedUsd: held.worst });
+    this.log(this.requestsPath, { run: run.run, upstream: name, host: capped(new URL(upstream.baseUrl).host), model: capped(held.model), status, ...(usage ?? {}), usageKnown: usage !== null, costUsd: cost, reservedUsd: held.worst, ...(nonStandard ? { nonStandard } : {}) });
     if (upstream.recordUsageShape && meter?.raw && this.shapesLeft-- > 0) this.log(this.shapesPath, { upstream: name, model: capped(held.model), status, usage: numbersIn(meter.raw) });
   }
 
   /** Forwards the request and streams the reply back, reading its counts; the proxy's own errors are fixed text. */
   private async relay(req: IncomingMessage, res: ServerResponse, upstream: Upstream, name: string, body: Buffer, parsed: Record<string, unknown>, abort: AbortController, at: { phase: "body" | "provider" | "reply" }): Promise<Outcome> {
     const headers: Record<string, string> = { "content-type": "application/json", accept: String(req.headers.accept ?? "text/event-stream, application/json") };
-    for (const h of ["anthropic-version", "anthropic-beta"]) if (typeof req.headers[h] === "string") headers[h] = req.headers[h] as string;
+    if (typeof req.headers["anthropic-version"] === "string") headers["anthropic-version"] = req.headers["anthropic-version"];
     const key = this.keys.get(name)!;
     if (upstream.format === "anthropic") headers["x-api-key"] = key;
     else headers.authorization = `Bearer ${key}`;
@@ -603,11 +704,16 @@ export class Meter {
         reply = await fetch(`${upstream.baseUrl.replace(/\/+$/, "")}${ALLOWED[upstream.format]}`, { method: "POST", headers, body, redirect: "manual", signal: abort.signal });
       } catch {
         fail(res, abort.signal.aborted ? "timeout" : "unreachable");
-        return { usage: null, status: abort.signal.aborted ? 504 : 502, meter: null };
+        return { usage: null, status: abort.signal.aborted ? 504 : 502, meter: null, nonStandard: null };
       }
-      if (res.destroyed) return { usage: null, status: reply.status, meter: null };
-      at.phase = "reply";
-      res.writeHead(reply.status, { "content-type": reply.headers.get("content-type") ?? "application/json" });
+      if (res.destroyed) return { usage: null, status: reply.status, meter: null, nonStandard: null };
+      // The reply's head goes out with its first chunk, once that chunk has been read: a reply at another speed or tier
+      // can still be answered with fixed text then.
+      const head = (): void => {
+        if (res.headersSent) return;
+        at.phase = "reply";
+        res.writeHead(reply.status, { "content-type": reply.headers.get("content-type") ?? "application/json" });
+      };
       const meter = new UsageMeter(upstream.format, upstream.reasoningApart === true, JSON.stringify(parsed).includes('"ttl":"1h"'));
       let complete = false;
       try {
@@ -615,10 +721,20 @@ export class Meter {
         if (reply.body) {
           for await (const chunk of reply.body) {
             meter.feed(chunk as Uint8Array);
+            // A reply at another speed or tier goes no further: the provider stops, and the client gets fixed text, or
+            // loses its connection if part of the reply had gone.
+            if (meter.nonStandard) {
+              abort.abort();
+              if (res.headersSent) res.destroy();
+              else fail(res, "nonStandard");
+              broke = true;
+              break;
+            }
             if (res.destroyed) {
               broke = true;
               break;
             }
+            head();
             if (!res.write(chunk)) await Promise.race([once(res, "drain"), gone]);
           }
         }
@@ -626,8 +742,10 @@ export class Meter {
       } catch {
         // the stream broke, or the deadline or the client ended it: the reservation stands
       }
+      head();
       res.end();
-      return { usage: complete && reply.ok ? meter.result() : reply.ok ? null : { input: 0, cacheRead: 0, write5m: 0, write1h: 0, output: 0 }, status: reply.status, meter };
+      const usage = !reply.ok ? { input: 0, cacheRead: 0, write5m: 0, write1h: 0, output: 0 } : complete || meter.nonStandard ? meter.result() : null;
+      return { usage, status: reply.status, meter, nonStandard: meter.nonStandard };
     } finally {
       res.off("close", clientGone);
     }

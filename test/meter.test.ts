@@ -33,6 +33,7 @@ const KEY_A = "sk-ant-api03-placeholder-upstream";
 const PRICES: Record<string, Price> = {
   "deepseek-flash": { input: 0.15, output: 0.6, cacheRead: 0.003 },
   "claude-haiku-5-5": { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 },
+  "claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
   "gemini-4-neon": { input: 3, output: 15, cacheRead: 0.15 },
 };
 
@@ -437,6 +438,150 @@ describe("the metering proxy", () => {
     assert.equal(message(r), "meter: its run was closed while it was under way");
     const want = worstCaseUsd(PRICES["deepseek-flash"]!, "openai", Buffer.byteLength(body), 1000, new Date());
     assert.ok(Math.abs(Number(closed.json.spentUsd) - want) < 1e-12, `${String(closed.json.spentUsd)} for ${want}`);
+  });
+
+  /** IA's own first request for a family (test/golden/requests), the request the proxy must take as it is. */
+  const golden = (family: "anthropic" | "deepseek" | "gemini"): Record<string, unknown> =>
+    (JSON.parse(readFileSync(join(ROOT, "test", "golden", "requests", `${family}.json`), "utf8")) as { body: Record<string, unknown> }).body;
+  const anthUp = (url: string, model = "claude-haiku-5-5"): Upstream => ({ baseUrl: url, format: "anthropic", keyFile: keyFile(`ka${Math.random()}`, KEY_A), models: [model] });
+  /** A request whose reply may be cut off: its status, and its text as far as it came. */
+  const postCut = async (url: string, headers: Record<string, string>, body: string): Promise<{ status: number; text: string; cut: boolean }> => {
+    let r: Response;
+    try {
+      r = await fetch(url, { method: "POST", headers: { "content-type": "application/json", ...headers }, body });
+    } catch {
+      return { status: 0, text: "", cut: true };
+    }
+    try {
+      return { status: r.status, text: await r.text(), cut: false };
+    } catch {
+      return { status: r.status, text: "", cut: true };
+    }
+  };
+
+  it("N2: takes IA's own requests as they are, and its allow lists are exactly their top-level fields", async () => {
+    const { BODY_FIELDS } = (await import("../bench/meter/proxy.ts")) as { BODY_FIELDS?: Record<string, readonly string[]> };
+    assert.ok(BODY_FIELDS, "the proxy has allow lists");
+    assert.deepEqual([...BODY_FIELDS.openai!].sort(), Object.keys(golden("deepseek")).sort());
+    assert.deepEqual([...BODY_FIELDS.openai!].sort(), Object.keys(golden("gemini")).sort());
+    assert.deepEqual([...BODY_FIELDS.anthropic!].sort(), Object.keys(golden("anthropic")).sort());
+    const up = await fake("openai", turns(4));
+    const upA = await fake("anthropic", turns(2));
+    const m = await startMeter("g", { deep: deep(up.url), gem: { ...deep(up.url), models: ["gemini-4-neon"] }, anth: anthUp(upA.url, "claude-sonnet-5-5") }, { dayCapUsd: 10 });
+    const token = await open(m.socket, "golden", 5);
+    for (const [route, family, headers] of [
+      ["deep/chat/completions", "deepseek", { authorization: `Bearer ${token}` }],
+      ["gem/chat/completions", "gemini", { authorization: `Bearer ${token}` }],
+      ["anth/v1/messages", "anthropic", { "x-api-key": token, "anthropic-version": "2023-06-01" }],
+    ] as const) {
+      const r = await post(`${m.base}/${route}`, headers, JSON.stringify(golden(family)));
+      assert.equal(r.status, 200, `${family}: ${r.text.slice(0, 200)}`);
+    }
+  });
+
+  it("N2: refuses every other top-level field, n above 1, speed and beta headers, forwarding none of them", async () => {
+    const up = await fake("openai", turns(3));
+    const upA = await fake("anthropic", turns(3));
+    const m = await startMeter("f", { deep: deep(up.url), anth: anthUp(upA.url) });
+    const token = await open(m.socket, "fields", 0.5);
+    const deepAuth = { authorization: `Bearer ${token}` };
+    const anthAuth = { "x-api-key": token, "anthropic-version": "2023-06-01" };
+    const field = (name: string): string => `meter: the request field "${name}" isn't allowed`;
+    const toDeep: [Record<string, unknown>, string][] = [
+      [{ n: 2 }, "meter: n above 1 isn't allowed"],
+      [{ speed: "fast" }, "meter: speed isn't allowed: only the standard speed is metered"],
+      [{ service_tier: "priority" }, field("service_tier")],
+      [{ max_completion_tokens: 100 }, field("max_completion_tokens")],
+      [{ logprobs: true }, field("logprobs")],
+    ];
+    for (const [extra, want] of toDeep) {
+      const r = await post(`${m.base}/deep/chat/completions`, deepAuth, JSON.stringify({ ...JSON.parse(chat()), ...extra }));
+      assert.deepEqual([r.status, message(r)], [400, want], JSON.stringify(extra));
+    }
+    const toAnth: [Record<string, unknown>, string][] = [
+      [{ speed: "fast" }, "meter: speed isn't allowed: only the standard speed is metered"],
+      [{ inference_geo: "us" }, field("inference_geo")],
+      [{ fallbacks: "default" }, field("fallbacks")],
+      [{ context_management: { edits: [] } }, field("context_management")],
+      [{ cache_control: { type: "ephemeral" } }, field("cache_control")],
+      [{ service_tier: "auto" }, field("service_tier")],
+    ];
+    for (const [extra, want] of toAnth) {
+      const r = await post(`${m.base}/anth/v1/messages`, anthAuth, JSON.stringify({ model: "claude-haiku-5-5", max_tokens: 100, stream: true, messages: [{ role: "user", content: "hi" }], ...extra }));
+      assert.deepEqual([r.status, message(r)], [400, want], JSON.stringify(extra));
+    }
+    const beta = await post(`${m.base}/anth/v1/messages`, { ...anthAuth, "anthropic-beta": "fast-mode-2026-02-01" }, JSON.stringify({ model: "claude-haiku-5-5", max_tokens: 100, stream: true, messages: [{ role: "user", content: "hi" }] }));
+    assert.deepEqual([beta.status, message(beta)], [400, "meter: beta headers aren't allowed"]);
+    assert.equal(up.requests.length + upA.requests.length, 0, "nothing reached a provider");
+  });
+
+  it("N2: refuses content the provider would fetch itself, a URL or a file, and takes it inline", async () => {
+    const up = await fake("openai", turns(3));
+    const upA = await fake("anthropic", turns(3));
+    const m = await startMeter("c", { deep: deep(up.url), anth: anthUp(upA.url) });
+    const token = await open(m.socket, "content", 0.5);
+    const url = "meter: content must be inline (base64), never a URL or a file";
+    const kind = "meter: that kind of content isn't allowed";
+    const toDeep = (parts: unknown[]): string => JSON.stringify({ ...JSON.parse(chat()), messages: [{ role: "user", content: [{ type: "text", text: "see" }, ...parts] }] });
+    for (const [parts, want] of [
+      [[{ type: "image_url", image_url: { url: "https://example.com/a.png" } }], url],
+      [[{ type: "file", file: { file_id: "file-1" } }], kind],
+      [[{ type: "input_audio", input_audio: { data: "AA==", format: "wav" } }], kind],
+    ] as const) {
+      const r = await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, toDeep([...parts]));
+      assert.deepEqual([r.status, message(r)], [400, want], JSON.stringify(parts));
+    }
+    const toAnth = (content: unknown[]): string => JSON.stringify({ model: "claude-haiku-5-5", max_tokens: 100, stream: true, messages: [{ role: "user", content }] });
+    const anthAuth = { "x-api-key": token, "anthropic-version": "2023-06-01" };
+    for (const [content, want] of [
+      [[{ type: "image", source: { type: "url", url: "https://example.com/a.png" } }], url],
+      [[{ type: "image", source: { type: "file", file_id: "file_1" } }], url],
+      [[{ type: "tool_result", tool_use_id: "t1", content: [{ type: "image", source: { type: "url", url: "https://example.com/b.png" } }] }], url],
+      [[{ type: "document", source: { type: "base64", media_type: "application/pdf", data: "JVBERi0=" } }], kind],
+    ] as const) {
+      const r = await post(`${m.base}/anth/v1/messages`, anthAuth, toAnth([...content]));
+      assert.deepEqual([r.status, message(r)], [400, want], JSON.stringify(content));
+    }
+    assert.equal(up.requests.length + upA.requests.length, 0, "nothing reached a provider");
+    const png = "iVBORw0KGgo=";
+    assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, toDeep([{ type: "image_url", image_url: { url: `data:image/png;base64,${png}` } }]))).status, 200);
+    assert.equal((await post(`${m.base}/anth/v1/messages`, anthAuth, toAnth([{ type: "image", source: { type: "base64", media_type: "image/png", data: png } }, { type: "text", text: "see" }]))).status, 200);
+  });
+
+  it("N2: stops a run whose reply comes at a speed or tier other than the standard one, charging at least twice its counts", async () => {
+    const start = (usage: Record<string, unknown>): string => `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { id: "m", type: "message", role: "assistant", content: [], usage } })}\n\n`;
+    const fast = `${start({ input_tokens: 1000, output_tokens: 1, service_tier: "standard", speed: "fast" })}event: message_stop\ndata: {"type":"message_stop"}\n\n`;
+    const upA = await fake("anthropic", [{ status: 200, headers: { "content-type": "text/event-stream" }, body: fast }, { text: "never sent" }]);
+    const tier = `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", service_tier: "priority", choices: [{ index: 0, delta: { content: "hi" } }] })}\n\n`;
+    const up = await fake("openai", [{ status: 200, headers: { "content-type": "text/event-stream" }, body: tier }, { text: "never sent" }]);
+    const m = await startMeter("sp", { anth: anthUp(upA.url), deep: deep(up.url) });
+    const anthAuth = (t: string): Record<string, string> => ({ "x-api-key": t, "anthropic-version": "2023-06-01" });
+    const request = JSON.stringify({ model: "claude-haiku-5-5", max_tokens: 100, stream: true, messages: [{ role: "user", content: "hi" }] });
+    const token = await open(m.socket, "speed", 0.5);
+    const first = await postCut(`${m.base}/anth/v1/messages`, anthAuth(token), request);
+    assert.ok(!first.text.includes("message_start"), "the fast reply isn't passed on");
+    assert.deepEqual([first.status, message(first)], [502, "meter: the provider replied at a speed or tier other than the standard one; this run is stopped"]);
+    const next = await post(`${m.base}/anth/v1/messages`, anthAuth(token), request);
+    assert.deepEqual([next.status, message(next)], [403, "meter: this run is stopped: a reply came at a speed or tier other than the standard one"]);
+    assert.equal(upA.requests.length, 1, "nothing more reached the provider");
+    const closed = await control(m.socket, "DELETE", `/runs/${token}`);
+    const worst = worstCaseUsd(PRICES["claude-haiku-5-5"]!, "anthropic", Buffer.byteLength(request), 100, new Date());
+    const counted = (1000 * 1 + 1 * 5) / 1e6;
+    assert.ok(Math.abs(Number(closed.json.spentUsd) - Math.max(worst, 2 * counted)) < 1e-12, `${String(closed.json.spentUsd)} for ${Math.max(worst, 2 * counted)}`);
+    // OpenAI-style: a tier other than the default, on any chunk.
+    const token2 = await open(m.socket, "tier", 0.5);
+    assert.equal((await postCut(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token2}` }, chat())).status, 502);
+    assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token2}` }, chat())).status, 403);
+    assert.equal(up.requests.length, 1);
+  });
+
+  it("N2: reserves for the larger of max_tokens and max_completion_tokens", async () => {
+    const { maxTokensOf } = (await import("../bench/meter/proxy.ts")) as { maxTokensOf?: (o: Record<string, unknown>) => number | null };
+    assert.ok(maxTokensOf, "the proxy has maxTokensOf");
+    assert.equal(maxTokensOf({ max_tokens: 100, max_completion_tokens: 5000 }), 5000);
+    assert.equal(maxTokensOf({ max_tokens: 7000, max_completion_tokens: 50 }), 7000);
+    assert.equal(maxTokensOf({ max_completion_tokens: 70 }), 70);
+    for (const bad of [{}, { max_tokens: 0 }, { max_tokens: 1.5 }, { max_tokens: 100, max_completion_tokens: "lots" }]) assert.equal(maxTokensOf(bad), null, JSON.stringify(bad));
   });
 
   /** The install step (bench/meter/install-ultra.sh) and the unit text it writes, from its own heredocs. */
