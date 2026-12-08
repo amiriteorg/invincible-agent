@@ -35,13 +35,22 @@ over the Agent Client Protocol, like any other agent.
 
 It needs Node.js 22.18 or later, and git. (22.18 is the first Node 22 that runs the TypeScript sources without a flag,
 which `npm start` and `npm test` do; the built `dist/` also runs on earlier 22.x releases, checked on 22.17.1.) From
-GitHub:
+GitHub, into a folder of its own:
 
 ```sh
-npm install -g github:amiriteorg/invincible-agent
+npm install --allow-git=root --prefix ~/.invincible-agent git+https://github.com/amiriteorg/invincible-agent.git
+export PATH="$HOME/.invincible-agent/node_modules/.bin:$PATH"   # and in your shell's profile
 ```
 
-npm builds it on install (the `prepare` script runs `tsc`). Or from a clone:
+npm builds it on install (the `prepare` script runs `tsc`). Add `#<commit>` to the URL for a given commit.
+`--allow-git=root` lets npm 12 fetch it from git, which it refuses by default; npm 10 ignores the setting. npm 11.19
+and later may warn that the `prepare` script isn't covered by `allowScripts`, or was blocked; it has run by then, when
+npm prepared the git package, and the install runs.
+
+Not `npm install -g` from GitHub: npm builds a git package with an `npm install` of its own, which inherits `-g` and so
+leaves out the devDependencies, and the build fails with `tsc: command not found` (npm 10.9.3, 11.18.0 and 11.19.0).
+
+Or from a clone:
 
 ```sh
 git clone https://github.com/amiriteorg/invincible-agent.git
