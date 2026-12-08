@@ -167,6 +167,17 @@ class FilesAgreeTest(unittest.TestCase):
             self.assertEqual(formats[m.group(2)], p.api_format, name)
         self.assertIn('"models/gemini-4-neon"', text)
 
+    @unittest.skipUnless((BENCH / "meter" / "install-ultra.sh").is_file(), "the proxy's install step is not on this branch")
+    def test_the_proxy_listens_where_task_containers_look(self):
+        # The install step's TASK_NET_ADDR puts the proxy on the meter network at the port the routes use.
+        text = (BENCH / "meter" / "install-ultra.sh").read_text(encoding="utf-8")
+        self.assertIn(f"PORT=${{PORT:-{METER_PORT}}}", text)
+        self.assertIn('LISTEN="$LISTEN, \\"$TASK_NET_ADDR:$PORT\\""', text)
+        self.assertIn(f"TASK_NET_ADDR={METER_ADDRESS}", text)
+        readme = (BENCH / "meter" / "README.md").read_text(encoding="utf-8")
+        self.assertIn(f"`TASK_NET_ADDR={METER_ADDRESS}`", readme)
+        self.assertIn(f"`{METER_NETWORK}`, {model_route.METER_SUBNET}", readme)
+
 
 class FakeEnvironment:
     """Records what the adapter runs in the container."""
