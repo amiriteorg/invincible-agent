@@ -34,6 +34,19 @@ describe("the command line", () => {
     assert.ok(major > 22 || (major === 22 && minor >= 18), `engines.node "${engines}" is below 22.18`);
   });
 
+  it("publishes only dist/, README and LICENSE, built and tested first, and runs from them with no install script", () => {
+    const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
+    assert.deepEqual(pkg.files, ["dist", "README.md", "LICENSE"]);
+    assert.deepEqual(pkg.bin, { "invincible-agent": "dist/cli.js" });
+    assert.match(pkg.scripts.prepublishOnly, /rmSync\('dist'.* && npm run build && npm test$/, "npm publish builds afresh and runs the tests first");
+    // A registry install runs no script: dist/ is in the tarball. prepare stays for an install from git, which builds it.
+    for (const hook of ["preinstall", "install", "postinstall"]) assert.equal(pkg.scripts[hook], undefined, hook);
+    assert.equal(pkg.scripts.prepare, "npm run build");
+    assert.deepEqual(Object.keys(pkg.dependencies).sort(), ["@agentclientprotocol/sdk", "zod"], "the ACP SDK, which dist/ imports, and zod, its required peer");
+    assert.equal(pkg.license, "Apache-2.0");
+    assert.equal(pkg.repository.url, "git+https://github.com/amiriteorg/invincible-agent.git");
+  });
+
   it("writes the transcript for its owner only (0600), even over an existing file", () => {
     const dir = mkdtempSync(join(tmpdir(), "ia-test-"));
     try {
