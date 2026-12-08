@@ -250,6 +250,7 @@ export interface SyntaxNote {
  * before the call either (and wasn't said not to parse).
  */
 export async function syntaxAfterEdit(ctx: ToolContext, display: string, before: string | null, after: string): Promise<SyntaxNote | null> {
+  if (ctx.syntaxCheck === false) return null;
   const said = ctx.state.syntaxBroken.has(display);
   const checker = checkerFor(display, after);
   if (checker === null || (before === null && !checker.newFiles && !said)) {

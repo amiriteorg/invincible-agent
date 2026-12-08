@@ -95,6 +95,8 @@ export interface ToolContext {
   blockRules?: readonly (readonly string[])[];
   /** Secrets are masked in what tools return: the model may hold "[secret masked: …]" in place of a value. */
   masksSecrets?: boolean;
+  /** false: files the edit tools change aren't parsed after (INVINCIBLE_AGENT_SYNTAX_CHECK=off). */
+  syntaxCheck?: boolean;
   /** A line for the run's record (a `notice` event; a thought in ACP): a destructive command run, say. */
   onNotice?(kind: string, message: string): void;
   /** The plan changed (ACP shows it). */

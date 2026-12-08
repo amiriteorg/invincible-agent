@@ -12,6 +12,8 @@
 - After `write`, `edit` or `apply_patch`, a Python, JSON, JavaScript or shell file the call changed is parsed, not run.
   The result says when the call left it not parsing, with the line, and when it parses again. A file that didn't
   parse before the call isn't blamed on it. The counter `syntax_errors_after_edit` counts these.
+- `final` gains `files_not_parsing`: the files the run left not parsing. `INVINCIBLE_AGENT_SYNTAX_CHECK=off` turns the
+  syntax check after an edit off; `files_not_parsing` is then `null`.
 
 ## 0.2.0
 
