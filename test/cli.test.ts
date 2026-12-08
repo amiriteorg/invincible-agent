@@ -272,6 +272,32 @@ describe("the command line", () => {
     assert.throws(() => resolveConfig({ model: "m", "base-url": "https://x.example", "api-key-env": "bad name" }, {}), UsageError);
   });
 
+  it("reads Gemini's key from GEMINI_API_KEY at Google's endpoint, and hides it from the shell", () => {
+    const gemini = resolveConfig({ model: "models/gemini-4-neon", "base-url": "https://generativelanguage.googleapis.com/v1beta/openai" }, { GEMINI_API_KEY: "gk-0123456789" });
+    assert.equal(gemini.provider, "openai");
+    assert.equal(gemini.apiKeyEnv, "GEMINI_API_KEY");
+    assert.equal(gemini.apiKey, "gk-0123456789");
+    assert.deepEqual(gemini.warnings, []);
+    const other = resolveConfig({ model: "deepseek-flash", "base-url": "https://api.deepseek.com" }, { DEEPSEEK_API_KEY: "dk-0123456789", GEMINI_API_KEY: "gk-0123456789" });
+    assert.ok(other.hiddenEnv.includes("GEMINI_API_KEY"), "another provider's key stays out of the shell too");
+  });
+
+  it("takes the key itself from INVINCIBLE_AGENT_API_KEY for any endpoint, before the host's usual variable", () => {
+    const any = resolveConfig({ model: "m", "base-url": "https://llm.example/v1" }, { INVINCIBLE_AGENT_API_KEY: "ik-0123456789" });
+    assert.equal(any.apiKeyEnv, "INVINCIBLE_AGENT_API_KEY");
+    assert.equal(any.apiKey, "ik-0123456789");
+    assert.deepEqual(any.warnings, []);
+    const both = resolveConfig({ model: "deepseek-flash", "base-url": "https://api.deepseek.com" }, { INVINCIBLE_AGENT_API_KEY: "ik-0123456789", DEEPSEEK_API_KEY: "dk-0123456789" });
+    assert.equal(both.apiKey, "ik-0123456789", "set for this agent, it comes before the host's usual variable");
+    assert.ok(both.hiddenEnv.includes("DEEPSEEK_API_KEY"));
+    const named = resolveConfig({ model: "m", "base-url": "https://llm.example/v1", "api-key-env": "MY_KEY" }, { INVINCIBLE_AGENT_API_KEY: "ik-0123456789", MY_KEY: "mk-0123456789" });
+    assert.equal(named.apiKey, "mk-0123456789", "a variable named by --api-key-env comes first");
+    assert.ok(named.hiddenEnv.includes("INVINCIBLE_AGENT_API_KEY"), "unused, its value is still masked");
+    const blank = resolveConfig({ model: "m", "base-url": "https://llm.example/v1" }, { INVINCIBLE_AGENT_API_KEY: "  " });
+    assert.equal(blank.apiKey, undefined);
+    assert.match(blank.warnings.join("\n"), /INVINCIBLE_AGENT_API_KEY/, "the warning names it");
+  });
+
   const built = join(ROOT, "dist", "cli.js");
   it("runs from the built JavaScript too (the published bin)", { skip: existsSync(built) ? false : "dist/ isn't built: run npm run build" }, () => {
     const run = spawnSync(process.execPath, [built, "--version"], { encoding: "utf8", env: testEnv() });

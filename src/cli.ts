@@ -22,8 +22,9 @@ Model:
                              model without a URL, else openai)
   --base-url <url>           the API's base URL (env INVINCIBLE_AGENT_BASE_URL; anthropic defaults to
                              https://api.anthropic.com)
-  --api-key-env <NAME>       the environment variable that holds the API key (env INVINCIBLE_AGENT_API_KEY_ENV).
-                             A key is never taken as an argument, and never printed.
+  --api-key-env <NAME>       the environment variable that holds the API key (env INVINCIBLE_AGENT_API_KEY_ENV; or
+                             the key itself in INVINCIBLE_AGENT_API_KEY). A key is never taken as an argument, and
+                             never printed.
   --models <a,b,…>           acp only: the other models a client may switch a session to, on the same endpoint (env
                              INVINCIBLE_AGENT_MODELS)
   --context-window <tokens>  the model's context window (default: known models, else 128000)

@@ -17,6 +17,7 @@ import { CLI, modelArgs, ROOT, tempDir, testEnv } from "./helpers/run.ts";
 import { FAKE } from "./helpers/secrets.ts";
 import { promptParts, slashCommand } from "../src/acp.ts";
 import { SUMMARY_SYSTEM } from "../src/agent/prompt.ts";
+import { resolveConfig } from "../src/config.ts";
 
 interface Harness {
   /** What initialize answered. */
@@ -1362,5 +1363,93 @@ describe("ACP", () => {
     } finally {
       await model.close();
     }
+  });
+});
+
+/**
+ * Requests to `invincible-agent acp` as raw JSON-RPC lines, and its answers as sent, in order: what a client that decodes
+ * nothing sees, such as the ACP registry's check or a client's credentials form.
+ */
+async function rawAcp(env: Record<string, string>, requests: { method: string; params: unknown }[]): Promise<Record<string, unknown>[]> {
+  const child = spawn(process.execPath, [CLI, "acp"], { cwd: ROOT, env: testEnv({ INVINCIBLE_AGENT_SESSIONS: keptSessions.path, ...env }), stdio: ["pipe", "pipe", "pipe"] });
+  let out = "";
+  let err = "";
+  child.stderr.setEncoding("utf8").on("data", (d: string) => (err += d));
+  const exited = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
+  const answers = new Promise<Record<string, unknown>[]>((resolve, reject) => {
+    child.stdout.setEncoding("utf8").on("data", (d: string) => {
+      out += d;
+      const replies = out
+        .split("\n")
+        .filter(Boolean)
+        .map((l) => JSON.parse(l) as Record<string, unknown>)
+        .filter((m) => "result" in m || "error" in m);
+      if (replies.length >= requests.length) resolve(replies);
+    });
+    void exited.then((code) => reject(new Error(`the agent exited (${code}) before answering: ${err}`)));
+  });
+  requests.forEach((r, i) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: i + 1, method: r.method, params: r.params })}\n`));
+  try {
+    return await answers;
+  } finally {
+    child.stdin.end();
+    await exited;
+  }
+}
+
+describe("ACP sign-in", () => {
+  const init = { method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } };
+  const signIn = (methodId: string) => ({ method: "authenticate", params: { methodId } });
+  const claude = { INVINCIBLE_AGENT_MODEL: "claude-opus-5-5" };
+  const errorOf = (reply: Record<string, unknown> | undefined) => reply?.error as { code: number; message: string; data?: { missing?: string[] } } | undefined;
+
+  it("advertises the variables it reads as env_var methods, and an agent method, as sent", async () => {
+    const [reply] = await rawAcp(claude, [init]);
+    const methods = (reply?.result as { authMethods: Record<string, unknown>[] }).authMethods;
+    const envVar = methods.filter((m) => m.type === "env_var");
+    assert.deepEqual(
+      Object.fromEntries(envVar.map((m) => [m.id, (m.vars as { name: string }[]).map((v) => v.name)])),
+      {
+        deepseek: ["INVINCIBLE_AGENT_BASE_URL", "DEEPSEEK_API_KEY"],
+        anthropic: ["ANTHROPIC_API_KEY"],
+        gemini: ["INVINCIBLE_AGENT_BASE_URL", "GEMINI_API_KEY"],
+        "openai-compatible": ["INVINCIBLE_AGENT_BASE_URL", "INVINCIBLE_AGENT_API_KEY"],
+      },
+    );
+    // The ACP registry lists an agent only with an agent or terminal method; its check takes a method's type, else agent.
+    assert.deepEqual(methods.filter((m) => (m.type ?? "agent") === "agent").map((m) => m.id), ["environment"]);
+    for (const m of methods) assert.ok(typeof m.id === "string" && m.id.length <= 128 && typeof m.name === "string" && m.name !== "", JSON.stringify(m));
+    // Each method's variables alone give the agent its key: it names none it doesn't read.
+    const examples: Record<string, { model: string; url?: string }> = {
+      deepseek: { model: "deepseek-flash", url: "https://api.deepseek.com" },
+      anthropic: { model: "claude-opus-5-5" },
+      gemini: { model: "models/gemini-4-neon", url: "https://generativelanguage.googleapis.com/v1beta/openai" },
+      "openai-compatible": { model: "some-model", url: "https://llm.example/v1" },
+    };
+    for (const m of envVar) {
+      const example = examples[String(m.id)]!;
+      const env = Object.fromEntries((m.vars as { name: string }[]).map((v) => [v.name, v.name === "INVINCIBLE_AGENT_BASE_URL" ? example.url! : "key-0123456789"]));
+      const config = resolveConfig({ model: example.model }, env);
+      assert.equal(config.apiKey, "key-0123456789", String(m.id));
+      assert.deepEqual(config.warnings, [], String(m.id));
+    }
+  });
+
+  it("signs in to nothing: authenticate checks what the agent reads is set, and names what is missing", async () => {
+    const without = await rawAcp(claude, [init, signIn("environment"), signIn("gemini"), signIn("nonesuch")]);
+    const environment = errorOf(without[1]);
+    assert.equal(without[1]?.result, undefined, "no key: no success");
+    assert.equal(environment?.code, -32000);
+    assert.match(environment?.message ?? "", /no sign-in/);
+    assert.deepEqual(environment?.data?.missing, ["ANTHROPIC_API_KEY"], "the key for its endpoint");
+    assert.deepEqual(errorOf(without[2])?.data?.missing, ["INVINCIBLE_AGENT_BASE_URL", "GEMINI_API_KEY"], "that method's variables");
+    assert.equal(errorOf(without[3])?.code, -32602, "an unknown method");
+    const withKey = await rawAcp({ ...claude, ANTHROPIC_API_KEY: "ak-test-0123456789" }, [init, signIn("environment"), signIn("anthropic"), signIn("deepseek")]);
+    assert.deepEqual(withKey[1]?.result, {});
+    assert.deepEqual(withKey[2]?.result, {});
+    assert.deepEqual(errorOf(withKey[3])?.data?.missing, ["INVINCIBLE_AGENT_BASE_URL", "DEEPSEEK_API_KEY"]);
+    assert.doesNotMatch(JSON.stringify(withKey), /ak-test-0123456789/, "never the key itself");
+    const local = await rawAcp({ INVINCIBLE_AGENT_MODEL: "m", INVINCIBLE_AGENT_BASE_URL: "http://localhost:9/v1" }, [init, signIn("environment")]);
+    assert.deepEqual(local[1]?.result, {}, "a local server needs no key");
   });
 });

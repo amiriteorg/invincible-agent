@@ -113,13 +113,33 @@ const HOST_KEYS: [RegExp, string][] = [
   [/(^|\.)together\.(xyz|ai)$/, "TOGETHER_API_KEY"],
   [/(^|\.)fireworks\.ai$/, "FIREWORKS_API_KEY"],
   [/(^|\.)groq\.com$/, "GROQ_API_KEY"],
+  [/(^|\.)generativelanguage\.googleapis\.com$/, "GEMINI_API_KEY"],
 ];
 
 /**
- * The key variables kept out of the shell by default: the provider table's, and the standard names for the two API
- * styles spoken here. A task's commands don't need another provider's key, and a model shouldn't see one.
+ * The key variables kept out of the shell by default: the provider table's, the standard names for the two API styles
+ * spoken here, and this agent's own. A task's commands don't need another provider's key, and a model shouldn't see one.
  */
-export const KNOWN_KEY_VARS: readonly string[] = [...new Set([...HOST_KEYS.map(([, name]) => name), "OPENAI_API_KEY", "ANTHROPIC_AUTH_TOKEN"])];
+export const KNOWN_KEY_VARS: readonly string[] = [...new Set([...HOST_KEYS.map(([, name]) => name), "OPENAI_API_KEY", "ANTHROPIC_AUTH_TOKEN", "INVINCIBLE_AGENT_API_KEY"])];
+
+const hostOf = (baseUrl: string): string => {
+  try {
+    return new URL(baseUrl).hostname;
+  } catch {
+    return "";
+  }
+};
+
+/** The variable a key for this endpoint is usually kept in (the host table's), or null. */
+export function hostKeyVar(baseUrl: string): string | null {
+  const host = hostOf(baseUrl);
+  return HOST_KEYS.find(([re]) => re.test(host))?.[1] ?? null;
+}
+
+/** A server on this machine, which needs no key. */
+export function localEndpoint(baseUrl: string): boolean {
+  return /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])$/.test(hostOf(baseUrl));
+}
 
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -187,13 +207,17 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(apiKeyEnv)) throw new UsageError(`--api-key-env takes the name of an environment variable, not "${apiKeyEnv}".`);
     apiKey = env[apiKeyEnv]?.trim();
     if (!apiKey) throw new UsageError(`The environment variable ${apiKeyEnv} (named by --api-key-env) is not set or empty.`);
+  } else if (env.INVINCIBLE_AGENT_API_KEY?.trim()) {
+    // The key itself, set for this agent and its endpoint: the one fixed name a client's form can fill for any endpoint.
+    apiKeyEnv = "INVINCIBLE_AGENT_API_KEY";
+    apiKey = env.INVINCIBLE_AGENT_API_KEY.trim();
   } else {
-    const guess = HOST_KEYS.find(([re]) => re.test(host))?.[1];
+    const guess = hostKeyVar(baseUrl);
     if (guess && env[guess]?.trim()) {
       apiKeyEnv = guess;
       apiKey = env[guess]!.trim();
-    } else if (!/^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])$/.test(host)) {
-      warnings.push(`No API key: none of --api-key-env, INVINCIBLE_AGENT_API_KEY_ENV${guess ? ` or ${guess}` : ""} gave one. Requests go without a key.`);
+    } else if (!localEndpoint(baseUrl)) {
+      warnings.push(`No API key: none of --api-key-env, INVINCIBLE_AGENT_API_KEY_ENV, INVINCIBLE_AGENT_API_KEY${guess ? ` or ${guess}` : ""} gave one. Requests go without a key.`);
     }
   }
   const signIn = apiKey ? subscriptionCredential(apiKey) : null;
