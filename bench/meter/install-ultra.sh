@@ -102,13 +102,14 @@ chmod 0644 "$OPT/app/package.json"
 printf '%s\n' "$commit" > "$OPT/COMMIT"
 chmod 0644 "$OPT/COMMIT"
 
-# The upstreams whose keys are there.
+# The upstreams whose keys are there. imageTokens is the most one image costs there, from each provider's documents:
+# Anthropic's high-resolution tier (4,784) and Gemini 4's ultra_high media resolution (2,240); none on DeepSeek.
 have() { [ -f "$KEYS/$1" ]; }
 ups=""
 add() { ups="${ups:+$ups,}$1"; }
-have deepseek && add '"deepseek": {"baseUrl": "https://api.deepseek.com", "format": "openai", "credential": "deepseek", "models": ["deepseek-flash"]}'
-have gemini && add '"gemini": {"baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai", "format": "openai", "credential": "gemini", "models": ["models/gemini-4-neon", "gemini-4-neon"], "recordUsageShape": true, "reasoningApart": true}'
-have anthropic && add '"anthropic": {"baseUrl": "https://api.anthropic.com", "format": "anthropic", "credential": "anthropic", "models": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]}'
+have deepseek && add '"deepseek": {"baseUrl": "https://api.deepseek.com", "format": "openai", "credential": "deepseek", "models": ["deepseek-flash"], "imageTokens": 0}'
+have gemini && add '"gemini": {"baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai", "format": "openai", "credential": "gemini", "models": ["models/gemini-4-neon", "gemini-4-neon"], "recordUsageShape": true, "reasoningApart": true, "imageTokens": 2240}'
+have anthropic && add '"anthropic": {"baseUrl": "https://api.anthropic.com", "format": "anthropic", "credential": "anthropic", "models": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"], "imageTokens": 4784}'
 [ -n "$ups" ] || { echo "no keys in $KEYS: nothing to configure" >&2; exit 1; }
 
 install -d -o root -g invmeter -m 0750 "$ETC"
@@ -156,8 +157,9 @@ StateDirectory=invmeter
 StateDirectoryMode=0700
 ReadWritePaths=/var/lib/invmeter
 UMask=0077
-# Memory: 8 requests in flight at most, each body 8 MB at most, and their replies: well under this, never the host's.
-MemoryMax=512M
+# Memory: 8 requests in flight at most, each body 6 MB at most (parsed, some hundreds of MB), and their replies, under
+# this; never the host's.
+MemoryMax=1G
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
