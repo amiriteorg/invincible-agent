@@ -334,6 +334,8 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
                 "in_peak_window": in_peak,
                 "cost_usd_harness": agent_result.get("cost_usd"),
                 "harness_version": agent_info.get("version"),
+                # Where its model requests went: host, endpoint, model (invbench.model_route).
+                "model_route": (agent_result.get("metadata") or {}).get("model_route"),
             }
         )
 
@@ -436,6 +438,17 @@ def summarize(job_dir: Path, prices: PriceBook) -> dict[str, Any]:
         "errors": dict(errors.most_common()),
         "benchmark_block": meta.get("benchmark_block"),
         "install_cache": meta.get("install_cache"),
+        "model_route": meta.get("model_route"),
+        # Trials that recorded another host, endpoint or model than the run's route (none, normally).
+        "trials_off_route": sorted(
+            t["task"]
+            for t in trials
+            if meta.get("model_route")
+            and t.get("model_route")
+            and any(t["model_route"].get(k) != meta["model_route"].get(k) for k in ("host", "endpoint", "model"))
+        ),
+        # The metering proxy's own count for the run (bench/meter.sh writes it when it closes the run).
+        "meter_run": _load(job_dir / "meter-run.json") if (job_dir / "meter-run.json").is_file() else None,
         "peak_window_trials": sorted(t["task"] for t in trials if t.get("in_peak_window")),
         "usage_from_goose_store": sorted(
             t["task"] for t in trials if t.get("usage_source") == "goose-session-store"
@@ -568,6 +581,23 @@ def render_markdown(s: dict[str, Any]) -> str:
         out.append(
             f"- {len(s['peak_window_trials'])} trials ran (at least partly) in the model provider's "
             "peak window, at peak prices and possibly slower service; marked † in the table.\n"
+        )
+    r = s.get("model_route")
+    if r:
+        out.append(
+            f"- Model requests went through the metering proxy (upstream {r.get('upstream')}) to "
+            f"{r.get('endpoint')}, model {r.get('model')}; each trial records its route.\n"
+        )
+    if s.get("trials_off_route"):
+        out.append(
+            f"- {len(s['trials_off_route'])} trials recorded another route than the run's: "
+            f"{', '.join(s['trials_off_route'])}.\n"
+        )
+    m = s.get("meter_run")
+    if m:
+        out.append(
+            f"- The metering proxy counted {m.get('requests')} requests and ${float(m.get('spentUsd') or 0):.2f} "
+            f"for this run, against its ${float(m.get('capUsd') or 0):.2f} cap.\n"
         )
     if s.get("blocked_run_settings"):
         out.append(f"- Blocked-run settings: {s['blocked_run_settings']}.\n")
