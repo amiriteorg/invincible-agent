@@ -12,11 +12,11 @@ it holds the spend caps for every paid run.
     sign-in token (Invincible-agent's own check), stops the start, and the message never quotes the key.
 - **Runs.**
   - Root alone opens and closes runs, on a control socket that is mode 0600 inside the service's 0700 runtime folder:
-    - `POST /runs` with `{run, capUsd, upstreams?}`;
+    - `POST /runs` with `{run, capUsd, upstreams?, dayCapUsd?}`;
     - `DELETE /runs/<token>`;
     - `GET /runs`: the open runs by name, never a token. Each has `capUsd`, `spentUsd`, `reservedUsd`, `inFlight`,
       `requests`, `stopped` (a reply came at a non-standard speed or tier) and `refused` (its requests refused for its
-      own cap, `runCap`, and for the day's, `dayCap`; the day's is checked first). A closed run isn't listed.
+      own cap or day cap, `runCap`, and for the day's, `dayCap`; the day's is checked first). A closed run isn't listed.
       `runs.example.json` shows the shape. The rig's `meter.sh` reads it to stop a batch whose run is stopped,
       refused or gone;
     - `GET /status`.
@@ -65,8 +65,13 @@ it holds the spend caps for every paid run.
     to the output. Gemini's is 65,536: Google's thinking page says `max_output_tokens` includes thought tokens, but
     only for its own API, not the OpenAI-compatible endpoint. It stays until the usage shapes settle it.
   - **A run** is refused once its spend and reservations would pass its cap.
+  - **A run's own day cap** (`dayCapUsd`, optional): a run opened with one can stay open across days, one token for
+    weeks, and its spend for each UTC day stays within it. A request counts on the UTC day it is reserved on, when it
+    settles too. One that would pass today's remaining is refused (402, "this run's spend for today (UTC) is at its
+    day cap"), and the run goes on the next day. Without `dayCapUsd`, a run is held as before.
   - **The day (UTC)** is refused once the day's spend and reservations would pass the day's cap. A run opens only if
-    what open runs could still spend leaves room for its cap.
+    what open runs could still spend today leaves room for its cap: all of what is left of each run's cap, or, for a
+    run with a day cap, no more than is left of that today. So a $20 run with a $2 day cap opens under a $2 day cap.
   - **After the reply,** the reservation becomes the provider's own count, priced with cache writes by their lifetime
     (5 minutes at 1.25× input, an hour at 2×). It stays whole when the reply's counts can't be read: a non-number,
     a broken stream, a timeout, the client gone.

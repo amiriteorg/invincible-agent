@@ -750,6 +750,79 @@ describe("the metering proxy", () => {
     assert.ok(Math.abs(reserved.reservedUsd - anthWorst) < 1e-9, `reserved ${reserved.reservedUsd} for ${anthWorst}`);
   });
 
+  // A run of its own day cap: each request may cost, and costs, $0.60 (1,000,000 output tokens at $0.60/M), so three
+  // fit a $2 day and the fourth would cross it.
+  const dollarish = (): FakeTurn[] => turns(8, { text: "x", usage: { input: 10, output: 1_000_000 } });
+
+  it("opens a run with a day cap of its own under an instance day cap that holds one day of it, and keeps it within that each UTC day", async () => {
+    const up = await fake("openai", dollarish());
+    let clock = new Date("2026-12-09T22:00:00Z");
+    const m = await startMeter("rdc", { deep: deep(up.url) }, { dayCapUsd: 2, now: () => clock });
+    const opened = await control(m.socket, "POST", "/runs", { run: "review", capUsd: 20, dayCapUsd: 2 });
+    assert.equal(opened.status, 200, JSON.stringify(opened.json));
+    const token = String(opened.json.token);
+    const committed = async (): Promise<number> => Number((await control(m.socket, "GET", "/status")).json.committedUsd);
+    assert.equal(await committed(), 2, "what it could still reserve today: the less of 20 left and 2 left today");
+    const other = await control(m.socket, "POST", "/runs", { run: "other", capUsd: 0.5 });
+    assert.deepEqual([other.status, other.json.error], [402, "the day's cap can't hold that run"]);
+    const send = () => post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat("deepseek-flash", 1_000_000));
+    assert.deepEqual([(await send()).status, (await send()).status, (await send()).status], [200, 200, 200]);
+    assert.equal((await send()).status, 402, "a fourth would cross $2 today");
+    assert.ok(Math.abs((await committed()) - 2) < 1e-6, "$1.80 spent today, and $0.20 it could still reserve");
+    clock = new Date("2026-12-10T00:00:01Z");
+    assert.equal((await send()).status, 200, "the next UTC day: the same token goes on");
+    assert.equal(up.requests.length, 4, "the refused request never reached the provider");
+  });
+
+  it("refuses a request that would take a run past its own day cap, apart from the instance's, until the next UTC day", async () => {
+    const up = await fake("openai", dollarish());
+    let clock = new Date("2026-12-09T22:00:00Z");
+    const m = await startMeter("rdc2", { deep: deep(up.url) }, { dayCapUsd: 10, now: () => clock });
+    const token = String((await control(m.socket, "POST", "/runs", { run: "review", capUsd: 20, dayCapUsd: 2 })).json.token);
+    const send = () => post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat("deepseek-flash", 1_000_000));
+    assert.deepEqual([(await send()).status, (await send()).status, (await send()).status], [200, 200, 200]);
+    const refused = await send();
+    assert.equal(refused.status, 402);
+    assert.match(message(refused), /this run's spend for today \(UTC\) is at its day cap/);
+    const listed = (await control(m.socket, "GET", "/runs")).json as { runs: { refused: { runCap: number; dayCap: number } }[] };
+    assert.deepEqual(listed.runs[0]!.refused, { runCap: 1, dayCap: 0 }, "the run's own cap, not the instance's");
+    clock = new Date("2026-12-10T00:00:01Z");
+    assert.equal((await send()).status, 200);
+  });
+
+  it("counts a request on the UTC day it was reserved on, so one under way at midnight takes nothing from the next day", async () => {
+    // The late one reserves $0.60 on the 9th and costs next to nothing; it settles after the 10th's first request.
+    const up = await fake("openai", [{ text: "late", usage: { input: 10, output: 10 }, delayMs: 400 }, ...dollarish()]);
+    let clock = new Date("2026-12-09T23:59:59Z");
+    const m = await startMeter("rdc4", { deep: deep(up.url) }, { dayCapUsd: 10, now: () => clock });
+    const token = String((await control(m.socket, "POST", "/runs", { run: "review", capUsd: 20, dayCapUsd: 2 })).json.token);
+    const send = () => post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat("deepseek-flash", 1_000_000));
+    const wait = async (done: () => boolean | Promise<boolean>): Promise<void> => {
+      for (let i = 0; i < 200 && !(await done()); i++) await new Promise((r) => setTimeout(r, 10));
+    };
+    const late = send();
+    await wait(() => up.requests.length === 1);
+    clock = new Date("2026-12-10T00:00:01Z");
+    assert.equal((await send()).status, 200, "the 10th's first, while the 9th's is still under way");
+    assert.equal((await late).status, 200);
+    const reserved = async (): Promise<number> => Number(((await control(m.socket, "GET", "/runs")).json as { runs: { reservedUsd: number }[] }).runs[0]!.reservedUsd);
+    await wait(async () => (await reserved()) === 0);
+    assert.deepEqual([(await send()).status, (await send()).status], [200, 200], "$1.80 on the 10th");
+    assert.equal((await send()).status, 402, "a fourth on the 10th would cross $2: the late one took nothing back from it");
+  });
+
+  it("holds a run without dayCapUsd as before, and takes a day cap only above 0", async () => {
+    const m = await startMeter("rdc3", { deep: deep("http://127.0.0.1:9") }, { dayCapUsd: 2 });
+    const big = await control(m.socket, "POST", "/runs", { run: "big", capUsd: 20 });
+    assert.deepEqual([big.status, big.json.error], [402, "the day's cap can't hold that run"], "no day cap: the whole cap counts");
+    for (const bad of [0, -1, "x", null]) {
+      const r = await control(m.socket, "POST", "/runs", { run: "bad", capUsd: 5, dayCapUsd: bad });
+      assert.deepEqual([r.status, r.json.error], [402, "a run's day cap must be above 0"], String(bad));
+    }
+    assert.equal((await control(m.socket, "POST", "/runs", { run: "fits", capUsd: 2 })).status, 200);
+    assert.equal(Number((await control(m.socket, "GET", "/status")).json.committedUsd), 2);
+  });
+
   it("lists its open runs on the control socket by name, with their spend, slots and refusals, never a token", async () => {
     const up = await fake("openai", turns(6, { text: "ok", usage: { input: 10, output: 250_000 } }));
     const m = await startMeter("runs", { deep: deep(up.url) }, { dayCapUsd: 1 });
