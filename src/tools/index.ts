@@ -8,6 +8,6 @@ import { terminalTools } from "./terminal/tools.ts";
 
 /** The agent's tools, in the order the model is offered them. */
 export function defaultTools(options: BashToolOptions = {}): ToolRegistry {
-  const [bash, bashOutput, bashKill] = bashTools(options);
-  return new ToolRegistry([bash!, readTool, editTool, applyPatchTool, writeTool, globTool, grepTool, planTool, bashOutput!, bashKill!, ...terminalTools]);
+  const [bash, bashOutput, bashKill, verify] = bashTools(options);
+  return new ToolRegistry([bash!, readTool, editTool, applyPatchTool, writeTool, globTool, grepTool, planTool, bashOutput!, bashKill!, verify!, ...terminalTools]);
 }

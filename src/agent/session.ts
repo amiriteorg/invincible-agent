@@ -21,10 +21,10 @@ import { extractTextToolCalls } from "../util/textcalls.ts";
 import { formatDuration, formatInt, formatUsd, plural, preview, truncateMiddle } from "../util/text.ts";
 import { missingPaths } from "./task-paths.ts";
 import { dropOldImages, historyChars, isGarbled, keepFrom, pruneToolResults, renderTranscript, TokenEstimator } from "./context.ts";
-import { newCounters, type Counters, type EventSink, type RunStatus, type UsageTotals } from "./events.ts";
+import { newCounters, type CheckSummary, type Counters, type EventSink, type RunStatus, type UsageTotals } from "./events.ts";
 import { isUnifiedDiff, patchInCommand } from "../tools/patch-apply.ts";
 import { replayedReasoningChars } from "../providers/openai.ts";
-import { SUMMARY_SYSTEM, summaryRequest, systemPrompt, FINAL_CHECK } from "./prompt.ts";
+import { gateFailed, gateRequest, gateStale, GATE_NO_VERIFY, SUMMARY_SYSTEM, summaryRequest, systemPrompt } from "./prompt.ts";
 import type { ProjectInstructions } from "./instructions.ts";
 
 export interface SessionOptions {
@@ -107,6 +107,8 @@ export interface RunResult {
   costUsd: number | null;
   costSource: string;
   counters: Counters;
+  /** The last verify (the done-gate's tool), or null when the run never called it. */
+  checks: CheckSummary | null;
   elapsedMs: number;
 }
 
@@ -134,6 +136,9 @@ export const usageTotals = (u: Usage): UsageTotals => ({
 
 /** A tool result the model gets whole; a longer one, its head and tail, the whole of it in a file it can read. */
 const RESULT_CAP = 40_000;
+
+/** How many times the done-gate asks a run to check its result before it lets the run end anyway. */
+const GATE_ROUNDS = 3;
 
 /** A call's result in a snapshot taken before it ended: if the agent stops then, that is what the model will read. */
 const interrupted = (call: { id: string; name: string }): ChatMessage => ({
@@ -283,7 +288,9 @@ export class AgentSession {
     let overflows = 0;
     let nudges = 0;
     let workedSinceNudge = true;
-    let finalChecked = false;
+    // The done-gate: the tool-call counter when it first asked (-1: not yet), and how many times it has asked.
+    let gateSeq = -1;
+    let gateRounds = 0;
     let lastText = "";
 
     const finish = (asked: RunStatus, given: { error?: string } = {}): RunResult => {
@@ -436,17 +443,21 @@ export class AgentSession {
         this.messages.push({ role: "user", content: objection });
         continue;
       }
-      // Once, before a run that did something ends: check the result as the task's checker will. Not when there is too
-      // little time or too few turns left to act on it.
+      // The done-gate, before a run that did something ends: its result is checked against the task's requirements by
+      // commands verify runs, after the gate first asked and after the last change, until they pass; three rounds at
+      // most. Not when there is too little time or too few turns left to act on it.
       const tight = (deadline !== undefined && deadline - Date.now() < 2 * 60_000) || maxTurns - this.turn < 3;
-      if (this.options.finalCheck && !finalChecked && this.counters.tool_calls > 0 && !tight) {
-        finalChecked = true;
-        workedSinceNudge = false;
-        // First what the harness knows for certain: outputs the task names that don't exist, jobs still running.
-        const facts = [this.missingNote(request, false), this.runningNote()].filter(Boolean).join(" ");
-        this.notice("final_check", `Asking the model to check its result against the task, as the task's checker would, before it finishes.${facts ? ` ${facts}` : ""}`);
-        this.messages.push({ role: "user", content: facts ? `${facts}\n\n${FINAL_CHECK}` : FINAL_CHECK });
-        continue;
+      if (this.options.finalCheck && this.counters.tool_calls > 0 && !tight && gateRounds < GATE_ROUNDS) {
+        const ask = this.gateAsk(request, gateSeq);
+        if (ask) {
+          if (gateSeq < 0) gateSeq = this.state.seq;
+          gateRounds++;
+          this.counters.gate_rounds++;
+          workedSinceNudge = false;
+          this.notice("final_check", ask.notice);
+          this.messages.push({ role: "user", content: ask.message });
+          continue;
+        }
       }
       return finish("done");
     }
@@ -462,8 +473,46 @@ export class AgentSession {
       costUsd: this.costUnknown ? null : this.cost,
       costSource: this.costUnknown ? "unknown" : this.costFromProvider ? "provider" : this.options.priceSource === "none" ? "unknown" : this.options.priceSource,
       counters: this.counters,
+      checks: this.checkSummary(),
       elapsedMs: Date.now() - started,
     };
+  }
+
+  /**
+   * What the done-gate asks of a model that means to finish, or null when the run may end: when verify, run after the
+   * gate first asked (gateSeq) and after the last change, passed every check. First the request, with the task quoted
+   * and what the harness knows for certain (outputs the task names that don't exist, jobs still running); then, by
+   * what the last verify found: none since asked, files changed after it, or checks that failed or checked nothing.
+   */
+  private gateAsk(request: string, gateSeq: number): { message: string; notice: string } | null {
+    if (gateSeq < 0) {
+      const facts = [this.missingNote(request, false), this.runningNote()].filter(Boolean).join(" ");
+      const ask = gateRequest(request);
+      return {
+        message: facts ? `${facts}\n\n${ask}` : ask,
+        notice: `Asking the model to check its result against the task's requirements with verify before it finishes.${facts ? ` ${facts}` : ""}`,
+      };
+    }
+    const v = this.state.lastVerify;
+    if (!v || v.seq <= gateSeq) return { message: GATE_NO_VERIFY, notice: "The model means to finish without having run verify since it was asked: asking again." };
+    if (v.seq <= this.state.lastEditSeq) {
+      const files = [...this.state.editedSinceVerify];
+      return { message: gateStale(files), notice: `Files changed after the last verify (${files.length ? files.slice(0, 8).join(", ") : "files"}): asking the model to run it again.` };
+    }
+    if (v.failed.length || v.unchecked.length) {
+      return {
+        message: gateFailed(v.failed, v.unchecked),
+        notice: `The last verify had ${plural(v.failed.length, "failed check")} and ${plural(v.unchecked.length, "unchecked one")}: asking the model to fix them.`,
+      };
+    }
+    return null;
+  }
+
+  /** The last verify, as the run's result gives it: current when no file changed after it. */
+  private checkSummary(): CheckSummary | null {
+    const v = this.state.lastVerify;
+    if (!v) return null;
+    return { passed: v.passed, failed: [...v.failed], unchecked: [...v.unchecked], current: v.seq > this.state.lastEditSeq };
   }
 
   /** Why the model shouldn't stop yet, or null. */
@@ -749,6 +798,7 @@ export class AgentSession {
     const c = this.counters;
     const name = p.ok ? p.tool.name : p.name || "unknown";
     if (result.isError) c.tool_errors++;
+    if (name === "verify") c.verify_calls++;
     // Credentials masked before anything sees them, the cut below included (it could leave half of one).
     const mask = this.options.maskSecrets;
     if (mask) {

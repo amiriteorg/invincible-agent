@@ -81,6 +81,11 @@
     "name": "bash_kill"
    },
    {
+    "description": "sha256:c3da5cdb656fa2b0",
+    "input_schema": "sha256:7297cdbb11acabd7",
+    "name": "verify"
+   },
+   {
     "description": "sha256:7ef059158cab63ec",
     "input_schema": "sha256:4fa83a5debe6512a",
     "name": "terminal_start"

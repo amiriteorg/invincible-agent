@@ -121,6 +121,7 @@ function withoutReadNumbers(content: string): string | null {
 export function noteEdit(ctx: ToolContext, display: string): void {
   ctx.state.lastEditSeq = ctx.state.seq;
   ctx.state.editedSinceRun.add(display);
+  ctx.state.editedSinceVerify.add(display);
   ctx.state.edited.add(display);
 }
 

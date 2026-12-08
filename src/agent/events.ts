@@ -46,6 +46,10 @@ export interface Counters {
   length_continuations: number;
   max_tokens_reduced: number;
   stop_nudges: number;
+  /** Times the done-gate asked the model to check its result with verify before it finished. */
+  gate_rounds: number;
+  /** Calls to verify, the done-gate's tool. */
+  verify_calls: number;
   /** The same call with the same result three or more times in a row. */
   repeated_calls: number;
   compactions: number;
@@ -83,11 +87,24 @@ export const newCounters = (): Counters => ({
   length_continuations: 0,
   max_tokens_reduced: 0,
   stop_nudges: 0,
+  gate_rounds: 0,
+  verify_calls: 0,
   repeated_calls: 0,
   compactions: 0,
   context_overflows: 0,
   reasoning_chars_replayed: 0,
 });
+
+/**
+ * The last verify of a run: how many requirements passed, and which failed or went unchecked. current: no file changed
+ * after it, so it checked the result as the run left it.
+ */
+export interface CheckSummary {
+  passed: number;
+  failed: string[];
+  unchecked: string[];
+  current: boolean;
+}
 
 export type RunStatus = "done" | "max_turns" | "timeout" | "cancelled" | "error" | "refusal" | "max_budget";
 
@@ -147,6 +164,8 @@ export type AgentEvent =
       cost_usd: number | null;
       cost_source: string;
       counters: Counters;
+      /** The last verify, or null when the run never called it. */
+      checks: CheckSummary | null;
       elapsed_ms: number;
       reasoning: ReasoningRecord;
     }

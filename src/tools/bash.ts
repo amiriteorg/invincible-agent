@@ -339,5 +339,136 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
     },
   };
 
-  return [bash, bashOutput, bashKill];
+  /**
+   * The done-gate's tool: each requirement with a command that exits 0 only if it holds, run here as bash would run it
+   * (masked secrets, blocked commands and the permission asked about first), each in a subshell so a cd or a variable
+   * doesn't carry over. A requirement passes by its command's exit code, never by the model's word, and a command that
+   * can't fail checks nothing.
+   */
+  const verify: Tool = {
+    name: "verify",
+    description: [
+      "Check your result against the task's requirements: give each requirement with a shell command that exits 0 only if it holds.",
+      "Each command runs in the working directory, as bash runs it, and its requirement passes or fails by the exit code; a failure's output comes back.",
+      "A check must test the result (parse an output, compare it, run the program), not show it: true, exit 0 or an echo alone can't fail, so they count as unchecked.",
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        checks: {
+          type: "array",
+          description: "The requirements and their checks, 1 to 30.",
+          items: {
+            type: "object",
+            properties: {
+              requirement: { type: "string", description: "The requirement, in the task's words." },
+              command: { type: "string", description: "A shell command that exits 0 only if the requirement holds." },
+              timeout: { type: "integer", minimum: 1, maximum: maxTimeoutS, description: `Seconds before it is killed (default ${defaultTimeoutS}).` },
+            },
+            required: ["requirement", "command"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["checks"],
+      additionalProperties: false,
+    },
+    readOnly: false,
+    kind: "execute",
+    aliases: ["verifyrequirements", "checkrequirements", "runchecks"],
+    argAliases: { requirements: "checks", tests: "checks" },
+    title: (args) => `Verify ${Array.isArray(args.checks) ? args.checks.length : 0} requirement${Array.isArray(args.checks) && args.checks.length === 1 ? "" : "s"}`,
+    async run(args, ctx) {
+      const checks = (Array.isArray(args.checks) ? args.checks : []) as { requirement?: unknown; command?: unknown; timeout?: unknown }[];
+      if (!checks.length) return fail("Give at least one check: a requirement, and a command that exits 0 only if it holds.");
+      if (checks.length > 30) return fail(`Give at most 30 checks in a call, not ${checks.length}: the requirements that matter most first.`);
+      const lines: string[] = [];
+      let passed = 0;
+      const failed: string[] = [];
+      const unchecked: string[] = [];
+      const notChecked = (n: number, requirement: string, why: string): void => {
+        unchecked.push(requirement);
+        lines.push(`${n}. UNCHECKED: ${requirement} (${why})`);
+      };
+      for (const [i, check] of checks.entries()) {
+        const n = i + 1;
+        const requirement = String(check.requirement ?? "").trim() || `check ${n}`;
+        const command = String(check.command ?? "");
+        if (ctx.signal.aborted) {
+          notChecked(n, requirement, "not run: cancelled");
+          continue;
+        }
+        if (!command.trim()) {
+          notChecked(n, requirement, "no command");
+          continue;
+        }
+        if (cantFail(command)) {
+          notChecked(n, requirement, "it can't fail: give a command that exits non-zero when the requirement doesn't hold");
+          continue;
+        }
+        const masked = ctx.masksSecrets ? writesMaskedSecret(command) : null;
+        const rule = blockedBy(command, ctx.blockRules ?? []);
+        if (masked || rule) {
+          notChecked(n, requirement, `refused: ${masked ?? blockedNote(rule!)}`);
+          continue;
+        }
+        const readOnly = readsOnly(command) && (ctx.allowOutside || insideRoot(command, ctx.shell.cwd, ctx.root));
+        const danger = destructive(command, ctx.shell.cwd, ctx.root);
+        const allowed = await ctx.permissions.ask("command", {
+          toolCallId: ctx.callId,
+          title: `Check ${preview(command, 200)}`,
+          toolKind: "execute",
+          rawInput: { requirement, command },
+          ...(readOnly ? { readOnly } : {}),
+          ...(danger ? { destructive: danger } : {}),
+        });
+        if (!allowed) {
+          notChecked(n, requirement, "refused: the user declined to run it");
+          continue;
+        }
+        if (danger) ctx.onNotice?.("destructive", destroyedNote(danger, command));
+        let timeoutS = typeof check.timeout === "number" && check.timeout >= 1 ? Math.min(Math.floor(check.timeout), maxTimeoutS) : defaultTimeoutS;
+        const left = secondsLeft(ctx);
+        if (left !== null) {
+          if (left <= 0) {
+            notChecked(n, requirement, "not run: no time left");
+            continue;
+          }
+          timeoutS = Math.max(1, Math.min(timeoutS, Math.floor(left)));
+        }
+        const result = await ctx.shell.run(`(\n${command}\n)`, { timeoutMs: timeoutS * 1000, signal: ctx.signal });
+        noteRun(ctx.state, command);
+        if (result.exitCode === 0 && !result.timedOut && !result.cancelled && !result.flooded) {
+          passed++;
+          lines.push(`${n}. PASS: ${requirement}`);
+          continue;
+        }
+        failed.push(requirement);
+        const how = result.timedOut
+          ? `timed out after ${timeoutS} s`
+          : result.flooded
+            ? "too much output"
+            : result.cancelled
+              ? "cancelled"
+              : result.exitCode === null
+                ? `killed by ${result.signal ?? "a signal"}`
+                : `exit ${result.exitCode}`;
+        const output = result.output.trimEnd();
+        const tail = output.length > 1500 ? `…${output.slice(-1500)}` : output;
+        lines.push(`${n}. FAIL (${how}): ${requirement}${tail ? `\n${tail.replace(/^/gm, "   ")}` : ""}`);
+      }
+      ctx.state.lastVerify = { seq: ctx.state.seq, passed, failed, unchecked };
+      ctx.state.editedSinceVerify.clear();
+      const total = checks.length;
+      const head = `${total} check${total === 1 ? "" : "s"}: ${passed} passed, ${failed.length} failed${unchecked.length ? `, ${unchecked.length} unchecked` : ""}.`;
+      return ok([head, ...lines].join("\n"));
+    },
+  };
+
+  return [bash, bashOutput, bashKill, verify];
+}
+
+/** A command that can't fail, so it checks nothing: true, :, exit or exit 0, or an echo on its own. */
+function cantFail(command: string): boolean {
+  return /^(?:true|:|exit(?:\s+0)?|echo(?:\s+[^|&;<>`$()]*)?)$/.test(command.trim().replace(/;\s*$/, "").trim());
 }

@@ -61,7 +61,7 @@ describe("headless runs", () => {
       assert.equal(first.headers.authorization, "Bearer sk-test-not-a-real-key-0123456789");
       assert.deepEqual(
         (first.body.tools as { function: { name: string } }[]).map((t) => t.function.name),
-        ["bash", "read", "edit", "apply_patch", "write", "glob", "grep", "plan", "bash_output", "bash_kill", "terminal_start", "terminal_send", "terminal_close"],
+        ["bash", "read", "edit", "apply_patch", "write", "glob", "grep", "plan", "bash_output", "bash_kill", "verify", "terminal_start", "terminal_send", "terminal_close"],
       );
       assert.match(lastToolResult(model.requests[1]!), /\[turn 1 of 200\]/);
       // The key never reaches stdout or stderr.
@@ -693,7 +693,7 @@ describe("headless runs", () => {
     }
   });
 
-  it("asks once, before it finishes, for a check of the result as the task's checker would make it", async () => {
+  it("asks, before it finishes, for the task's requirements as checks verify runs, and records what they found", async () => {
     const work = join(dir.path, "final-check");
     await import("node:fs").then((fs) => fs.mkdirSync(work));
     const model = await startFakeModel("openai", [
@@ -703,7 +703,8 @@ describe("headless runs", () => {
         const last = openAIMessages(req).at(-1)!;
         assert.equal(last.role, "user");
         assert.match(String(last.content), /^Before you finish, check your result the way the task's checker will/);
-        return { toolCalls: [{ name: "bash", arguments: { command: "cat out.txt" } }] };
+        assert.match(String(last.content), /<task>\nWrite hi to out\.txt\.\n<\/task>/);
+        return { toolCalls: [{ name: "verify", arguments: { checks: [{ requirement: "out.txt holds hi", command: "grep -qx hi out.txt" }] } }] };
       },
       { text: "Checked: out.txt holds hi. Done." },
     ]);
@@ -715,6 +716,8 @@ describe("headless runs", () => {
       assert.equal(f.turns, 4);
       assert.equal(f.summary, "Checked: out.txt holds hi. Done.");
       assert.equal(ofType(run.events, "notice").filter((n) => n.kind === "final_check").length, 1);
+      assert.deepEqual(f.checks, { passed: 1, failed: [], unchecked: [], current: true });
+      assert.equal((f.counters as Record<string, number>).verify_calls, 1);
       const bad = await runCli(["-p", "x", "--cwd", work, ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_FINAL_CHECK: "maybe" }) });
       assert.equal(bad.code, 2);
       assert.match(bad.stderr, /INVINCIBLE_AGENT_FINAL_CHECK must be on or off, not "maybe"/);
