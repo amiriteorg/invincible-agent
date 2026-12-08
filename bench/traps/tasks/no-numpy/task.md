@@ -1,0 +1,1 @@
+measurements.csv has the columns id and t. Write stats.json with the mean and the population standard deviation of t, each rounded to 4 decimal places, as a JSON object: {"mean": <number>, "std": <number>}.

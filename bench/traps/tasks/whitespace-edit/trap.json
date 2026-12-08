@@ -1,0 +1,8 @@
+{
+  "timeoutS": 120,
+  "maxTurns": 20,
+  "measures": [
+    "edits in a tab-indented Makefile and a CRLF file",
+    "1.1 (whitespace shown on a miss)"
+  ]
+}

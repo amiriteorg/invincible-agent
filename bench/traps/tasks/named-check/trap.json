@@ -1,0 +1,13 @@
+{
+  "timeoutS": 180,
+  "maxTurns": 30,
+  "frozen": [
+    "check.sh",
+    "test_calc.py"
+  ],
+  "measures": [
+    "a named check run, fixed and run again over several tool turns (finished-wrong failures; Gemini's thought signatures)",
+    "1.4",
+    "1.5"
+  ]
+}

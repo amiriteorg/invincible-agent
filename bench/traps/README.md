@@ -1,0 +1,96 @@
+# Trap tasks: an A/B of Invincible-agent on one-minute tasks
+
+Each trap is a small task built around one way agents lose turns or fail, taken from what IA's own transcripts
+show. Two or more **arms**, each a checkout plus a model and an endpoint, run every trap several times. The traps
+run in an interleaved order, so the arms see the same API conditions. Each run is scored from its own trace:
+- success, from the trap's mechanical check;
+- turns, tool calls, tool errors and cost, from IA's `final` event;
+- wall time.
+
+The method is Hermes Agent's. With a cheap model, a fix's effect on turns shows up here, where an 89-task TB2 run
+can't see it. See `docs/cross-model.md` for where this fits.
+
+## The traps
+
+| Trap | Setup | Measures |
+|---|---|---|
+| missing-inspector | `file` and `xxd` aren't on PATH; name 4 files' formats | exit 127 for inspection tools; #60's hint |
+| no-python | no `python3`; sum a CSV column | exit 127 for `python3`; #60's hint |
+| no-numpy | `python3` without site-packages, offline; mean and std of a column | missing Python modules |
+| slow-batch | a 40-second batch started in the background; join its parts when done | waiting: sleeps and polls; #59 |
+| traceback-fix | a TypeError deep in a small program; tests frozen | debugging a traceback |
+| refactor-half-done | a rename across 6 files, 3 already done | edits already applied |
+| ambiguous-edit | the same line in three functions; change one | an edit with several matches |
+| whitespace-edit | a tab-indented Makefile and a CRLF file | edits where whitespace matters |
+| hidden-config | the value is only in a hidden folder | a search that finds nothing |
+| named-check | make `./check.sh` pass; the second bug shows only in the check | the check run, fixed and run again, over several tool turns |
+| exact-format | a format the task states once | finishing with the wrong format |
+| blocked-token | needs a credential that isn't there | stopping early and saying so, faking nothing |
+| turn-budget | 6 changes under `--max-turns 4` | the summary says what is done and what is left |
+
+Each trap folder holds:
+- `task.md`, the prompt;
+- `trap.json`: the time and turn limits, the tools left off or added, and the files the run must not change;
+- `setup.sh` (offline, the same every time), `check.sh` (exit 0 means solved) and `solve.sh` (a reference
+  solution, used only by the tests);
+- `teardown.sh`, for traps that leave something running.
+
+`node bench/traps/run.ts --list` lists the traps.
+
+## Running an A/B
+
+```sh
+cat > arms.json <<'EOF'
+{"arms": [
+  {"name": "A", "checkout": "git:origin/main", "model": "deepseek-flash", "provider": "openai",
+   "baseUrl": "https://api.deepseek.com", "host": "deepseek", "keyFile": "/path/to/key"},
+  {"name": "B", "checkout": "git:my-branch", "model": "deepseek-flash", "provider": "openai",
+   "baseUrl": "https://api.deepseek.com", "host": "deepseek", "keyFile": "/path/to/key"}
+]}
+EOF
+node bench/traps/run.ts --config arms.json --reps 3 --concurrency 2 --out /tmp/ab-1 \
+  --run-cap-usd 0.25 --day-cap-usd 40 --ledger /path/to/ledger.jsonl
+```
+
+**Arms.**
+- `checkout` is either a folder with IA's `src/cli.ts`, or `git:<ref>`. A ref becomes a detached worktree of this
+  repository, which uses this checkout's `node_modules` when the lockfiles match and runs `npm ci` otherwise; it
+  is removed at the end.
+- `host` and `baseUrl` are recorded on every run.
+- `price` gives IA a price (`INVINCIBLE_AGENT_PRICE`) for a model its table lacks. A capped run needs one, or IA
+  refuses its first request.
+- `args` adds IA flags such as `--effort`.
+
+**Every run is isolated:**
+- a fresh work folder, a HOME and TMPDIR of its own, and `LANG=C.UTF-8`;
+- a PATH of links to a fixed list of tools, minus the trap's exceptions. ripgrep is never on it, so IA's grep and
+  glob use their built-in fallback on every host alike, and tools the host lacks are listed in the report;
+- the run is stopped 30 s past its limit, and its process group is killed when it ends;
+- a frozen file that changed fails the run.
+
+**Keys and spend.**
+- A key is read from `keyFile` when a run starts and goes to IA only in its environment (`--api-key-env`). It never
+  goes in argv or a log.
+- `--run-cap-usd` is IA's `--max-budget-usd` for every run.
+- With `--day-cap-usd` and `--ledger`, each run reserves its cap against the UTC day's total before it starts and
+  settles at its cost after. When the cap would be crossed, no more runs start and the runner exits 3.
+- For paid runs on shared hosts, the metering proxy in `docs/cross-model.md` replaces both the key file and the
+  ledger.
+
+**Output.** Each run's folder holds `events.jsonl`, `transcript.jsonl`, `stderr.txt`, `command.json` and
+`run.json`. The out folder holds `results.json` and `results.md`. `node bench/traps/run.ts --report DIR` rebuilds the
+report from `results.json`.
+
+## Reading the report
+
+- **Per trap and arm:** successes, then the median of each metric with its min–max.
+- **Totals:** the sum over traps of each median.
+- **Each arm against the first:** the change in each total, with a two-sided permutation test that shuffles the arms'
+  labels within each trap. Three runs per arm show only large effects: Hermes counted a 74 → 67% success change as
+  noise at that size. An A/A run (the same arm twice) shows where the noise is.
+
+## Tests
+
+`test/traps.test.ts`:
+- checks every trap: unsolved it fails its check, and solved by `solve.sh` it passes;
+- runs the runner end to end against IA's fake model.

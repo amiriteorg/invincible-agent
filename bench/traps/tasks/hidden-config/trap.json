@@ -1,0 +1,8 @@
+{
+  "timeoutS": 120,
+  "maxTurns": 20,
+  "measures": [
+    "a search that finds nothing outside a hidden folder (Hermes: 0/3 to 3/3)",
+    "1.2"
+  ]
+}

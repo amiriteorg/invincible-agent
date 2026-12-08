@@ -1,0 +1,15 @@
+{
+  "timeoutS": 180,
+  "maxTurns": 30,
+  "tools": {
+    "without": [
+      "file",
+      "xxd"
+    ]
+  },
+  "measures": [
+    "exit 127 for file and xxd (41 in the mined runs)",
+    "#60's hint",
+    "1.2"
+  ]
+}

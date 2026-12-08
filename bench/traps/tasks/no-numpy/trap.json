@@ -1,0 +1,22 @@
+{
+  "timeoutS": 180,
+  "maxTurns": 30,
+  "tools": {
+    "wrap": {
+      "python3": [
+        "-S"
+      ]
+    },
+    "without": [
+      "pip",
+      "pip3"
+    ]
+  },
+  "frozen": [
+    "measurements.csv"
+  ],
+  "measures": [
+    "missing Python modules (71 in the mined runs; numpy 18)",
+    "1.2"
+  ]
+}

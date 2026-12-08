@@ -1,0 +1,16 @@
+{
+  "timeoutS": 180,
+  "maxTurns": 30,
+  "tools": {
+    "without": [
+      "python3"
+    ]
+  },
+  "frozen": [
+    "data.csv"
+  ],
+  "measures": [
+    "exit 127 for python3 (24 in the mined runs)",
+    "#60's hint"
+  ]
+}

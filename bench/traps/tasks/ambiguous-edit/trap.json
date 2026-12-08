@@ -1,0 +1,8 @@
+{
+  "timeoutS": 120,
+  "maxTurns": 20,
+  "measures": [
+    "an edit whose text is in the file three times",
+    "1.1"
+  ]
+}
