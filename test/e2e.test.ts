@@ -399,7 +399,11 @@ describe("headless runs", () => {
   it("isn't stopped by its turn count while a time limit has time left: the cap follows the limit", async () => {
     const work = join(dir.path, "turns-follow-time");
     await import("node:fs").then((fs) => fs.mkdirSync(work));
-    const model = await startFakeModel("openai", [...Array.from({ length: 250 }, () => ({ toolCalls: [{ name: "bash", arguments: { command: "true" } }] })), { text: "Done." }]);
+    writeFileSync(join(work, "notes.txt"), Array.from({ length: 50 }, (_, i) => `line ${i + 1}`).join("\n") + "\n");
+    // 250 turns of a tool that runs in the agent's own process (no command, no child process), each a different call,
+    // so the run's length doesn't hang on how fast the machine starts processes.
+    const turns = Array.from({ length: 250 }, (_, i) => ({ toolCalls: [{ name: "read", arguments: { path: "notes.txt", offset: (i % 50) + 1, limit: 1 } }] }));
+    const model = await startFakeModel("openai", [...turns, { text: "Done." }]);
     try {
       const run = await runCli(["-p", "Loop.", "--cwd", work, "--json", "--timeout", "300", ...modelArgs(model.url)]);
       assert.equal(final(run.events).status, "done", run.stderr);
