@@ -10,12 +10,14 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import socketserver
 import subprocess
 import sys
 import tempfile
 import textwrap
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -246,9 +248,14 @@ class _Control(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
 
 
-def start_control(test: unittest.TestCase, open_reply: tuple[int, dict]) -> tuple[Path, list]:
-    """A stand-in for the proxy's control socket: POST /runs, DELETE /runs/<token>."""
+def start_control(test: unittest.TestCase, open_reply: tuple[int, dict],
+                  runs: list[tuple[int, object]] | None = None) -> tuple[Path, list]:
+    """A stand-in for the proxy's control socket: POST /runs, GET /runs, DELETE /runs/<token>.
+
+    ``runs``: GET /runs's answers in turn, the last one again after that (default: a 404, as from a
+    proxy without the endpoint)."""
     seen: list = []
+    answers = list(runs or [(404, {"error": "unknown"})])
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -266,6 +273,16 @@ def start_control(test: unittest.TestCase, open_reply: tuple[int, dict]) -> tupl
             body = json.loads(self.rfile.read(int(self.headers["content-length"])))
             seen.append(("POST", self.path, body))
             self.reply(*open_reply)
+
+        def do_GET(self):
+            seen.append(("GET", self.path, None))
+            status, body = answers.pop(0) if len(answers) > 1 else answers[0]
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
 
         def do_DELETE(self):
             seen.append(("DELETE", self.path, None))
@@ -295,17 +312,39 @@ class MeterShTest(unittest.TestCase):
         shutil.copy2(BENCH / "meter.sh", self.rig / "meter.sh")
         (self.rig / "invbench").symlink_to(BENCH / "invbench")
         self.run_capture = self.box.tmp / "run.json"
+        self.marker = self.box.tmp / "harbor"
+        # A stand-in Harbor for batches that run a while: it stops at SIGTERM and says so.
+        _script(self.rig / "harbor", f"""
+            #!{sys.executable}
+            import signal, sys, time
+            marker = {str(self.marker)!r}
+            def stop(*_):
+                open(marker + ".terminated", "w").close()
+                sys.exit(130)
+            signal.signal(signal.SIGTERM, stop)
+            open(marker + ".started", "w").close()
+            end = time.time() + float(sys.argv[-1])
+            while time.time() < end:
+                time.sleep(0.05)
+            """)
         _script(self.rig / "run.sh", f"""
             #!{sys.executable}
-            import json, os, sys
+            import json, os, subprocess, sys
             keys = ["INVBENCH_METER", "INVBENCH_METER_TOKEN", "INVBENCH_JOB_CAP_USD", "DEEPSEEK_API_KEY"]
             with open({str(self.run_capture)!r}, "w") as fh:
                 json.dump({{"argv": sys.argv[1:], "env": {{k: os.environ.get(k) for k in keys}}}}, fh)
-            job = os.path.join(os.environ["BENCH_ROOT"], "jobs", sys.argv[sys.argv.index("--job-name") + 1])
+            name = sys.argv[sys.argv.index("--job-name") + 1]
+            job = os.path.join(os.environ["BENCH_ROOT"], "jobs", name)
             os.makedirs(job, exist_ok=True)
             with open(os.path.join(job, "result.json"), "w") as fh:
                 fh.write("{{}}")
-            sys.exit(int(os.environ.get("FAKE_RUN_RC", "0")))
+            rc = int(os.environ.get("FAKE_RUN_RC", "0"))
+            if os.environ.get("FAKE_HARBOR_SECONDS"):
+                # Like run.sh: Harbor as a child ("harbor run ..."), then what ran is recorded.
+                rc = subprocess.call([sys.executable, {str(self.rig / "harbor")!r}, "run", "--job-name", name,
+                                      os.environ["FAKE_HARBOR_SECONDS"]])
+                open({str(self.marker)!r} + ".recorded", "w").close()
+            sys.exit(rc)
             """)
 
     def meter(self, *args: str, control: Path | None = None, **env: str) -> subprocess.CompletedProcess:
@@ -335,6 +374,97 @@ class MeterShTest(unittest.TestCase):
         self.assertNotIn(TOKEN, run.stdout + run.stderr)
         self.assertNotIn(TOKEN, self.box.calls())
         self.assertIn("--config -", self.box.calls())
+
+    JOB = "auto__invincible-agent__gemini-models-gemini-4-neon__named1"
+
+    def run_state(self, run_cap: int = 0, day_cap: int = 0, **figures) -> dict:
+        """One open run as the proxy's GET /runs lists it (the shape the core thread gave)."""
+        return {"run": self.JOB, "capUsd": 2.0, "spentUsd": 0.5, "reservedUsd": 0.1, "inFlight": 1,
+                "requests": 9, "stopped": False, "refused": {"runCap": run_cap, "dayCap": day_cap}, **figures}
+
+    def listing(self, *runs: dict) -> tuple[int, dict]:
+        other = {**self.run_state(), "run": "someone-else__invincible-agent__x__all", "stopped": True}
+        return 200, {"runs": [other, *runs]}
+
+    def batch(self, control: Path, seconds: str, **env: str) -> subprocess.CompletedProcess:
+        return self.meter("run", "--cap", "2", "--label", "auto", "gemini/models/gemini-4-neon", "--task", "regex-log",
+                          control=control, FAKE_HARBOR_SECONDS=seconds, INVBENCH_METER_POLL_SEC="1", **env)
+
+    def test_a_run_the_proxy_stopped_stops_the_batch(self):
+        control, seen = start_control(self, (200, {"token": TOKEN}),
+                                      runs=[self.listing(self.run_state()), self.listing(self.run_state(stopped=True))])
+        started = time.monotonic()
+        run = self.batch(control, "60")
+        self.assertLess(time.monotonic() - started, 30, "stopped long before Harbor's 60 s")
+        self.assertEqual(run.returncode, 130, run.stderr)   # Harbor's own exit, through run.sh
+        self.assertIn("stopping the batch (the proxy stopped the run", run.stderr)
+        for mark in ("started", "terminated", "recorded"):
+            self.assertTrue(Path(f"{self.marker}.{mark}").exists(), mark)
+        self.assertEqual(seen[-1], ("DELETE", f"/runs/{TOKEN}", None))
+        self.assertTrue(all(s[1] == "/runs" for s in seen if s[0] == "GET"))   # names only: no token
+        self.assertNotIn(TOKEN, run.stdout + run.stderr + self.box.calls())
+
+    def test_a_run_refused_for_its_cap_stops_the_batch(self):
+        control, seen = start_control(self, (200, {"token": TOKEN}),
+                                      runs=[self.listing(self.run_state(run_cap=2, spentUsd=1.97))])
+        run = self.batch(control, "60")
+        self.assertEqual(run.returncode, 130, run.stderr)
+        self.assertIn("the run reached its cap: $1.97 spent of $2.00, 2 requests refused", run.stderr)
+        self.assertTrue(Path(f"{self.marker}.terminated").exists())
+        self.assertEqual(seen[-1][0], "DELETE")
+
+    def test_a_signal_stops_the_batch_through_harbor(self):
+        control, seen = start_control(self, (200, {"token": TOKEN}), runs=[self.listing(self.run_state())])
+        proc = subprocess.Popen(
+            [BASH, str(self.rig / "meter.sh"), "run", "--cap", "2", "--label", "auto", "gemini/models/gemini-4-neon",
+             "--task", "regex-log"],
+            env=self.box.env(INVBENCH_METER_CONTROL=str(control), FAKE_HARBOR_SECONDS="60", INVBENCH_METER_POLL_SEC="1"),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            for _ in range(200):
+                if Path(f"{self.marker}.started").exists():
+                    break
+                time.sleep(0.05)
+            proc.send_signal(signal.SIGTERM)
+            out, err = proc.communicate(timeout=30)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        self.assertEqual(proc.returncode, 130, err)
+        self.assertIn("stopping the batch (this script got a signal)", err)
+        for mark in ("terminated", "recorded"):
+            self.assertTrue(Path(f"{self.marker}.{mark}").exists(), mark)
+        self.assertEqual(seen[-1], ("DELETE", f"/runs/{TOKEN}", None))
+
+    def test_the_days_cap_stops_the_batch_too(self):
+        control, _ = start_control(self, (200, {"token": TOKEN}), runs=[self.listing(self.run_state(day_cap=1))])
+        run = self.batch(control, "60")
+        self.assertEqual(run.returncode, 130, run.stderr)
+        self.assertIn("the cap for the day was reached: 1 requests of this run refused", run.stderr)
+        self.assertTrue(Path(f"{self.marker}.terminated").exists())
+
+    def test_a_run_the_proxy_dropped_stops_the_batch(self):
+        # Open runs only: a run missing from the list was closed, or the proxy restarted.
+        control, _ = start_control(self, (200, {"token": TOKEN}), runs=[self.listing()])
+        run = self.batch(control, "60")
+        self.assertEqual(run.returncode, 130, run.stderr)
+        self.assertIn("the proxy has no open run by that name", run.stderr)
+
+    def test_a_batch_that_ends_by_itself_is_left_alone(self):
+        control, seen = start_control(self, (200, {"token": TOKEN}), runs=[self.listing(self.run_state())])
+        run = self.batch(control, "2.5")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertNotIn("stopping the batch", run.stderr)
+        self.assertFalse(Path(f"{self.marker}.terminated").exists())
+        self.assertIn("GET", [s[0] for s in seen])
+        self.assertEqual(seen[-1][0], "DELETE")
+
+    def test_without_the_runs_endpoint_the_batch_runs_on(self):
+        control, _ = start_control(self, (200, {"token": TOKEN}))   # GET /runs: 404
+        run = self.batch(control, "2.5")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("the proxy has no GET /runs: no automatic stop for this batch", run.stderr)
+        self.assertFalse(Path(f"{self.marker}.terminated").exists())
 
     def test_a_refused_run_starts_nothing(self):
         control, seen = start_control(self, (402, {"error": "the day's cap can't hold that run"}))

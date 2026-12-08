@@ -23,9 +23,12 @@
 #   - Only the run's token goes on, in bench/run.sh's environment, and from there to the task
 #     containers as the agent's key. Never a provider key; never on a command line; never printed or
 #     written down.
-#   - The run is closed when the batch ends, however it ends (a stop by SIGTERM waits for bench/run.sh
-#     to end first). The proxy's count (requests, spend) goes into the job's meter-run.json and its
-#     summary.
+#   - While the batch runs, this script asks the proxy about its run every 30 s (GET /runs on the
+#     control socket; INVBENCH_METER_POLL_SEC). The batch is stopped (below) once the proxy has:
+#     stopped the run; refused one of its requests for the run's cap or the day's; or dropped the run
+#     (a restart). The trials left could only fail at their first request.
+#   - The run is closed when the batch ends, however it ends. The proxy's count (requests, spend) goes
+#     into the job's meter-run.json and its summary.
 #   - Models: deepseek/deepseek-flash, gemini/models/gemini-4-neon, anthropic/claude-opus-5-5 (or
 #     another the proxy lists for that upstream).
 #   - Options after the model go to bench/run.sh, e.g. --task NAME (repeatable) or --concurrency C.
@@ -35,18 +38,15 @@
 #   - A blocked batch starts its own filter (bench/filter.sh) and takes it down when it ends. So it
 #     refuses to start while the filter is up for another run, such as the TB2 repeats.
 #
-# Stopping a batch early: send SIGTERM to its Harbor process, by PID.
-#   pgrep -af -- '--job-name <label>__invincible-agent__'   # Harbor's is the "harbor run" line
-#   kill -TERM <that PID>
-# Then:
-#   - Harbor cancels the running trials;
+# Stopping a batch early: SIGTERM or Ctrl-C to this script. It stops the batch as it does a stopped or
+# capped run:
+#   - SIGTERM goes to the batch's Harbor, the "harbor run" child of its bench/run.sh (found by
+#     parent PID, not by a pattern), and Harbor cancels the running trials;
 #   - bench/run.sh records what ran (its summary; the token scrubbed from what the run wrote) and takes
 #     down the filter it started;
-#   - this script closes the run on the proxy and writes the proxy's count.
-# Other signals:
-#   - SIGTERM to this script alone waits for bench/run.sh to end, which doesn't get the signal.
-#   - SIGTERM to the batch's whole process group also stops it and closes the run. But bench/run.sh dies
-#     at once: it skips its records, and takes the filter down while Harbor is still cancelling.
+#   - this script then closes the run on the proxy and writes the proxy's count.
+# A SIGTERM to the batch's whole process group also stops it and closes the run. But bench/run.sh then
+# dies at once: it skips its records, and takes the filter down while Harbor is still cancelling.
 set -euo pipefail
 
 RIG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -55,6 +55,7 @@ VENV="$BENCH_ROOT/tools/venv"
 CONTROL="${INVBENCH_METER_CONTROL:-/run/invmeter/control.sock}"
 PROBE_IMAGE=python:3.13-slim-bookworm   # filter.sh's test image: the base of 41 Terminal-Bench 2.0 task images
 LABEL_KV="cc.invincible-bench.rig=amiriteorg/invincible-agent bench"
+POLL_SEC=${INVBENCH_METER_POLL_SEC:-30}   # how often a batch asks the proxy about its run
 
 log() { printf '[meter %s] %s\n' "$(date -u +%H:%M:%SZ)" "$*" >&2; }
 die() { printf '[meter] error: %s\n' "$1" >&2; exit "${2:-2}"; }
@@ -68,6 +69,7 @@ case $COMMAND in
   net|check|run) ;;
   *) die "unknown command '$COMMAND' (net, check, run; see --help)" ;;
 esac
+[[ $POLL_SEC =~ ^[1-9][0-9]*$ ]] || die "INVBENCH_METER_POLL_SEC must be a whole number of seconds above 0"
 [[ $(id -u) -eq 0 ]] || die "run as root: the proxy's control socket and Docker are root's"
 [[ -x $VENV/bin/python ]] || die "Harbor's Python is not installed in $VENV; run bench/setup-ultra.sh first"
 
@@ -158,8 +160,69 @@ with open(out, "w", encoding="utf-8") as fh:
   log "closed the run on the proxy: ${reply}"
 }
 
+# The batch's Harbor: the "harbor run" child of its bench/run.sh (the left side of run.sh's pipeline;
+# nice and ionice exec into it). By parent PID, so no other process can match.
+harbor_pid() { pgrep -P "$1" -f 'harbor run' | head -n 1; }
+
+# Stops the batch: SIGTERM to its Harbor, which cancels the trials; bench/run.sh then records what ran.
+stop_harbor() {   # $1: bench/run.sh's PID, $2: why
+  local pid
+  pid=$(harbor_pid "$1" || true)
+  if [[ -n $pid ]]; then
+    log "stopping the batch ($2): SIGTERM to Harbor ($pid)"
+    kill -TERM "$pid" 2>/dev/null || true
+  else
+    log "stopping the batch ($2): Harbor is not running"
+  fi
+}
+
+# Asks the proxy about the batch's run while bench/run.sh runs (GET /runs: open runs by name, with
+# no tokens). It stops the batch once the proxy has stopped the run, refused one of its requests for
+# the run's cap or the day's, or no longer has the run (closed, or the proxy restarted). Without
+# GET /runs it says so and stops watching. It runs in the background and holds no token.
+watch_meter() {   # $1: the run's name, $2: bench/run.sh's PID
+  local verdict
+  while kill -0 "$2" 2>/dev/null; do
+    sleep "$POLL_SEC"
+    kill -0 "$2" 2>/dev/null || return 0
+    # shellcheck disable=SC2016 # the $ signs are Python's
+    verdict=$(curl -s --max-time 10 --unix-socket "$CONTROL" http://meter/runs 2>/dev/null \
+      | "$VENV/bin/python" -I -c '
+import json, sys
+name = sys.argv[1]
+try:
+    runs = json.load(sys.stdin)
+except ValueError:
+    runs = None
+if isinstance(runs, dict):
+    runs = runs.get("runs")
+if not isinstance(runs, list):
+    print("no-endpoint")
+    sys.exit(0)
+mine = [r for r in runs if isinstance(r, dict) and r.get("run") == name]
+if not mine:
+    print("the proxy has no open run by that name: it was closed, or the proxy restarted")
+    sys.exit(0)
+r = mine[0]
+refused = r.get("refused") or {}
+run_cap, day_cap = refused.get("runCap") or 0, refused.get("dayCap") or 0
+spent, cap = float(r.get("spentUsd") or 0), float(r.get("capUsd") or 0)
+if r.get("stopped"):
+    print("the proxy stopped the run: a reply came at a speed or tier other than the standard one")
+elif run_cap > 0:
+    print(f"the run reached its cap: ${spent:.2f} spent of ${cap:.2f}, {run_cap} requests refused")
+elif day_cap > 0:
+    print(f"the cap for the day was reached: {day_cap} requests of this run refused")' "$1") || verdict=""
+    case $verdict in
+      "") ;;
+      no-endpoint) log "the proxy has no GET /runs: no automatic stop for this batch"; return 0 ;;
+      *) stop_harbor "$2" "$verdict"; return 0 ;;
+    esac
+  done
+}
+
 run_batch() {
-  local label="" model a route reply token rc
+  local label="" model a route reply token rc run_pid watch_pid
   while [[ $# -gt 0 ]]; do
     case $1 in
       --cap) CAP=${2:?--cap needs a value}; shift 2 ;;
@@ -228,12 +291,22 @@ except ValueError:
   trap 'exit 143' TERM
   log "opened run $job on the proxy: cap \$$CAP, upstream $UPSTREAM only"
 
-  set +e
   INVBENCH_METER=1 INVBENCH_METER_TOKEN="$token" INVBENCH_JOB_CAP_USD="$CAP" \
-    "$RIG_DIR/run.sh" invincible-agent "$model" --job-name "$job" "$@"
-  rc=$?
-  set -e
+    "$RIG_DIR/run.sh" invincible-agent "$model" --job-name "$job" "$@" &
+  run_pid=$!
   token=""
+  # From here a signal stops the batch as a stopped or capped run does; the run closes after run.sh.
+  trap 'stop_harbor "$run_pid" "this script got a signal"' HUP INT TERM
+  watch_meter "$job" "$run_pid" &
+  watch_pid=$!
+  while :; do
+    if wait "$run_pid"; then rc=0; else rc=$?; fi
+    # A signal cuts the wait short (above 128) while run.sh still runs: wait for it again.
+    if (( rc > 128 )) && kill -0 "$run_pid" 2>/dev/null; then continue; fi
+    break
+  done
+  kill "$watch_pid" 2>/dev/null || true
+  wait "$watch_pid" 2>/dev/null || true
   close_run
   exit "$rc"
 }
