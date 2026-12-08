@@ -43,7 +43,7 @@ it holds the spend caps for every paid run.
   - `max_tokens` must be a whole number; with `max_completion_tokens` as well, the larger counts.
   - Server-side tools are refused: for Anthropic, a tool with a `type` other than `custom`, `mcp_servers` or
     `container`; for OpenAI-style providers, a tool that isn't a `function`.
-  - A body over 2 MB is refused.
+  - A body over 6 MB is refused: one large image's base64 fits under it, with the rest of a request.
 - **What comes back.** A reply that reports a speed or service tier other than the standard one (`usage.speed` or
   `usage.service_tier` for Anthropic, `service_tier` for OpenAI-style) stops its run: no more of its requests go out.
   - The reply goes no further: the client gets a fixed 502 if nothing had been passed on yet, or loses its connection.

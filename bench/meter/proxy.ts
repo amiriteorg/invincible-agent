@@ -58,7 +58,7 @@ export interface MeterConfig {
   maxInFlight?: number;
   /** Requests one run may have under way at once (default 4), so one run can't take every slot. */
   maxInFlightPerRun?: number;
-  /** The largest request body (default 2 MB). */
+  /** The largest request body (default 6 MB: one large image's base64 fits, with the rest of a request). */
   maxBodyBytes?: number;
   /** One deadline per request, start to end: its body coming in, the provider's reply, and that reply's delivery to the
    * client (default 15 minutes). Past it the request ends and its slot is free again. */
@@ -144,7 +144,7 @@ const ERROR_BODY_BYTES = 16 * 1024;
 /** An image's tokens at most, unless an upstream says otherwise: Anthropic's high-resolution tier (2576 px a side). */
 const IMAGE_TOKENS = 4784;
 /** The largest request body, unless the config says otherwise. */
-const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_BODY_BYTES = 6 * 1024 * 1024;
 const KEY_SHAPE = /^[\x21-\x7e]{16,512}$/;
 
 const utcDay = (at = new Date()): string => at.toISOString().slice(0, 10);

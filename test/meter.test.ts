@@ -364,14 +364,16 @@ describe("the metering proxy", () => {
     assert.ok(Math.abs(Number(closed.json.spentUsd) - want) < 1e-12, `${String(closed.json.spentUsd)} for ${want}`);
   });
 
-  it("11: refuses a body over 2 MB, and a request past the in-flight limit, with fixed text", async () => {
+  it("11: refuses a body over 6 MB (a large image's base64 fits under it), and a request past the in-flight limit, with fixed text", async () => {
     const up = await fake("openai", turns(5, { text: "slow", delayMs: 400 }));
     const m = await startMeter("o", { deep: deep(up.url) }, { maxInFlight: 1 });
     const token = await open(m.socket, "limits", 0.5);
     const auth = { authorization: `Bearer ${token}` };
-    const big = await post(`${m.base}/deep/chat/completions`, auth, JSON.stringify({ model: "deepseek-flash", max_tokens: 10, messages: [{ role: "user", content: "x".repeat(3 * 1024 * 1024) }] }));
+    const big = await post(`${m.base}/deep/chat/completions`, auth, JSON.stringify({ model: "deepseek-flash", max_tokens: 10, messages: [{ role: "user", content: "x".repeat(7 * 1024 * 1024) }] }));
     assert.equal(big.status, 413);
     assert.equal(message(big), "meter: the request is too large");
+    const imageSized = await post(`${m.base}/deep/chat/completions`, auth, JSON.stringify({ model: "deepseek-flash", max_tokens: 10, messages: [{ role: "user", content: "x".repeat(5 * 1024 * 1024) }] }));
+    assert.notEqual(imageSized.status, 413, "a 5 MB body (one large image in base64) is taken");
     const first = post(`${m.base}/deep/chat/completions`, auth, chat());
     await new Promise((r) => setTimeout(r, 100));
     const second = await post(`${m.base}/deep/chat/completions`, auth, chat());

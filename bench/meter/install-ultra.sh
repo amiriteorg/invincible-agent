@@ -157,7 +157,8 @@ StateDirectory=invmeter
 StateDirectoryMode=0700
 ReadWritePaths=/var/lib/invmeter
 UMask=0077
-# Memory: 8 requests in flight at most, each body 2 MB at most, and their replies, well under this; never the host's.
+# Memory: 8 requests in flight at most, each body 6 MB at most (parsed, some hundreds of MB), and their replies, under
+# this; never the host's.
 MemoryMax=1G
 NoNewPrivileges=yes
 ProtectSystem=strict
