@@ -37,6 +37,9 @@ export interface Upstream {
   /** Count completion_tokens_details.reasoning_tokens as output beside completion_tokens (until checked that a
    * provider already counts thinking there: the cautious way for the caps). */
   reasoningApart?: boolean;
+  /** The most input tokens one image costs here: each image a request carries is reserved at that, on top of its
+   * bytes (default 4,784, Anthropic's largest, IA's own figure in src/agent/context.ts). */
+  imageTokens?: number;
 }
 
 export interface MeterConfig {
@@ -53,7 +56,7 @@ export interface MeterConfig {
   prices?: Record<string, Price>;
   /** Requests forwarded at once, over every run (default 8). */
   maxInFlight?: number;
-  /** The largest request body (default 8 MB). */
+  /** The largest request body (default 2 MB). */
   maxBodyBytes?: number;
   /** One deadline per request, start to end: its body coming in, the provider's reply, and that reply's delivery to the
    * client (default 15 minutes). Past it the request ends and its slot is free again. */
@@ -89,8 +92,12 @@ export function maxTokensOf(o: Record<string, unknown>): number | null {
 const ANTHROPIC_BLOCKS = new Set(["text", "image", "tool_use", "tool_result", "thinking", "redacted_thinking"]);
 const OPENAI_PARTS = new Set(["text", "image_url"]);
 
-/** Content of a kind IA doesn't send, or that the provider would fetch itself (a URL, a file): its error, else null. */
-function contentProblem(format: Upstream["format"], parsed: Record<string, unknown>): "urlContent" | "contentType" | null {
+/**
+ * A request's content: its first problem (a kind IA doesn't send, or content the provider would fetch itself, from a URL
+ * or a file), and how many images it carries.
+ */
+function inspectContent(format: Upstream["format"], parsed: Record<string, unknown>): { problem: "urlContent" | "contentType" | null; images: number } {
+  let images = 0;
   const blocks = (content: unknown): "urlContent" | "contentType" | null => {
     if (content === undefined || content === null || typeof content === "string") return null;
     if (!Array.isArray(content)) return "contentType";
@@ -103,6 +110,7 @@ function contentProblem(format: Upstream["format"], parsed: Record<string, unkno
           const source = o.source as Record<string, unknown> | null | undefined;
           if (!source || typeof source !== "object" || source.type !== "base64") return "urlContent";
         }
+        if (o.type === "image") images++;
         if (o.type === "tool_result") {
           const inner = blocks(o.content);
           if (inner) return inner;
@@ -113,23 +121,28 @@ function contentProblem(format: Upstream["format"], parsed: Record<string, unkno
           const image = o.image_url as unknown;
           const url = typeof image === "string" ? image : (image as Record<string, unknown> | null)?.url;
           if (typeof url !== "string" || !url.startsWith("data:")) return "urlContent";
+          images++;
         }
       }
     }
     return null;
   };
-  if (!Array.isArray(parsed.messages)) return "contentType";
+  if (!Array.isArray(parsed.messages)) return { problem: "contentType", images };
   for (const m of parsed.messages) {
-    if (!m || typeof m !== "object") return "contentType";
+    if (!m || typeof m !== "object") return { problem: "contentType", images };
     const problem = blocks((m as Record<string, unknown>).content);
-    if (problem) return problem;
+    if (problem) return { problem, images };
   }
-  return format === "anthropic" ? blocks(parsed.system) : null;
+  return { problem: format === "anthropic" ? blocks(parsed.system) : null, images };
 }
 /** Tokens a provider may add to a prompt beyond its body (tool and system preambles), at most. */
 const OVERHEAD_TOKENS = 4096;
 /** How much of a provider's error reply goes back: its start, which IA reads (a context that's too long, a rate limit). */
 const ERROR_BODY_BYTES = 16 * 1024;
+/** An image's tokens at most, unless an upstream says otherwise: Anthropic's high-resolution tier (2576 px a side). */
+const IMAGE_TOKENS = 4784;
+/** The largest request body, unless the config says otherwise. */
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const KEY_SHAPE = /^[\x21-\x7e]{16,512}$/;
 
 const utcDay = (at = new Date()): string => at.toISOString().slice(0, 10);
@@ -176,12 +189,12 @@ function rootOnly(path: string, what: string): void {
 }
 
 /**
- * A request's worst-case cost: each byte of its body a prompt token (a token is at least a byte; an image's tokens are
- * far fewer than its base64) at the dearest input rate (an hour's cache write, for Anthropic), plus its max_tokens of
- * output, at the hour's price.
+ * A request's worst-case cost: each byte of its body a prompt token (a token is at least a byte), plus each image at its
+ * most (imageTokens: a small image's base64 can be far fewer bytes than its tokens), at the dearest input rate (an
+ * hour's cache write, for Anthropic), plus its max_tokens of output, at the hour's price.
  */
-export function worstCaseUsd(price: Price, format: Upstream["format"], bodyBytes: number, maxTokens: number, at: Date): number {
-  const prompt = bodyBytes + OVERHEAD_TOKENS;
+export function worstCaseUsd(price: Price, format: Upstream["format"], bodyBytes: number, maxTokens: number, at: Date, imageTokens = 0): number {
+  const prompt = bodyBytes + imageTokens + OVERHEAD_TOKENS;
   const card = price.longPrompt && prompt > price.longPrompt.above ? price.longPrompt.price : price;
   const inputRate = Math.max(card.input, card.cacheWrite ?? 0, format === "anthropic" ? 2 * card.input : 0);
   const multiplier = inPeak(price, at) ? price.peak!.multiplier : 1;
@@ -347,6 +360,8 @@ interface Run {
 
 /** What a request that has reserved its worst case settles against. */
 interface Held {
+  /** Its ledger lines' id: the reservation's, and then its spend's. */
+  id: string;
   worst: number;
   at: Date;
   price: Price;
@@ -449,22 +464,35 @@ export class Meter {
     this.loadLedger();
   }
 
-  /** Today's spend and the month's per upstream, from the ledger: a restart keeps them; open runs end with it. */
+  /**
+   * Today's spend and the month's per upstream, from the ledger: a restart keeps them; open runs end with it. A request's
+   * reservation with no spend after it (the proxy stopped while it was under way) counts as spent in full.
+   */
   private loadLedger(): void {
     if (!existsSync(this.ledgerPath)) return;
     const day = utcDay();
     const month = utcMonth();
+    type Entry = { kind: string; id?: string; day: string; month: string; usd: number; upstream?: string };
+    const count = (e: Entry): void => {
+      if (e.day === day) this.spentToday += e.usd;
+      if (e.month === month && e.upstream) this.monthByUpstream.set(e.upstream, (this.monthByUpstream.get(e.upstream) ?? 0) + e.usd);
+    };
+    const unsettled = new Map<string, Entry>();
     for (const line of readFileSync(this.ledgerPath, "utf8").split("\n")) {
       if (!line.startsWith("{")) continue;
       try {
-        const e = JSON.parse(line) as { kind: string; day: string; month: string; usd: number; upstream?: string };
-        if (e.kind !== "spend" || !Number.isFinite(e.usd)) continue;
-        if (e.day === day) this.spentToday += e.usd;
-        if (e.month === month && e.upstream) this.monthByUpstream.set(e.upstream, (this.monthByUpstream.get(e.upstream) ?? 0) + e.usd);
+        const e = JSON.parse(line) as Entry;
+        if (!Number.isFinite(e.usd)) continue;
+        if (e.kind === "reserve" && e.id) unsettled.set(e.id, e);
+        else if (e.kind === "spend") {
+          if (e.id) unsettled.delete(e.id);
+          count(e);
+        }
       } catch {
         // a torn line
       }
     }
+    for (const e of unsettled.values()) count(e);
   }
 
   private rollDay(): void {
@@ -612,7 +640,7 @@ export class Meter {
     try {
       let body: Buffer | null;
       try {
-        body = await readBody(req, this.config.maxBodyBytes ?? 8 * 1024 * 1024);
+        body = await readBody(req, this.config.maxBodyBytes ?? MAX_BODY_BYTES);
       } catch {
         return; // the client went, or the request was ended
       }
@@ -638,7 +666,7 @@ export class Meter {
           ? tools.some((t) => t && t.type !== undefined && t.type !== "custom") || parsed.mcp_servers !== undefined || parsed.container !== undefined
           : tools.some((t) => !t || t.type !== "function");
       if (serverTools) return fail(res, "serverTools");
-      const problem = contentProblem(upstream.format, parsed);
+      const { problem, images } = inspectContent(upstream.format, parsed);
       if (problem) return fail(res, problem);
       const maxTokens = maxTokensOf(parsed);
       if (maxTokens === null) return fail(res, "maxTokens");
@@ -647,7 +675,7 @@ export class Meter {
 
       // Reserve the worst case, all in one synchronous step: no request can slip between the check and the reservation.
       const now = new Date();
-      const worst = worstCaseUsd(price, upstream.format, body.length, maxTokens, now);
+      const worst = worstCaseUsd(price, upstream.format, body.length, maxTokens, now, images * (upstream.imageTokens ?? IMAGE_TOKENS));
       this.rollDay();
       if (!run.open) return fail(res, "token");
       if (run.stopped) return fail(res, "stopped");
@@ -656,7 +684,9 @@ export class Meter {
       run.reservedUsd += worst;
       run.requests++;
       this.reservedToday += worst;
-      held = { worst, at: now, price, model };
+      held = { id: randomBytes(8).toString("hex"), worst, at: now, price, model };
+      // In the ledger before the request goes out: should the proxy stop mid-request, a restart counts it as spent.
+      this.ledger({ kind: "reserve", id: held.id, run: run.run, upstream: name, model: capped(model), usd: worst });
       at.phase = "provider";
       outcome = await this.relay(req, res, upstream, name, body, parsed, abort, at);
     } finally {
@@ -681,7 +711,7 @@ export class Meter {
     run.spentUsd += cost;
     this.spentToday += cost;
     this.monthByUpstream.set(name, (this.monthByUpstream.get(name) ?? 0) + cost);
-    this.ledger({ kind: "spend", run: run.run, upstream: name, model: capped(held.model), usd: cost });
+    this.ledger({ kind: "spend", id: held.id, run: run.run, upstream: name, model: capped(held.model), usd: cost });
     this.log(this.requestsPath, { run: run.run, upstream: name, host: capped(new URL(upstream.baseUrl).host), model: capped(held.model), status, ...(usage ?? {}), usageKnown: usage !== null, costUsd: cost, reservedUsd: held.worst, ...(nonStandard ? { nonStandard } : {}) });
     if (upstream.recordUsageShape && meter?.raw && this.shapesLeft-- > 0) this.log(this.shapesPath, { upstream: name, model: capped(held.model), status, usage: numbersIn(meter.raw) });
   }
