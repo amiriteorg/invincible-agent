@@ -128,6 +128,8 @@ function contentProblem(format: Upstream["format"], parsed: Record<string, unkno
 }
 /** Tokens a provider may add to a prompt beyond its body (tool and system preambles), at most. */
 const OVERHEAD_TOKENS = 4096;
+/** How much of a provider's error reply goes back: its start, which IA reads (a context that's too long, a rate limit). */
+const ERROR_BODY_BYTES = 16 * 1024;
 const KEY_SHAPE = /^[\x21-\x7e]{16,512}$/;
 
 const utcDay = (at = new Date()): string => at.toISOString().slice(0, 10);
@@ -716,11 +718,24 @@ export class Meter {
       };
       const meter = new UsageMeter(upstream.format, upstream.reasoningApart === true, JSON.stringify(parsed).includes('"ttl":"1h"'));
       let complete = false;
+      let errorBytes = 0;
       try {
         let broke = false;
         if (reply.body) {
-          for await (const chunk of reply.body) {
-            meter.feed(chunk as Uint8Array);
+          for await (const read of reply.body) {
+            let chunk = read as Uint8Array;
+            // An error reply goes back capped; the rest of it is never read. Its text goes into no record either way.
+            if (!reply.ok) {
+              const room = ERROR_BODY_BYTES - errorBytes;
+              if (room <= 0) {
+                abort.abort();
+                broke = true;
+                break;
+              }
+              if (chunk.length > room) chunk = chunk.subarray(0, room);
+              errorBytes += chunk.length;
+            }
+            meter.feed(chunk);
             // A reply at another speed or tier goes no further: the provider stops, and the client gets fixed text, or
             // loses its connection if part of the reply had gone.
             if (meter.nonStandard) {

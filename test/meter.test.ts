@@ -13,6 +13,15 @@
  * 10. no switch of keys on its own;
  * 11. usage it can't read is charged the whole reservation; a body limit, an in-flight limit, an upstream timeout;
  * 12. the systemd unit: its own user, keys by LoadCredential, the sandbox.
+ * Its re-check (N1-N5), each with a test too:
+ * N1. one deadline bounds a request end to end, a client reading or sending slowly included, and closing a run waits a
+ *     bounded time;
+ * N2. only the top-level fields of IA's own requests, inline content and no beta headers; a reply at a speed or tier
+ *     other than the standard one stops its run;
+ * N3. the install step writes the unit from its own text and takes nothing from a checkout that isn't root's;
+ * N4. a request's slot comes before its body is read; the unit caps the service's memory;
+ * N5. a key systemd hands over with group read (an ACL) is accepted, never one others can read.
+ * Also a provider's error reply goes back capped at 16 KB, and into no record.
  * And what it did before: the key in place of the token, usage counted, refusals without an open run, a whole IA run.
  */
 import assert from "node:assert/strict";
@@ -582,6 +591,22 @@ describe("the metering proxy", () => {
     assert.equal(maxTokensOf({ max_tokens: 7000, max_completion_tokens: 50 }), 7000);
     assert.equal(maxTokensOf({ max_completion_tokens: 70 }), 70);
     for (const bad of [{}, { max_tokens: 0 }, { max_tokens: 1.5 }, { max_tokens: 100, max_completion_tokens: "lots" }]) assert.equal(maxTokensOf(bad), null, JSON.stringify(bad));
+  });
+
+  it("passes a provider's error back capped at 16 KB, its start intact, and writes it into no record", async () => {
+    const marker = "provider-error-detail";
+    const big = JSON.stringify({ error: { message: `${marker} ${"y".repeat(100_000)}` } });
+    const up = await fake("openai", [{ status: 500, headers: { "x-should-retry": "false" }, body: big }]);
+    const m = await startMeter("e", { deep: { ...deep(up.url), recordUsageShape: true } });
+    const token = await open(m.socket, "errors", 0.5);
+    const r = await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat());
+    assert.equal(r.status, 500);
+    assert.ok(r.text.startsWith(`{"error":{"message":"${marker}`), "its start, which IA reads, is passed on");
+    assert.ok(Buffer.byteLength(r.text) <= 16 * 1024, `${Buffer.byteLength(r.text)} bytes passed back`);
+    for (const f of ["requests.jsonl", "ledger.jsonl", "usage-shapes.jsonl"]) {
+      const p = join(m.config.stateDir, f);
+      if (existsSync(p)) assert.ok(!readFileSync(p, "utf8").includes(marker), `${f} holds the provider's error`);
+    }
   });
 
   /** The install step (bench/meter/install-ultra.sh) and the unit text it writes, from its own heredocs. */

@@ -66,8 +66,11 @@ it holds the spend caps for every paid run.
     gets 408, one waiting for the provider gets 504, and one reading the reply loses its connection. Either way the
     slot is free again.
   - The client's reading speed is respected, up to that deadline.
-- **Errors.** The proxy's own errors are fixed text, never an exception's or a provider's. The provider's replies,
-  errors included, pass through as sent, since Invincible-agent reads them (a context that's too long, a rate limit).
+- **Errors.**
+  - The proxy's own errors are fixed text, never an exception's or a provider's.
+  - A provider's error reply goes back capped at its first 16 KB, which hold what Invincible-agent reads there (a
+    context that's too long, a rate limit). The rest is never read.
+  - A provider's error text goes into no record.
 - **No key switch.** No other key is ever tried on its own. Using the spare key means changing the config.
 - **Records** under `stateDir`, mode 600, with every logged field capped:
   - `ledger.jsonl`: opened runs, each request's cost, closed runs. The day's and the month's spend survive a restart.
