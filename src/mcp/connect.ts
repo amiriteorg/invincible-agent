@@ -1,20 +1,21 @@
 /**
  * Starting MCP servers, for ACP sessions (the servers session/new names) and headless runs (--mcp-config) alike.
  */
-import type { AgentConfig } from "../config.ts";
+import { currentKey, type AgentConfig } from "../config.ts";
 import { McpConnection, type McpServerSpec } from "./client.ts";
 
 /**
  * The environment an MCP server's process gets: ours, without the keys the shell doesn't see either (unless passed
  * through by name), with the variables set for it.
  */
-export function serverEnv(config: Pick<AgentConfig, "hiddenEnv" | "passEnv" | "apiKey">, extra: Record<string, string>): NodeJS.ProcessEnv {
+export function serverEnv(config: Pick<AgentConfig, "hiddenEnv" | "passEnv" | "apiKey" | "apiKeyFile">, extra: Record<string, string>): NodeJS.ProcessEnv {
   const hidden = new Set(config.hiddenEnv);
   const passed = new Set(config.passEnv);
+  const apiKey = currentKey(config);
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value === undefined) continue;
-    if (!passed.has(key) && (hidden.has(key) || key.startsWith("INVINCIBLE_AGENT_") || (config.apiKey !== undefined && value === config.apiKey))) continue;
+    if (!passed.has(key) && (hidden.has(key) || key.startsWith("INVINCIBLE_AGENT_") || (apiKey !== undefined && value === apiKey))) continue;
     env[key] = value;
   }
   return { ...env, ...extra };

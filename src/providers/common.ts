@@ -1,3 +1,4 @@
+import { readKeyFile } from "./credentials.ts";
 import { fittingMaxTokens, lowerMaxTokens } from "./http.ts";
 import type { Reasoning } from "./reasoning.ts";
 import { withRetries, type RetryPolicy } from "./retry.ts";
@@ -7,6 +8,8 @@ export interface ProviderConfig {
   model: string;
   baseUrl: string;
   apiKey?: string;
+  /** A file whose contents (trimmed) are the key, read at each request; it comes before `apiKey`. */
+  apiKeyFile?: string;
   /** max_tokens to ask for; lowered for the session if the endpoint refuses it. */
   maxOutputTokens: number;
   temperature?: number;
@@ -15,6 +18,17 @@ export interface ProviderConfig {
   retry: RetryPolicy;
   /** Give up on a response that sends nothing for this long. */
   idleTimeoutMs: number;
+}
+
+/**
+ * The key for one request: what the key file holds now, when there is one, else `apiKey`. A key file that gives no key
+ * fails the request, naming the file and never what it holds: the request isn't sent.
+ */
+export function requestKey(config: Pick<ProviderConfig, "apiKey" | "apiKeyFile">): string | undefined {
+  if (config.apiKeyFile === undefined) return config.apiKey;
+  const read = readKeyFile(config.apiKeyFile);
+  if ("error" in read) throw new ProviderError("auth", read.error);
+  return read.key;
 }
 
 /** What a provider may change about its requests after a refusal, for the rest of the session. */

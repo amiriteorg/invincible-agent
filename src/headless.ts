@@ -4,7 +4,7 @@
  * started are left running (a server the task asked for must outlive the agent); they are listed before the final
  * event. The MCP servers --mcp-config names start before the run, within its time limit, and stop after it.
  */
-import type { AgentConfig } from "./config.ts";
+import { currentKey, type AgentConfig } from "./config.ts";
 import type { McpConnection, McpServerSpec } from "./mcp/client.ts";
 import { connectServers, serverEnv, sseNotice } from "./mcp/connect.ts";
 import { mcpTools } from "./mcp/tools.ts";
@@ -78,12 +78,15 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
 
+  const key = currentKey(config);
   const shell = new ShellSession({
     cwd: config.cwd,
     hideEnv: config.hiddenEnv,
-    hideValues: config.apiKey ? [config.apiKey] : [],
+    hideValues: key ? [key] : [],
     passEnv: config.passEnv,
   });
+  // Read at each use: a key file's key can change during the run.
+  const known = (): string[] => knownSecrets(currentKey(config), config.hiddenEnv);
   const builtIn = defaultTools({ defaultTimeoutS: config.bashTimeoutS });
   const mcp = await startMcpServers(config, startedAt);
   const tools = mcp.connections.length ? new ToolRegistry([...builtIn.tools, ...mcpTools(mcp.connections, new Set(builtIn.names))]) : builtIn;
@@ -113,9 +116,9 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     instructions,
     ...(config.blockRules.length ? { blockRules: config.blockRules } : {}),
     // Off by default here: a task may need to see or move a key it is given (INVINCIBLE_AGENT_MASK_SECRETS=on masks).
-    ...(config.maskSecrets === true ? { maskSecrets: secretMasker(knownSecrets(config.apiKey, config.hiddenEnv)) } : {}),
+    ...(config.maskSecrets === true ? { maskSecrets: secretMasker(known) } : {}),
     // Whether masked or not: a commit or push that would send out a credential is refused.
-    findSecrets: secretFinder(knownSecrets(config.apiKey, config.hiddenEnv)),
+    findSecrets: secretFinder(known),
     sink,
   });
   sink.emit({ type: "system", prompt: session.system, tools: tools.specs() });

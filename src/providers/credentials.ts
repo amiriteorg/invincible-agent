@@ -1,4 +1,5 @@
 /** Which keys Invincible-agent takes: API keys only. A module of its own, so the metering proxy can use it too. */
+import { readFileSync } from "node:fs";
 
 /**
  * Why a key is a subscription's sign-in credential rather than an API key, or null. Claude is reached only with an
@@ -17,4 +18,23 @@ export function subscriptionCredential(key: string): string | null {
     return "holds an OAuth credentials file's contents, not an API key: Invincible-agent takes API keys only.";
   }
   return null;
+}
+
+/**
+ * What a key file holds now, trimmed, or why it gives no key: it is missing, can't be read, is empty, or holds a sign-in
+ * token. Read at each model request, so a key that changes in the file (a metering proxy's token after a restart) is
+ * sent from the next request on. The reason names the file, never what it holds.
+ */
+export function readKeyFile(path: string): { key: string } | { error: string } {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return { error: `The API key file ${path} ${code === "ENOENT" ? "doesn't exist" : `can't be read${code ? ` (${code})` : ""}`}.` };
+  }
+  const key = text.trim();
+  if (!key) return { error: `The API key file ${path} is empty.` };
+  const signIn = subscriptionCredential(key);
+  return signIn ? { error: `The key in the API key file ${path} ${signIn}` } : { key };
 }

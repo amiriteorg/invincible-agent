@@ -7,7 +7,7 @@ import { dirname, resolve } from "node:path";
 import { readMcpConfigs, type McpServerConfig } from "./mcp/config.ts";
 import { modelInfo, type Price } from "./providers/models.ts";
 import { profileFor, withProfile, type ModelProfile } from "./providers/profiles.ts";
-import { subscriptionCredential } from "./providers/credentials.ts";
+import { readKeyFile, subscriptionCredential } from "./providers/credentials.ts";
 
 export { subscriptionCredential };
 import { checkReasoning, EFFORTS, type Effort, type Reasoning } from "./providers/reasoning.ts";
@@ -25,9 +25,11 @@ export interface AgentConfig {
   baseUrl: string;
   /** What IA does differently for the model's family (empty for every family so far: today's behaviour). */
   profile: ModelProfile;
-  /** The variable the key came from (it is hidden from the shell), or null without a key. */
+  /** The variable the key came from (it is hidden from the shell), or null without one: no key, or a key file. */
   apiKeyEnv: string | null;
   apiKey: string | undefined;
+  /** A file whose contents are the key, read at each model request (--api-key-file), or null. */
+  apiKeyFile: string | null;
   cwd: string;
   maxTurns: number;
   timeoutS: number | null;
@@ -90,6 +92,7 @@ export interface CliValues {
   provider?: string | undefined;
   "base-url"?: string | undefined;
   "api-key-env"?: string | undefined;
+  "api-key-file"?: string | undefined;
   cwd?: string | undefined;
   "max-turns"?: string | undefined;
   timeout?: string | undefined;
@@ -147,6 +150,13 @@ export function hostKeyVar(baseUrl: string): string | null {
 /** A server on this machine, which needs no key. */
 export function localEndpoint(baseUrl: string): boolean {
   return /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])$/.test(hostOf(baseUrl));
+}
+
+/** The key now: what the key file holds, when there is one (undefined while it gives no key), else the key. */
+export function currentKey(config: Pick<AgentConfig, "apiKey" | "apiKeyFile">): string | undefined {
+  if (!config.apiKeyFile) return config.apiKey;
+  const read = readKeyFile(config.apiKeyFile);
+  return "key" in read ? read.key : undefined;
 }
 
 
@@ -229,11 +239,16 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
   }
 
   let apiKeyEnv: string | null = (values["api-key-env"] ?? env.INVINCIBLE_AGENT_API_KEY_ENV ?? "").trim() || null;
+  const keyFile = (values["api-key-file"] ?? env.INVINCIBLE_AGENT_API_KEY_FILE ?? "").trim();
   let apiKey: string | undefined;
+  let apiKeyFile: string | null = null;
   if (apiKeyEnv) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(apiKeyEnv)) throw new UsageError(`--api-key-env takes the name of an environment variable, not "${apiKeyEnv}".`);
     apiKey = env[apiKeyEnv]?.trim();
     if (!apiKey) throw new UsageError(`The environment variable ${apiKeyEnv} (named by --api-key-env) is not set or empty.`);
+  } else if (keyFile) {
+    // Not read now: each model request reads it, so a key that changes in the file is sent from the next one on.
+    apiKeyFile = resolve(keyFile);
   } else if (env.INVINCIBLE_AGENT_API_KEY?.trim()) {
     // The key itself, set for this agent and its endpoint: the one fixed name a client's form can fill for any endpoint.
     apiKeyEnv = "INVINCIBLE_AGENT_API_KEY";
@@ -244,7 +259,7 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
       apiKeyEnv = guess;
       apiKey = env[guess]!.trim();
     } else if (!localEndpoint(baseUrl)) {
-      warnings.push(`No API key: none of --api-key-env, INVINCIBLE_AGENT_API_KEY_ENV, INVINCIBLE_AGENT_API_KEY${guess ? ` or ${guess}` : ""} gave one. Requests go without a key.`);
+      warnings.push(`No API key: none of --api-key-env, INVINCIBLE_AGENT_API_KEY_ENV, --api-key-file, INVINCIBLE_AGENT_API_KEY_FILE, INVINCIBLE_AGENT_API_KEY${guess ? ` or ${guess}` : ""} gave one. Requests go without a key.`);
     }
   }
   const signIn = apiKey ? subscriptionCredential(apiKey) : null;
@@ -358,6 +373,7 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     profile,
     apiKeyEnv,
     apiKey,
+    apiKeyFile,
     cwd,
     maxTurns,
     timeoutS,

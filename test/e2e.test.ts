@@ -3,7 +3,7 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { lastToolResult, openAIMessages, startFakeModel, type FakeTurn, type RecordedRequest, type Script } from "./helpers/fake-model.ts";
@@ -290,6 +290,58 @@ describe("headless runs", () => {
       assert.equal(f.status, "error");
       assert.match(String(f.error), /Gave up after 3 attempts/);
       assert.match(String(f.error), /HTTP 503/);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("reads its key from INVINCIBLE_AGENT_API_KEY_FILE at each request; the shell doesn't see the variable", async () => {
+    const work = join(dir.path, "key-file");
+    mkdirSync(work);
+    const keyFile = join(work, "token");
+    writeFileSync(keyFile, "first-key-0123456789\n");
+    const model = await startFakeModel("openai", [
+      () => {
+        // The key changes in the file during the run, as a metering proxy's token does when it restarts.
+        writeFileSync(keyFile, "second-key-0123456789\n");
+        return { toolCalls: [{ name: "bash", arguments: { command: 'echo "file=[$INVINCIBLE_AGENT_API_KEY_FILE]"' } }] };
+      },
+      { text: "Done." },
+    ]);
+    try {
+      const run = await runCli(["-p", "Look.", "--cwd", work, "--json", ...modelArgs(model.url, "openai", [])], { env: testEnv({ INVINCIBLE_AGENT_API_KEY_FILE: keyFile }) });
+      expectExit(run, 0, model);
+      assert.deepEqual(
+        model.requests.map((r) => r.headers.authorization),
+        ["Bearer first-key-0123456789", "Bearer second-key-0123456789"],
+      );
+      assert.match(lastToolResult(model.requests[1]!), /file=\[\]/);
+      assert.ok(!`${run.stdout}${run.stderr}`.includes("-key-0123456789"), "no key printed");
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("fails the request when the key file (--api-key-file) can't be read, naming the file and never the key", async () => {
+    const work = join(dir.path, "key-file-gone");
+    mkdirSync(work);
+    const keyFile = join(work, "token");
+    writeFileSync(keyFile, "first-key-0123456789\n");
+    const model = await startFakeModel("openai", [
+      () => {
+        rmSync(keyFile);
+        return { toolCalls: [{ name: "bash", arguments: { command: "true" } }] };
+      },
+      { text: "never sent" },
+    ]);
+    try {
+      const run = await runCli(["-p", "Look.", "--cwd", work, "--json", ...modelArgs(model.url, "openai", ["--api-key-file", keyFile])]);
+      expectExit(run, 1);
+      const f = final(run.events);
+      assert.equal(f.status, "error");
+      assert.match(String(f.error), new RegExp(`The API key file ${keyFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} doesn't exist`));
+      assert.equal(model.requests.length, 1, "the second request isn't sent");
+      assert.ok(!`${run.stdout}${run.stderr}`.includes("first-key"), "the key read before isn't printed");
     } finally {
       await model.close();
     }
