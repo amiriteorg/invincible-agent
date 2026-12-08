@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
+import { REQUEST_KEPT_CHARS } from "../src/agent/context.ts";
 import { newCounters } from "../src/agent/events.ts";
 import { systemPrompt } from "../src/agent/prompt.ts";
 import { AgentSession, type SessionSnapshot } from "../src/agent/session.ts";
@@ -584,6 +585,25 @@ describe("a session", () => {
     const compacted = String(s.messages[0]!.content);
     assert.match(compacted, /^\[The conversation so far was compacted/);
     assert.match(compacted, /\n\nFiles changed so far with the file tools: changed-a\.txt, changed-b\.txt\. Read a file again before you edit it: the summary may not hold what is in it now\.\n\n/);
+  });
+
+  it("keeps a request whole in the compacted history up to REQUEST_KEPT_CHARS, and cuts one longer", async () => {
+    const sized = (n: number, tag: string): string => {
+      const middle = ` MIDDLE OF ${tag} `;
+      const side = (n - middle.length) / 2;
+      return `${"a".repeat(Math.floor(side))}${middle}${"b".repeat(Math.ceil(side))}`;
+    };
+    for (const [n, kept] of [[REQUEST_KEPT_CHARS, true], [REQUEST_KEPT_CHARS + 1, false]] as const) {
+      const provider = stub((r) => (r.tools.length && !/^The conversation so far is about to be compacted/.test(String(r.messages.at(-1)?.content ?? "")) ? { text: "ok" } : { text: "SUMMARY" }));
+      const s = session(provider);
+      const task = sized(n, `TASK ${n}`);
+      assert.equal(task.length, n);
+      await s.run(task);
+      await s.run("request 2");
+      assert.ok(await s.compact(new AbortController().signal));
+      const compacted = String(s.messages[0]!.content);
+      assert.equal(compacted.includes(`MIDDLE OF TASK ${n}`), kept, `${n} characters: ${kept ? "whole" : "cut"}`);
+    }
   });
 
   it("names at most 30 of the files changed, and counts the rest", async () => {

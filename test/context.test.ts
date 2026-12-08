@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { dropOldImages, historyChars, imageTokens, isGarbled, keepFrom, messageChars, pruneToolResults, renderTranscript, TokenEstimator } from "../src/agent/context.ts";
+import { dropOldImages, historyChars, imageTokens, isGarbled, keepFrom, messageChars, pruneToolResults, renderTranscript, REQUEST_KEPT_CHARS, TokenEstimator } from "../src/agent/context.ts";
 import type { ChatMessage } from "../src/providers/types.ts";
 import { cleanTerminalOutput, collapseRepeatedLines, formatDuration, truncateMiddle } from "../src/util/text.ts";
 import { globToRegExp } from "../src/util/glob.ts";
@@ -39,11 +39,37 @@ describe("context", () => {
     assert.match(text, /CALL read \{"path":"a"\}/);
   });
 
+  it("renders a request whole up to REQUEST_KEPT_CHARS, and cuts one longer", () => {
+    const sized = (n: number): string => {
+      const middle = " MIDDLE OF THE REQUEST ";
+      const side = (n - middle.length) / 2;
+      return `${"a".repeat(Math.floor(side))}${middle}${"b".repeat(Math.ceil(side))}`;
+    };
+    assert.equal(sized(REQUEST_KEPT_CHARS).length, REQUEST_KEPT_CHARS);
+    assert.match(renderTranscript([{ role: "user", content: sized(REQUEST_KEPT_CHARS) }], 1_000_000), /MIDDLE OF THE REQUEST/, "at the bound: whole");
+    assert.doesNotMatch(renderTranscript([{ role: "user", content: sized(REQUEST_KEPT_CHARS + 1) }], 1_000_000), /MIDDLE OF THE REQUEST/, "past it: cut");
+  });
+
   it("renders an earlier compaction's summary whole, where it cuts other requests", () => {
-    const earlier = `[The conversation so far was compacted to stay within the model's context window.]\n\nThe request:\ntask\n\nSummary of the work so far:\n${"a".repeat(5_000)} MIDDLE OF THE EARLIER SUMMARY ${"b".repeat(5_000)}`;
-    const text = renderTranscript([{ role: "user", content: earlier }, { role: "user", content: `${"c".repeat(5_000)} MIDDLE OF A LONG REQUEST ${"d".repeat(5_000)}` }], 100_000);
-    assert.match(text, /MIDDLE OF THE EARLIER SUMMARY/, "the summary isn't cut to 6,000 characters");
+    const earlier = `[The conversation so far was compacted to stay within the model's context window.]\n\nThe request:\ntask\n\nSummary of the work so far:\n${"a".repeat(REQUEST_KEPT_CHARS)} MIDDLE OF THE EARLIER SUMMARY ${"b".repeat(REQUEST_KEPT_CHARS)}`;
+    const long = `${"c".repeat(REQUEST_KEPT_CHARS)} MIDDLE OF A LONG REQUEST ${"d".repeat(REQUEST_KEPT_CHARS)}`;
+    const text = renderTranscript([{ role: "user", content: earlier }, { role: "user", content: long }], 1_000_000);
+    assert.match(text, /MIDDLE OF THE EARLIER SUMMARY/, "the summary isn't cut at REQUEST_KEPT_CHARS");
     assert.doesNotMatch(text, /MIDDLE OF A LONG REQUEST/, "a long request still is");
+  });
+
+  it("keeps an earlier compaction's message whole when the transcript is over its bound, and cuts the turns after it", () => {
+    const earlier = `[The conversation so far was compacted to stay within the model's context window.]\n\nThe request:\ntask\n\nSummary of the work so far:\n${"a".repeat(16_000)} MIDDLE OF THE EARLIER SUMMARY ${"b".repeat(4_000)}`;
+    const later: ChatMessage[] = [1, 2, 3].map((i) => ({ role: "user", content: `request ${i} ${"r".repeat(5_000)}` }));
+    // 20,000 characters of the earlier message, past half the bound, and 15,000 after it: over 30,000 in all.
+    const text = renderTranscript([{ role: "user", content: earlier }, ...later], 30_000);
+    assert.ok(text.startsWith(`USER:\n${earlier}\n\n`), "the earlier message, whole");
+    assert.match(text, /omitted from the middle/, "the turns after it, cut");
+    assert.match(text, /r\n*$/, "the latest of them still ends the transcript");
+    assert.ok(text.length <= 30_200, `within the bound, with the cut's note: ${text.length}`);
+    // One over the bound by itself is cut with the rest, as before.
+    const huge = `[The conversation so far was compacted to stay within the model's context window.]\n\n${"h".repeat(40_000)}`;
+    assert.ok(renderTranscript([{ role: "user", content: huge }, ...later], 30_000).length <= 30_200);
   });
 
   it("calibrates its estimate against what the provider counts", () => {
