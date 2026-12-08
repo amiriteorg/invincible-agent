@@ -134,10 +134,10 @@ CLOSE_TOKEN="" JOB_DIR="" CAP="" UPSTREAM=""
 close_run() {
   [[ -n $CLOSE_TOKEN ]] || return 0
   local reply=""
-  # The token is in the URL, so curl reads the URL from stdin, never from its command line. A run
-  # closes once its requests under way have ended (each has 15 minutes at most).
+  # The token is in the URL, so curl reads the URL from stdin, never from its command line. The proxy
+  # closes a run within about 30 s; requests still under way then get its 409.
   reply=$(printf 'url = "http://meter/runs/%s"\n' "$CLOSE_TOKEN" \
-    | curl -s --max-time 960 --unix-socket "$CONTROL" -X DELETE --config -) || reply=""
+    | curl -s --max-time 120 --unix-socket "$CONTROL" -X DELETE --config -) || reply=""
   CLOSE_TOKEN=""
   if [[ $reply != *'"spentUsd"'* ]]; then
     log "could not close the run on the proxy (${reply:-no answer}); systemctl restart invmeter drops every open run"

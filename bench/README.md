@@ -681,6 +681,15 @@ INVBENCH_BLOCK_BENCHMARK=1 INVBENCH_NONINTERACTIVE=1 INVBENCH_INSTALL_CACHE=1 \
 - **Costs.** The rig's own spend gate prices only models in `prices.json` (DeepSeek's); it estimates
   others from agent time. The proxy's cap is the hard stop. Past it the proxy answers 402, and the
   trial fails with that error.
+- **Request fields.** The proxy passes only the top-level fields of Invincible-agent's golden requests
+  (`test/golden/requests`), and no `anthropic-beta` header. So Invincible-agent runs with its defaults,
+  as the adapter starts it. `--temperature`, `--thinking` or `--effort` would be refused (400) until
+  the golden requests carry them. `test/bench-meter-route.test.ts` checks that each route sends only
+  those fields.
+- **A stopped run.** A reply at another speed or service tier than the standard one stops the run: 502,
+  then 403 for every later request.
+- **After a cap or a stop.** The batch's remaining trials fail at their first request. Stop the batch
+  then (`bench/meter.sh --help`: SIGTERM to its Harbor process, by PID).
 - **Balance guard.** It doesn't run through the proxy, because the rig holds no key to read the
   balance with.
 - **The network.** Keep `invbench-meter-net` while invmeter runs, since the proxy is bound to its

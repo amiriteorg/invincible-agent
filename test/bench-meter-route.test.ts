@@ -5,13 +5,16 @@
  *
  * A fake proxy stands in for bench/meter/proxy.ts. It takes only the one request per kind of provider:
  * `POST /<upstream>/chat/completions`, or `/<upstream>/v1/messages`, with the token. It checks the model and
- * max_tokens as the proxy does, puts the key in the token's place, and forwards to the fake model.
+ * max_tokens as the proxy does, puts the key in the token's place, and forwards to the fake model. Like the proxy
+ * (its BODY_FIELDS), it refuses any top-level field beyond those of Invincible-agent's golden requests, and any
+ * `anthropic-beta` header.
  *
  * Inside a task container, the base URL keeps the provider's own host (http://api.anthropic.com:8787/anthropic).
  * Here, with no such host, it is 127.0.0.1. So a second test checks that the proxy's URL keeps every host-based
  * choice the provider's own URL makes.
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
@@ -19,6 +22,11 @@ import { resolveConfig } from "../src/config.ts";
 import { createProvider } from "../src/providers/index.ts";
 import { startFakeModel, type FakeModel } from "./helpers/fake-model.ts";
 import { expectExit, runCli, testEnv } from "./helpers/run.ts";
+
+/** The top-level fields of Invincible-agent's golden requests, per kind of provider: all the proxy lets through. */
+const golden = (name: string): string[] =>
+  Object.keys((JSON.parse(readFileSync(new URL(`./golden/requests/${name}.json`, import.meta.url), "utf8")) as { body: object }).body);
+const BODY_FIELDS = { openai: [...new Set([...golden("deepseek"), ...golden("gemini")])], anthropic: golden("anthropic") };
 
 // A run's token as the proxy makes them (192 random bits), and the key the proxy holds in its place.
 const TOKEN = `meter-${"ef".repeat(24)}`;
@@ -30,6 +38,9 @@ interface Seen {
   method: string;
   /** The headers that carried the token (the proxy takes a bearer token first, else x-api-key, as #65 does). */
   tokenIn: string[];
+  /** Top-level fields the proxy would refuse: none beyond the golden requests'. */
+  strayFields: string[];
+  anthropicBeta: boolean;
   model: unknown;
   maxTokens: unknown;
 }
@@ -74,16 +85,20 @@ async function startFakeProxy(upstreams: Record<string, { format: "openai" | "an
         tokenIn: [...(bearer === TOKEN ? ["authorization"] : []), ...(apiKey === TOKEN ? ["x-api-key"] : [])],
         model: body.model,
         maxTokens: body.max_tokens ?? body.max_completion_tokens,
+        strayFields: Object.keys(body).filter((k) => !BODY_FIELDS[up.format].includes(k)),
+        anthropicBeta: req.headers["anthropic-beta"] !== undefined,
       });
       if (req.method !== "POST" || path !== allowed || url.search !== "") return refuse(res, 404, "no such route");
       if ((bearer || apiKey) !== TOKEN) return refuse(res, 401, "not an open run's token");
       if (typeof body.model !== "string" || !up.models.includes(body.model)) return refuse(res, 400, "that model isn't one this upstream may use");
+      if (Object.keys(body).some((k) => !BODY_FIELDS[up.format].includes(k))) return refuse(res, 400, "a field this proxy doesn't pass");
+      if (req.headers["anthropic-beta"] !== undefined) return refuse(res, 400, "anthropic-beta isn't passed");
       const maxTokens = body.max_tokens ?? body.max_completion_tokens;
       if (!Number.isInteger(maxTokens) || (maxTokens as number) <= 0) return refuse(res, 400, "the request must give max_tokens, a whole number");
       const headers: Record<string, string> = { "content-type": "application/json" };
       if (up.format === "anthropic") {
         headers["x-api-key"] = KEY;
-        for (const h of ["anthropic-version", "anthropic-beta"]) if (req.headers[h]) headers[h] = String(req.headers[h]);
+        if (req.headers["anthropic-version"]) headers["anthropic-version"] = String(req.headers["anthropic-version"]);
       } else {
         headers.authorization = `Bearer ${KEY}`;
       }
@@ -151,6 +166,8 @@ describe("the bench rig's route through the metering proxy", () => {
           assert.ok(s.tokenIn.includes(arm.format === "openai" ? "authorization" : "x-api-key"), `the token came in ${s.tokenIn.join(", ") || "no header"}`);
           assert.equal(s.model, arm.model);
           assert.ok(Number.isInteger(s.maxTokens) && (s.maxTokens as number) > 0, `max_tokens is a whole number: ${String(s.maxTokens)}`);
+          assert.deepEqual(s.strayFields, [], "only the golden requests' fields");
+          assert.equal(s.anthropicBeta, false, "no anthropic-beta header");
         }
         const first = model.requests[0]!;
         if (arm.format === "openai") assert.equal(first.headers.authorization, `Bearer ${KEY}`);
