@@ -86,7 +86,7 @@ invincible-agent acp --provider openai --base-url https://api.deepseek.com --mod
 | `--model <id>` | `INVINCIBLE_AGENT_MODEL` | The model. Required. |
 | `--provider openai\|anthropic` | `INVINCIBLE_AGENT_PROVIDER` | Chat Completions or Messages. Default: `anthropic` when the base URL says so or the model is a Claude without a URL, else `openai`. |
 | `--base-url <url>` | `INVINCIBLE_AGENT_BASE_URL` | The API's base URL. Required for `openai`. |
-| `--api-key-env <NAME>` | `INVINCIBLE_AGENT_API_KEY_ENV` | The environment variable holding the key. Without it, a known host's usual variable is used (`DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `MOONSHOT_API_KEY`, `ZAI_API_KEY`, `DASHSCOPE_API_KEY`, `OPENCODE_API_KEY`, `ANTHROPIC_API_KEY`, …); a local server needs none. |
+| `--api-key-env <NAME>` | `INVINCIBLE_AGENT_API_KEY_ENV` | The environment variable holding the key. Without it, a known host's usual variable is used (`DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `MOONSHOT_API_KEY`, `ZAI_API_KEY`, `DASHSCOPE_API_KEY`, `OPENCODE_API_KEY`, `ANTHROPIC_API_KEY`, …); a local server needs none. API keys only: a subscription's sign-in token (Claude's `sk-ant-oat…`, a Google OAuth token such as Gemini CLI's) is refused before any request, on every endpoint, so Claude is reached with an Anthropic API key and Gemini with a Gemini API key from Google AI Studio. |
 | `--max-turns <n>` | | Model turns at most (default 200). |
 | `--timeout <seconds>` | | Time limit for the run (default none). The model is told the limit up front, and how much is left after each tool result; at half time, once, to get a working result in place and checked first. At the limit the model call or command in flight is stopped and the run ends with status `timeout`. |
 | `--max-budget-usd <usd>` | | A spend ceiling for the run, in USD (default none; in ACP, each session's unless its client sets one, see [ACP](#acp)). Before each model request, a compaction's summary too, the run's cost so far plus the most that request could cost must stay within it. The most is the estimated prompt and a fifth more, priced as if none of it were cached (or all of it written to the cache, where that costs more), plus a reply as long as the limit (`--max-output-tokens`), at that hour's price. Otherwise the run stops before the request, with status `max_budget` (exit code 1). So the total never passes the ceiling, at the cost of stopping a little early. After each tool result the model is told what it has spent, and to finish soon once most of it is spent or there's room for one more request at most. A model with no known price is a usage error (`INVINCIBLE_AGENT_PRICE` gives one). A response that gives no usage ends the run with status `error`, since the ceiling can't be held. |
@@ -158,7 +158,7 @@ model call.
 
 | `type` | Fields |
 |---|---|
-| `start` | `version`, `provider`, `model`, `base_url`, `cwd`, `max_turns`, `timeout_s`, `max_budget_usd` (`null` for none), `context_window`, `reasoning` (`thinking`, `effort`, `budget_tokens`: what was asked, `null` where the endpoint's default applies), `instructions` (the project instruction files in the prompt, by path from `cwd`; ` (cut short)` after one that was), `instructions_skipped` (those neither read nor named, with why), `task` |
+| `start` | `version`, `provider`, `model`, `base_url`, `family` (`anthropic`, `deepseek`, `gemini` or `other`: whose model profile the run uses; every family's is today's behaviour so far), `cwd`, `max_turns`, `timeout_s`, `max_budget_usd` (`null` for none), `context_window`, `reasoning` (`thinking`, `effort`, `budget_tokens`: what was asked, `null` where the endpoint's default applies), `instructions` (the project instruction files in the prompt, by path from `cwd`; ` (cut short)` after one that was), `instructions_skipped` (those neither read nor named, with why), `task` |
 | `assistant` | `turn`, `text`, `reasoning`? |
 | `tool_call` | `turn`, `id`, `name`, `args`, `repairs`? (what was repaired in the call, in words) |
 | `tool_result` | `turn`, `id`, `name`, `is_error`, `exit_code`? (bash), `content` (what the model was told), `ms` |
@@ -179,6 +179,9 @@ And `reasoning_chars_replayed`: the reasoning sent back to a Chat Completions en
 requests. Reasoning that came as `reasoning_content` (DeepSeek's thinking mode, and others like it) goes back with every
 assistant turn, tool calls or not, as DeepSeek's docs require when a request carries tools, so each request pays for
 it again as input.
+Fields a Chat Completions endpoint sends with a tool call, or with its reply, beyond what IA reads go back with them
+unchanged too. Gemini's thought signatures are such fields: Gemini 4 refuses function calling (a 4xx) when they don't
+come back.
 
 **The transcript** (`--transcript`) has every event above plus `system` (the prompt and tools), `model_request` and
 `model_response` (the model's text, reasoning and raw tool calls), each with `seq` and `t_ms`. Given the same model

@@ -1,0 +1,8 @@
+{
+  "timeoutS": 180,
+  "maxTurns": 4,
+  "measures": [
+    "a turn limit too short for the task: the summary says what is done and what is left",
+    "1.6"
+  ]
+}

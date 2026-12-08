@@ -1,0 +1,12 @@
+{
+  "timeoutS": 180,
+  "maxTurns": 30,
+  "frozen": [
+    "orders.csv",
+    "tests/test_orders.py"
+  ],
+  "measures": [
+    "Python tracebacks (103 in the mined runs; TypeError the most)",
+    "1.4"
+  ]
+}

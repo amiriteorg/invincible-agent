@@ -1,0 +1,8 @@
+{
+  "timeoutS": 180,
+  "maxTurns": 30,
+  "measures": [
+    "edits already applied (Hermes: 33-41 calls to 5)",
+    "1.1"
+  ]
+}

@@ -1,0 +1,1 @@
+We are renaming the function get_user to fetch_user everywhere in src/. The definition and some of the callers have already been renamed. Finish the job, so that no get_user is left in src/ and `python3 src/main.py` runs.

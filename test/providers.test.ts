@@ -508,4 +508,16 @@ describe("HTTP helpers and model info", () => {
     near(costOf(call(1_000, 95_000, 0, 0), haiku), (1_000 * 0.1 + 95_000 * 0.01) / 1e6, "96K with the cache");
     near(costOf(call(200_000, 0, 0, 0), modelInfo("claude-opus-5-5", {}).price), (200_000 * 4) / 1e6, "a model with one card");
   });
+
+  it("knows Gemini 4 Neon: a 1M window, 64K out, and Google's standard paid price (thinking billed as output)", () => {
+    for (const id of ["gemini-4-neon", "models/gemini-4-neon"]) {
+      const neon = modelInfo(id, {});
+      assert.equal(neon.contextWindow, 1_000_000, id);
+      assert.equal(neon.maxOutputTokens, 64_000, id);
+      assert.equal(neon.priceSource, "table", id);
+      assert.deepEqual(neon.price, { input: 3, output: 15, cacheRead: 0.15 }, id);
+    }
+    const cost = costOf({ inputTokens: 100_000, cacheReadTokens: 900_000, cacheWriteTokens: 0, outputTokens: 20_000 }, modelInfo("gemini-4-neon", {}).price);
+    assert.ok(Math.abs(cost! - (100_000 * 3 + 900_000 * 0.15 + 20_000 * 15) / 1e6) < 1e-12, String(cost));
+  });
 });
