@@ -11,7 +11,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { aggregate, buildToolbox, Ledger, loadTraps, permutationP, prepareCheckout, report, runAb, schedule, TRAPS_DIR, type Arm, type RunRecord } from "../bench/traps/run.ts";
+import { aggregate, buildToolbox, Ledger, loadTraps, permutationP, prepareCheckout, readEvents, report, runAb, schedule, TRAPS_DIR, type Arm, type RunRecord } from "../bench/traps/run.ts";
 import { openAIMessages, startFakeModel, type FakeModel, type FakeTurn, type RecordedRequest } from "./helpers/fake-model.ts";
 import { ROOT, shortTempDir, tempDir } from "./helpers/run.ts";
 
@@ -401,6 +401,43 @@ describe("the trap runner, end to end", () => {
       assert.match(said, /^1 runs; results in .* \(stopped: the metering proxy refused a request\)$/m);
     } finally {
       await meter.close();
+    }
+  });
+
+  it("gives IA an arm's env: an A/B of a switch on one build, the syntax check on in one arm and off in the other", async () => {
+    const fake = await fakeModel(writes(types));
+    const arm = (name: string, env?: Record<string, string>): Arm => ({ name, checkout: ROOT, model: "deepseek-flash", provider: "openai", baseUrl: fake.url, host: "fake", ...(env ? { env } : {}) });
+    const out = join(dir.path, "out-env");
+    const { records } = await runAb({ arms: [arm("on"), arm("off", { INVINCIBLE_AGENT_SYNTAX_CHECK: "off" })], traps: inspector(), reps: 1, concurrency: 1, outDir: out, seed: 5, runCapUsd: 0.5, log: () => {} });
+    for (const r of records) assert.equal(r.success, true, r.why);
+    // final.files_not_parsing: the files the run left not parsing, or null with the check off.
+    const parsing = (name: string): unknown => (readEvents(join(out, "runs", "missing-inspector", `${name}-1`, "events.jsonl")).final as Record<string, unknown> | null)?.files_not_parsing;
+    assert.deepEqual(parsing("on"), []);
+    assert.equal(parsing("off"), null);
+    const md = readFileSync(join(out, "results.md"), "utf8");
+    assert.match(md, /\| off \| [^\n]* \| INVINCIBLE_AGENT_SYNTAX_CHECK=off \|\n/, "the report says which arm had what");
+    assert.match(md, /\| on \| [^\n]* \| – \|\n/);
+    const kept = JSON.parse(readFileSync(join(out, "arms.json"), "utf8")) as Arm[];
+    assert.deepEqual(kept.find((a) => a.name === "off")?.env, { INVINCIBLE_AGENT_SYNTAX_CHECK: "off" });
+  });
+
+  it("refuses an arm's env that would carry a key or the price, set one of the runner's own variables, or isn't names and strings", async () => {
+    const arm: Arm = { name: "A", checkout: ROOT, model: "deepseek-flash", provider: "openai", baseUrl: "http://127.0.0.1:9", host: "fake" };
+    const cases: [unknown, RegExp][] = [
+      [{ TRAP_API_KEY: "x" }, /arm A: env can't set TRAP_API_KEY: the runner sets it/],
+      [{ PATH: "/bin" }, /env can't set PATH: the runner sets it/],
+      [{ HOME: "/" }, /env can't set HOME/],
+      [{ OPENAI_API_KEY: "x" }, /env can't set OPENAI_API_KEY: a key goes through keyFile or the meter, never the arms file/],
+      [{ GITHUB_TOKEN: "x" }, /env can't set GITHUB_TOKEN: a key goes/],
+      [{ INVINCIBLE_AGENT_API_KEY_FILE: "/k" }, /env can't set INVINCIBLE_AGENT_API_KEY_FILE: a key goes/],
+      [{ DB_PASSWORD: "x" }, /env can't set DB_PASSWORD: a key goes/],
+      [{ INVINCIBLE_AGENT_PRICE: "1,2" }, /env can't set INVINCIBLE_AGENT_PRICE: give the arm a price/],
+      [{ "BAD NAME": "x" }, /env: "BAD NAME" isn't a variable's name/],
+      [{ INVINCIBLE_AGENT_SYNTAX_CHECK: 0 }, /env: INVINCIBLE_AGENT_SYNTAX_CHECK's value must be a string/],
+      [["INVINCIBLE_AGENT_SYNTAX_CHECK=off"], /env must be an object of names and their values/],
+    ];
+    for (const [env, why] of cases) {
+      await assert.rejects(runAb({ arms: [{ ...arm, env } as Arm], traps: inspector(), reps: 1, concurrency: 1, outDir: join(dir.path, "out-env-x"), seed: 1, log: () => {} }), why, JSON.stringify(env));
     }
   });
 
