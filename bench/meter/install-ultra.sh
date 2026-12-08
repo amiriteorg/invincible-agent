@@ -4,9 +4,12 @@
 #   NODE=/path/to/node CHECKOUT=/path/to/invincible-agent sh bench/meter/install-ultra.sh
 #
 # What it does:
-# - refuses a node binary that isn't root's or that anyone else could write (checked before it is ever run);
-# - installs that node and the proxy's code (three files from CHECKOUT, at its current commit) into /opt/invmeter,
-#   root's, so the process that holds the keys runs nothing anyone else can change;
+# - refuses a node binary, or a checkout, that isn't root's all the way up: the file and every folder above it must
+#   be root's and writable by no one else, so nothing can be swapped between the check and its use (node is checked
+#   before it is ever run). It also refuses proxy files the checkout has changed since its commit, so the installed
+#   COMMIT names exactly what runs;
+# - installs that node and the proxy's code (three files from CHECKOUT) into /opt/invmeter, root's, so the process
+#   that holds the keys runs nothing anyone else can change;
 # - creates the invmeter system user, which owns nothing but what systemd gives the service at start
 #   (/run/invmeter, /var/lib/invmeter);
 # - writes the config root's (/etc/invmeter/meter.json, 0640 root:invmeter): invmeter reads it and can't change its
@@ -17,8 +20,8 @@
 # Safe to run again.
 set -eu
 
-NODE=${NODE:?NODE must name a node binary, 22.18 or later, root-owned}
-CHECKOUT=${CHECKOUT:?CHECKOUT must name an Invincible-agent checkout with bench/meter/proxy.ts}
+NODE=${NODE:?NODE must name a node binary, 22.18 or later, owned by root all the way up}
+CHECKOUT=${CHECKOUT:?CHECKOUT must name an Invincible-agent checkout with bench/meter/proxy.ts, owned by root all the way up}
 PORT=${PORT:-8787}
 DAY_CAP=${DAY_CAP:-40}
 KEYS=/root/invincible-bench/keys
@@ -27,15 +30,34 @@ ETC=/etc/invmeter
 UNIT=/etc/systemd/system/invmeter.service
 
 [ "$(id -u)" = 0 ] || { echo "run this as root" >&2; exit 1; }
-for f in bench/meter/proxy.ts bench/meter/invmeter.service src/providers/models.ts src/providers/credentials.ts; do
-  [ -f "$CHECKOUT/$f" ] || { echo "$CHECKOUT has no $f" >&2; exit 1; }
-done
 
-# node: root's and no one else's to change, before it is run even once.
-owner=$(stat -c %u "$NODE")
-mode=$(stat -c %a "$NODE")
-[ "$owner" = 0 ] || { echo "$NODE isn't root's (uid $owner)" >&2; exit 1; }
-case "$mode" in *[2367]? | *[2367]) echo "$NODE can be written by its group or others (mode $mode)" >&2; exit 1 ;; esac
+# What root runs or installs must be root's all the way up: the file and every folder above it root's and writable by
+# no one else, so no one can swap it between the check and its use. A file root owns in a folder others can write
+# (/tmp, a user's home) is refused. Links are resolved first; a path that doesn't resolve stops the script.
+root_only() {
+  case "$1" in /*) ;; *) echo "$1 isn't an absolute path" >&2; return 1 ;; esac
+  p=$1
+  while :; do
+    [ "$(stat -c %u "$p" 2> /dev/null)" = 0 ] || { echo "$p isn't root's (it must be, and every folder above it)" >&2; return 1; }
+    case "$(stat -c %a "$p")" in *[2367]? | *[2367]) echo "$p can be written by its group or others" >&2; return 1 ;; esac
+    [ "$p" = / ] && return 0
+    p=$(dirname "$p")
+  done
+}
+NODE=$(realpath "$NODE")
+CHECKOUT=$(realpath "$CHECKOUT")
+FILES="bench/meter/proxy.ts bench/meter/invmeter.service src/providers/models.ts src/providers/credentials.ts"
+root_only "$NODE" || exit 1
+for f in $FILES; do
+  [ -f "$CHECKOUT/$f" ] || { echo "$CHECKOUT has no $f" >&2; exit 1; }
+  root_only "$CHECKOUT/$f" || exit 1
+done
+# git refuses a repository root doesn't own (safe.directory), so it reads no one else's config here.
+commit=$(git -C "$CHECKOUT" rev-parse HEAD) || { echo "git can't read $CHECKOUT's commit" >&2; exit 1; }
+# shellcheck disable=SC2086 # FILES: paths without spaces
+git -C "$CHECKOUT" diff --quiet "$commit" -- $FILES \
+  || { echo "$CHECKOUT's proxy files differ from its commit $commit (or git can't compare them): install a commit as it is" >&2; exit 1; }
+
 "$NODE" -e 'const [a, b] = process.versions.node.split(".").map(Number); if (a < 22 || (a === 22 && b < 18)) process.exit(1)' \
   || { echo "$NODE is older than 22.18" >&2; exit 1; }
 
@@ -48,7 +70,7 @@ install -o root -g root -m 0644 "$CHECKOUT/src/providers/models.ts" "$OPT/app/sr
 install -o root -g root -m 0644 "$CHECKOUT/src/providers/credentials.ts" "$OPT/app/src/providers/credentials.ts"
 printf '{"type": "module"}\n' > "$OPT/app/package.json"
 chmod 0644 "$OPT/app/package.json"
-git -C "$CHECKOUT" rev-parse HEAD > "$OPT/COMMIT" 2> /dev/null || echo unknown > "$OPT/COMMIT"
+printf '%s\n' "$commit" > "$OPT/COMMIT"
 chmod 0644 "$OPT/COMMIT"
 
 # The upstreams whose keys are there.

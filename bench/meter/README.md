@@ -61,8 +61,14 @@ it holds the spend caps for every paid run.
 ## Installing it on Ultra
 
 `install-ultra.sh` is the root step, for the operator to read and run (`NODE=… CHECKOUT=… sh install-ultra.sh`).
-- **Node:** it checks that `NODE` is root's and no one else can write it, before running it even once.
-- **Code:** it installs `NODE` and the proxy's three files into `/opt/invmeter`, root's.
+- **Node and code:** `NODE` and the proxy's files in `CHECKOUT` must be root's all the way up: the file, and every
+  folder above it, root's and writable by no one else. A root-owned file in a folder another user can write (`/tmp`,
+  a home) could be swapped between the check and its use, so it is refused. `NODE` is checked before it is run even
+  once. A clone made by root, say under `/root/invincible-bench/`, and a node there, pass.
+- **The commit:** the proxy's files must be as `CHECKOUT`'s commit has them, so `/opt/invmeter/COMMIT` names exactly
+  what is installed.
+- **Install:** it installs `NODE` and the proxy's code (`proxy.ts`, plus IA's `models.ts` and `credentials.ts`)
+  into `/opt/invmeter`, root's.
 - **User:** it creates `invmeter`.
 - **Config:** it writes `/etc/invmeter/meter.json` (0640 root:invmeter), so invmeter can read the config but can't
   change it. Root never writes into a folder invmeter owns.
