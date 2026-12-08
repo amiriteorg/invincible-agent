@@ -1,33 +1,48 @@
 /**
- * The metering proxy for paid eval runs on a shared host. It holds the providers' keys (files only its own user can
- * read) and gives each run a random token instead, through a control socket only the runner's group can reach. It
- * forwards each request to its provider unchanged but for the key, reads the provider's own token counts from the
- * reply, prices them, and refuses (HTTP 402) a run past its cap and every run once the day's cap is reached.
- * Standard library only, with Invincible-agent's price table.
+ * The metering proxy for paid eval runs on a shared host (Ultra). It holds the providers' keys and gives each run a
+ * random token in their place; it forwards only the one request Invincible-agent makes to each kind of provider; and
+ * it stops a run at its cap and every run at the day's cap (HTTP 402).
  *
- *   node bench/meter/proxy.ts --config meter.json
+ * Every request reserves its worst case before it is forwarded, in one synchronous step, so requests in parallel
+ * can't overshoot a cap; after the reply, the reservation becomes the provider's own count, priced, or stays whole
+ * when the reply's counts can't be read. A run closes only after its requests have ended. Under systemd
+ * (invmeter.service) its keys come by LoadCredential, its control socket is reachable by root alone, and, hardened, it
+ * runs only code, node and a config that are root's. Standard library only, with two of Invincible-agent's own files:
+ * its price table and its credential check.
+ *
+ *   node bench/meter/proxy.ts --config /etc/invmeter/meter.json
  */
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { randomBytes } from "node:crypto";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { costOf, modelInfo, type Price } from "../../src/providers/models.ts";
+import { subscriptionCredential } from "../../src/providers/credentials.ts";
+import { inPeak, modelInfo, type Price } from "../../src/providers/models.ts";
 
 export interface Upstream {
-  /** The provider's base URL; a request to /<name>/<path> goes to <baseUrl>/<path>. */
+  /** The provider's base URL: the one allowed path is appended to it. */
   baseUrl: string;
   /** How the key is sent and the usage read: OpenAI-style (Bearer, `usage`) or Anthropic-style (x-api-key). */
   format: "openai" | "anthropic";
-  keyFile: string;
-  /** A second key, used only once the provider has refused the first (401 or 403). */
-  spareKeyFile?: string;
+  /** The key: a file only its owner can read (mode 600 or 400)... */
+  keyFile?: string;
+  /** ...or, under systemd, the name of the credential LoadCredential gave (in $CREDENTIALS_DIRECTORY). */
+  credential?: string;
+  /** The model ids this upstream may be asked for, exactly. */
+  models: string[];
+  /** Record each reply's usage field names and numbers (never text): to check what a provider counts. */
+  recordUsageShape?: boolean;
+  /** Count completion_tokens_details.reasoning_tokens as output beside completion_tokens (until checked that a
+   * provider already counts thinking there: the cautious way for the caps). */
+  reasoningApart?: boolean;
 }
 
 export interface MeterConfig {
-  /** Where requests come in: "host:port" (127.0.0.1, and the host's address on a task network). */
+  /** Where requests come in: "host:port". */
   listen: string[];
-  /** The control socket's path. Its folder's permissions decide who may open runs. */
+  /** The control socket's path: made 0600, for the proxy's own user (and root). */
   control: string;
   /** Where the ledger and the request log go. */
   stateDir: string;
@@ -36,53 +51,128 @@ export interface MeterConfig {
   upstreams: Record<string, Upstream>;
   /** Prices by model id, over IA's own table (USD per 1M tokens). */
   prices?: Record<string, Price>;
+  /** Requests forwarded at once, over every run (default 8). */
+  maxInFlight?: number;
+  /** The largest request body (default 8 MB). */
+  maxBodyBytes?: number;
+  /** How long a reply may take, start to end (default 15 minutes). */
+  upstreamTimeoutMs?: number;
+  /** Start only if node, the proxy's code and its config are root's and no one else can write them. */
+  hardened?: boolean;
 }
 
-interface Run {
-  run: string;
-  token: string;
-  capUsd: number;
-  spentUsd: number;
-  requests: number;
-  upstreams: string[] | null;
-  open: boolean;
-}
+/** The one request (a POST) IA makes to each kind of provider: nothing else is ever forwarded. */
+const ALLOWED: Record<Upstream["format"], string> = { openai: "/chat/completions", anthropic: "/v1/messages" };
+/** Tokens a provider may add to a prompt beyond its body (tool and system preambles), at most. */
+const OVERHEAD_TOKENS = 4096;
+const KEY_SHAPE = /^[\x21-\x7e]{16,512}$/;
 
-interface Usage {
-  inputTokens: number;
-  cacheReadTokens: number;
-  cacheWriteTokens: number;
-  outputTokens: number;
-}
-
-const MAX_BODY = 64 * 1024 * 1024;
 const utcDay = (at = new Date()): string => at.toISOString().slice(0, 10);
 const utcMonth = (at = new Date()): string => at.toISOString().slice(0, 7);
+/** A string as logged: at most 128 characters. */
+const capped = (s: string): string => (s.length > 128 ? `${s.slice(0, 125)}...` : s);
 
-/** A key file's content, refused unless only its owner can read it. */
-export function readKeyFile(path: string): string {
-  const mode = statSync(path).mode & 0o777;
-  if (mode & 0o077) throw new Error(`${path} can be read by others (mode ${mode.toString(8)}): a key file must be 600`);
-  const key = readFileSync(path, "utf8").trim();
-  if (!key) throw new Error(`${path} is empty`);
+/** A key from where it is kept, refused unless it is one line of printable characters and an API key. */
+export function loadKey(where: string, raw: string): string {
+  const key = raw.replace(/\r?\n$/, "");
+  if (!KEY_SHAPE.test(key)) throw new Error(`${where} must hold one key: printable characters on one line, 16 to 512 of them`);
+  const signIn = subscriptionCredential(key);
+  if (signIn) throw new Error(`${where} ${signIn}`);
   return key;
 }
 
-/** Reads the provider's own token counts out of a reply, streamed or not. */
+function readKey(u: Upstream, name: string): string {
+  let path: string;
+  if (u.credential) {
+    const dir = process.env.CREDENTIALS_DIRECTORY;
+    if (!dir) throw new Error(`upstream ${name}: its credential needs $CREDENTIALS_DIRECTORY (systemd's LoadCredential)`);
+    path = join(dir, u.credential);
+  } else if (u.keyFile) {
+    path = u.keyFile;
+  } else {
+    throw new Error(`upstream ${name} has neither a keyFile nor a credential`);
+  }
+  const mode = statSync(path).mode & 0o777;
+  if (mode & 0o077) throw new Error(`upstream ${name}'s key file can be read by others (mode ${mode.toString(8)}): it must be 600 or 400`);
+  return loadKey(`upstream ${name}'s key file`, readFileSync(path, "utf8"));
+}
+
+/** Refuses a path (and every folder above it) that isn't root's or that anyone else could write. */
+function rootOnly(path: string, what: string): void {
+  for (let p = resolve(path); ; p = dirname(p)) {
+    const s = statSync(p);
+    if (s.uid !== 0 || (s.mode & 0o022) !== 0) throw new Error(`${what} must be root's and writable by no one else: ${p} isn't`);
+    if (p === dirname(p)) return;
+  }
+}
+
+/**
+ * A request's worst-case cost: each byte of its body a prompt token (a token is at least a byte; an image's tokens are
+ * far fewer than its base64) at the dearest input rate (an hour's cache write, for Anthropic), plus its max_tokens of
+ * output, at the hour's price.
+ */
+export function worstCaseUsd(price: Price, format: Upstream["format"], bodyBytes: number, maxTokens: number, at: Date): number {
+  const prompt = bodyBytes + OVERHEAD_TOKENS;
+  const card = price.longPrompt && prompt > price.longPrompt.above ? price.longPrompt.price : price;
+  const inputRate = Math.max(card.input, card.cacheWrite ?? 0, format === "anthropic" ? 2 * card.input : 0);
+  const multiplier = inPeak(price, at) ? price.peak!.multiplier : 1;
+  return ((prompt * inputRate + maxTokens * card.output) * multiplier) / 1e6;
+}
+
+export interface Usage {
+  input: number;
+  cacheRead: number;
+  /** Cache writes that live five minutes (Anthropic: 1.25x input) and an hour (2x input). */
+  write5m: number;
+  write1h: number;
+  output: number;
+}
+
+export function usageCostUsd(u: Usage, price: Price, at: Date): number {
+  const prompt = u.input + u.cacheRead + u.write5m + u.write1h;
+  const card = price.longPrompt && prompt > price.longPrompt.above ? price.longPrompt.price : price;
+  const multiplier = inPeak(price, at) ? price.peak!.multiplier : 1;
+  const cost = u.input * card.input + u.cacheRead * (card.cacheRead ?? card.input) + u.write5m * (card.cacheWrite ?? card.input) + u.write1h * 2 * card.input + u.output * card.output;
+  return (cost * multiplier) / 1e6;
+}
+
+const isCount = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0 && v < 1e10;
+
+/** The numbers in an object, by their dotted paths (names and numbers only: never text). */
+function numbersIn(o: unknown, prefix = "", out: Record<string, number> = {}): Record<string, number> {
+  if (o && typeof o === "object" && !Array.isArray(o)) {
+    for (const [k, v] of Object.entries(o as Record<string, unknown>)) {
+      const key = capped(prefix ? `${prefix}.${k}` : k);
+      if (typeof v === "number") out[key] = v;
+      else numbersIn(v, key, out);
+    }
+  }
+  return out;
+}
+
+/** Reads the provider's own token counts out of a reply, streamed or not; an unreadable count makes the whole unreadable. */
 export class UsageMeter {
-  private readonly format: "openai" | "anthropic";
+  private readonly format: Upstream["format"];
+  private readonly reasoningApart: boolean;
+  /** The request asked for hour-long cache writes: unsplit writes are priced so. */
+  private readonly hourWrites: boolean;
   private buffer = "";
   private whole = "";
-  private usage: Partial<Usage> | null = null;
   private readonly decoder = new TextDecoder();
+  private usage: Usage | null = null;
+  private bad = false;
+  /** The last usage object as sent, for the shape record. */
+  raw: unknown = null;
 
-  constructor(format: "openai" | "anthropic") {
+  constructor(format: Upstream["format"], reasoningApart: boolean, hourWrites: boolean) {
     this.format = format;
+    this.reasoningApart = reasoningApart;
+    this.hourWrites = hourWrites;
   }
 
   feed(chunk: Uint8Array): void {
     const text = this.decoder.decode(chunk, { stream: true });
-    if (this.whole.length < 16 * 1024 * 1024) this.whole += text;
+    if (this.whole.length < 4 * 1024 * 1024) this.whole += text;
     this.buffer += text;
     let nl: number;
     while ((nl = this.buffer.indexOf("\n")) !== -1) {
@@ -90,102 +180,166 @@ export class UsageMeter {
       this.buffer = this.buffer.slice(nl + 1);
       if (line.startsWith("data:")) this.read(line.slice(5).trim());
     }
-    if (this.buffer.length > 4 * 1024 * 1024) this.buffer = this.buffer.slice(-1024 * 1024);
+    if (this.buffer.length > 1024 * 1024) this.buffer = this.buffer.slice(-64 * 1024);
   }
 
   private read(data: string): void {
     if (!data.startsWith("{")) return;
-    let o: Record<string, unknown>;
     try {
-      o = JSON.parse(data) as Record<string, unknown>;
+      this.take(JSON.parse(data) as Record<string, unknown>);
     } catch {
-      return;
+      // not JSON: no counts in it
     }
-    this.take(o);
   }
 
   private take(o: Record<string, unknown>): void {
     if (this.format === "anthropic") {
-      const u = (o.type === "message_start" ? (o.message as Record<string, unknown> | undefined)?.usage : o.usage) as Record<string, number> | undefined;
-      if (!u) return;
-      const prior = this.usage ?? {};
-      this.usage = {
-        inputTokens: u.input_tokens ?? prior.inputTokens ?? 0,
-        cacheReadTokens: u.cache_read_input_tokens ?? prior.cacheReadTokens ?? 0,
-        cacheWriteTokens: u.cache_creation_input_tokens ?? prior.cacheWriteTokens ?? 0,
-        outputTokens: u.output_tokens ?? prior.outputTokens ?? 0,
+      const u = (o.type === "message_start" ? (o.message as Record<string, unknown> | undefined)?.usage : o.usage) as Record<string, unknown> | undefined;
+      if (!u || typeof u !== "object") return;
+      this.raw = u;
+      const prior = this.usage ?? { input: 0, cacheRead: 0, write5m: 0, write1h: 0, output: 0 };
+      const count = (v: unknown, fallback: number): number => {
+        if (v === undefined) return fallback;
+        if (!isCount(v)) {
+          this.bad = true;
+          return fallback;
+        }
+        return v;
       };
+      const split = u.cache_creation as Record<string, unknown> | undefined;
+      let write5m = prior.write5m;
+      let write1h = prior.write1h;
+      if (split && typeof split === "object") {
+        write5m = count(split.ephemeral_5m_input_tokens, 0);
+        write1h = count(split.ephemeral_1h_input_tokens, 0);
+      } else if (u.cache_creation_input_tokens !== undefined) {
+        const all = count(u.cache_creation_input_tokens, 0);
+        [write5m, write1h] = this.hourWrites ? [0, all] : [all, 0];
+      }
+      this.usage = { input: count(u.input_tokens, prior.input), cacheRead: count(u.cache_read_input_tokens, prior.cacheRead), write5m, write1h, output: count(u.output_tokens, prior.output) };
       return;
     }
     const u = o.usage as Record<string, unknown> | undefined;
-    if (!u || typeof u.prompt_tokens !== "number") return;
-    const details = u.prompt_tokens_details as Record<string, number> | undefined;
-    const cached = Math.min(u.prompt_tokens, details?.cached_tokens ?? (typeof u.prompt_cache_hit_tokens === "number" ? u.prompt_cache_hit_tokens : 0));
-    this.usage = { inputTokens: u.prompt_tokens - cached, cacheReadTokens: cached, cacheWriteTokens: 0, outputTokens: typeof u.completion_tokens === "number" ? u.completion_tokens : 0 };
+    if (!u || typeof u !== "object") return;
+    this.raw = u;
+    const details = (u.prompt_tokens_details ?? {}) as Record<string, unknown>;
+    const done = (u.completion_tokens_details ?? {}) as Record<string, unknown>;
+    const cachedRaw = details.cached_tokens ?? u.prompt_cache_hit_tokens ?? 0;
+    const reasoningRaw = this.reasoningApart ? (done.reasoning_tokens ?? 0) : 0;
+    if (!isCount(u.prompt_tokens) || !isCount(u.completion_tokens) || !isCount(cachedRaw) || !isCount(reasoningRaw)) {
+      this.bad = true;
+      return;
+    }
+    const cached = Math.min(u.prompt_tokens, cachedRaw);
+    this.usage = { input: u.prompt_tokens - cached, cacheRead: cached, write5m: 0, write1h: 0, output: u.completion_tokens + reasoningRaw };
   }
 
-  /** The counts, or null if the reply carried none. */
+  /** The counts, or null when the reply carried none or one that can't be read. */
   result(): Usage | null {
-    if (!this.usage && this.whole.trimStart().startsWith("{")) {
+    if (!this.usage && !this.bad && this.whole.trimStart().startsWith("{")) {
       try {
         this.take(JSON.parse(this.whole) as Record<string, unknown>);
       } catch {
         // not one JSON body
       }
     }
-    if (!this.usage) return null;
-    return { inputTokens: this.usage.inputTokens ?? 0, cacheReadTokens: this.usage.cacheReadTokens ?? 0, cacheWriteTokens: this.usage.cacheWriteTokens ?? 0, outputTokens: this.usage.outputTokens ?? 0 };
+    return this.bad ? null : this.usage;
   }
 }
 
-const HOP = new Set(["host", "connection", "keep-alive", "transfer-encoding", "content-length", "authorization", "x-api-key", "x-goog-api-key", "accept-encoding", "proxy-authorization", "upgrade"]);
-const BACK_HOP = new Set(["connection", "keep-alive", "transfer-encoding", "content-length", "content-encoding"]);
+interface Run {
+  run: string;
+  token: string;
+  capUsd: number;
+  spentUsd: number;
+  /** The worst cases of its requests under way. */
+  reservedUsd: number;
+  inFlight: number;
+  requests: number;
+  upstreams: string[] | null;
+  open: boolean;
+  drained: (() => void) | null;
+}
 
-function send(res: ServerResponse, status: number, body: unknown): void {
-  const text = JSON.stringify(body);
+/** The proxy's own errors: fixed text, never an exception's or a provider's. */
+const ERRORS = {
+  noUpstream: [404, "meter: no such route"],
+  notAllowed: [404, "meter: no such route"],
+  token: [401, "meter: not an open run's token"],
+  upstreamDenied: [403, "meter: this run may not use that upstream"],
+  tooLarge: [413, "meter: the request is too large"],
+  badBody: [400, "meter: the request isn't JSON"],
+  model: [400, "meter: that model isn't one this upstream may use"],
+  serverTools: [400, "meter: server-side tools aren't allowed"],
+  maxTokens: [400, "meter: the request must give max_tokens, a whole number"],
+  noPrice: [400, "meter: that model has no price"],
+  busy: [429, "meter: too many requests at once; try again"],
+  dayCap: [402, "meter: the day's cap is reached"],
+  runCap: [402, "meter: this run's cap is reached"],
+  unreachable: [502, "meter: the provider could not be reached"],
+  timeout: [504, "meter: the provider didn't answer in time"],
+  internal: [500, "meter: internal error"],
+} as const;
+
+function send(res: ServerResponse, status: number, message: string): void {
+  if (res.headersSent) {
+    res.end();
+    return;
+  }
+  const text = JSON.stringify({ error: { message } });
   res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text) });
   res.end(text);
 }
+const fail = (res: ServerResponse, e: keyof typeof ERRORS): void => send(res, ERRORS[e][0], ERRORS[e][1]);
 
-async function readBody(req: IncomingMessage): Promise<Buffer | null> {
+/** A request's body, or null when it is larger than `limit` (read to its end either way). */
+async function readBody(req: IncomingMessage, limit: number): Promise<Buffer | null> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const c of req) {
     size += (c as Buffer).length;
-    if (size > MAX_BODY) return null;
-    chunks.push(c as Buffer);
+    if (size <= limit) chunks.push(c as Buffer);
   }
-  return Buffer.concat(chunks);
+  return size > limit ? null : Buffer.concat(chunks);
 }
 
 export class Meter {
   private readonly config: MeterConfig;
-  private readonly keys = new Map<string, { primary: string; spare: string | null; useSpare: boolean }>();
+  private readonly keys = new Map<string, string>();
   private readonly runs = new Map<string, Run>();
   private spentToday = 0;
+  /** The worst cases of every request under way. */
+  private reservedToday = 0;
+  private inFlight = 0;
   private day = utcDay();
   private readonly monthByUpstream = new Map<string, number>();
+  private shapesLeft = 200;
   private servers: Server[] = [];
   private control: Server | null = null;
   readonly ledgerPath: string;
   readonly requestsPath: string;
+  readonly shapesPath: string;
 
-  constructor(config: MeterConfig, keyCheck: (key: string, file: string) => void = () => {}) {
+  constructor(config: MeterConfig, opts: { configPath?: string } = {}) {
     this.config = config;
+    if (config.hardened) {
+      rootOnly(process.execPath, "node");
+      for (const f of ["proxy.ts", "../../src/providers/models.ts", "../../src/providers/credentials.ts"]) rootOnly(fileURLToPath(new URL(f, import.meta.url)), "the proxy's code");
+      if (!opts.configPath) throw new Error("hardened, the proxy needs the path of its config");
+      rootOnly(opts.configPath, "the config");
+    }
     for (const [name, u] of Object.entries(config.upstreams)) {
-      const primary = readKeyFile(u.keyFile);
-      keyCheck(primary, u.keyFile);
-      const spare = u.spareKeyFile ? readKeyFile(u.spareKeyFile) : null;
-      if (spare) keyCheck(spare, u.spareKeyFile!);
-      this.keys.set(name, { primary, spare, useSpare: false });
+      if (!Array.isArray(u.models) || !u.models.length) throw new Error(`upstream ${name} lists no models`);
+      this.keys.set(name, readKey(u, name));
     }
     mkdirSync(config.stateDir, { recursive: true, mode: 0o700 });
     this.ledgerPath = join(config.stateDir, "ledger.jsonl");
     this.requestsPath = join(config.stateDir, "requests.jsonl");
+    this.shapesPath = join(config.stateDir, "usage-shapes.jsonl");
     this.loadLedger();
   }
 
-  /** Today's spend and this month's per upstream, from the ledger (a restart keeps them; open runs end with it). */
+  /** Today's spend and the month's per upstream, from the ledger: a restart keeps them; open runs end with it. */
   private loadLedger(): void {
     if (!existsSync(this.ledgerPath)) return;
     const day = utcDay();
@@ -194,7 +348,7 @@ export class Meter {
       if (!line.startsWith("{")) continue;
       try {
         const e = JSON.parse(line) as { kind: string; day: string; month: string; usd: number; upstream?: string };
-        if (e.kind !== "spend") continue;
+        if (e.kind !== "spend" || !Number.isFinite(e.usd)) continue;
         if (e.day === day) this.spentToday += e.usd;
         if (e.month === month && e.upstream) this.monthByUpstream.set(e.upstream, (this.monthByUpstream.get(e.upstream) ?? 0) + e.usd);
       } catch {
@@ -211,12 +365,12 @@ export class Meter {
     }
   }
 
-  /** The day's spend plus what open runs could still spend. */
+  /** The day's spend, the requests under way at their worst, and what open runs could still reserve. */
   committed(): number {
     this.rollDay();
     let open = 0;
-    for (const r of this.runs.values()) if (r.open) open += Math.max(0, r.capUsd - r.spentUsd);
-    return this.spentToday + open;
+    for (const r of this.runs.values()) if (r.open) open += Math.max(0, r.capUsd - r.spentUsd - r.reservedUsd);
+    return this.spentToday + this.reservedToday + open;
   }
 
   status(): Record<string, unknown> {
@@ -225,24 +379,27 @@ export class Meter {
       dayCapUsd: this.config.dayCapUsd,
       spentTodayUsd: this.spentToday,
       committedUsd: this.committed(),
+      inFlight: this.inFlight,
       openRuns: [...this.runs.values()].filter((r) => r.open).length,
       monthToDateUsd: Object.fromEntries(this.monthByUpstream),
     };
   }
 
   openRun(run: string, capUsd: number, upstreams: string[] | null): { token: string } | { refused: string } {
-    if (!(capUsd > 0)) return { refused: "a run needs a cap above 0" };
-    if (this.committed() + capUsd > this.config.dayCapUsd + 1e-9) return { refused: `the day's cap ($${this.config.dayCapUsd}) can't hold another $${capUsd}` };
+    if (!(Number.isFinite(capUsd) && capUsd > 0)) return { refused: "a run needs a cap above 0" };
+    if (this.committed() + capUsd > this.config.dayCapUsd + 1e-12) return { refused: "the day's cap can't hold that run" };
     const token = `meter-${randomBytes(24).toString("hex")}`;
-    this.runs.set(token, { run, token, capUsd, spentUsd: 0, requests: 0, upstreams, open: true });
-    this.ledger({ kind: "open", run, usd: capUsd });
+    this.runs.set(token, { run: capped(run), token, capUsd, spentUsd: 0, reservedUsd: 0, inFlight: 0, requests: 0, upstreams, open: true, drained: null });
+    this.ledger({ kind: "open", run: capped(run), usd: capUsd });
     return { token };
   }
 
-  closeRun(token: string): Run | null {
+  /** Closes a run: no more of its requests start, and it returns once those under way have ended. */
+  async closeRun(token: string): Promise<Run | null> {
     const r = this.runs.get(token);
     if (!r || !r.open) return null;
     r.open = false;
+    if (r.inFlight > 0) await new Promise<void>((resolve) => (r.drained = resolve));
     this.ledger({ kind: "close", run: r.run, usd: r.spentUsd });
     return r;
   }
@@ -252,111 +409,160 @@ export class Meter {
     appendFileSync(this.ledgerPath, `${JSON.stringify({ t: at.toISOString(), day: utcDay(at), month: utcMonth(at), ...e })}\n`, { mode: 0o600 });
   }
 
+  private log(path: string, e: Record<string, unknown>): void {
+    appendFileSync(path, `${JSON.stringify({ t: new Date().toISOString(), ...e })}\n`, { mode: 0o600 });
+  }
+
   private price(model: string): Price | null {
     return this.config.prices?.[model] ?? modelInfo(model, {}).price;
   }
 
-  /** A request on the listening side: /<upstream>/<path>, with a run's token as its key. */
+  /** A request on the listening side: POST /<upstream><its one path>, with an open run's token for its key. */
   async forward(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const url = new URL(req.url ?? "/", "http://meter");
-    const [, name, ...rest] = url.pathname.split("/");
-    const upstream = name ? this.config.upstreams[name] : undefined;
-    if (!name || !upstream) return send(res, 404, { error: { message: `meter: no upstream "${name ?? ""}"` } });
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", "http://meter");
+    } catch {
+      return fail(res, "noUpstream");
+    }
+    const slash = url.pathname.indexOf("/", 1);
+    const name = slash === -1 ? url.pathname.slice(1) : url.pathname.slice(1, slash);
+    const upstream = Object.hasOwn(this.config.upstreams, name) ? this.config.upstreams[name] : undefined;
+    if (!upstream) return fail(res, "noUpstream");
+    const path = slash === -1 ? "" : url.pathname.slice(slash);
+    if (req.method !== "POST" || path !== ALLOWED[upstream.format] || url.search !== "" || (req.url ?? "").includes("..")) return fail(res, "notAllowed");
     const auth = String(req.headers.authorization ?? "");
     const token = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : String(req.headers["x-api-key"] ?? "").trim();
     const run = this.runs.get(token);
-    if (!run || !run.open) return send(res, 401, { error: { message: "meter: not an open run's token" } });
-    if (run.upstreams && !run.upstreams.includes(name)) return send(res, 403, { error: { message: `meter: this run may not use ${name}` } });
-    this.rollDay();
-    if (this.spentToday >= this.config.dayCapUsd) return send(res, 402, { error: { message: `meter: the day's cap ($${this.config.dayCapUsd}) is reached` } });
-    if (run.spentUsd >= run.capUsd) return send(res, 402, { error: { message: `meter: this run's cap ($${run.capUsd}) is reached` } });
-    const body = await readBody(req);
-    if (body === null) return send(res, 413, { error: { message: "meter: request too large" } });
-    let model = "";
+    if (!run || !run.open) return fail(res, "token");
+    if (run.upstreams && !run.upstreams.includes(name)) return fail(res, "upstreamDenied");
+
+    const body = await readBody(req, this.config.maxBodyBytes ?? 8 * 1024 * 1024);
+    if (body === null) return fail(res, "tooLarge");
+    let parsed: Record<string, unknown>;
     try {
-      model = String((JSON.parse(body.toString("utf8") || "{}") as { model?: unknown }).model ?? "");
+      parsed = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
     } catch {
-      // not JSON: no model
+      return fail(res, "badBody");
     }
+    const model = typeof parsed.model === "string" ? parsed.model : "";
+    if (!upstream.models.includes(model)) return fail(res, "model");
+    const tools = Array.isArray(parsed.tools) ? (parsed.tools as Record<string, unknown>[]) : [];
+    const serverTools =
+      upstream.format === "anthropic"
+        ? tools.some((t) => t && t.type !== undefined && t.type !== "custom") || parsed.mcp_servers !== undefined || parsed.container !== undefined
+        : tools.some((t) => !t || t.type !== "function");
+    if (serverTools) return fail(res, "serverTools");
+    const maxTokens = parsed.max_tokens ?? parsed.max_completion_tokens;
+    if (!isCount(maxTokens) || maxTokens === 0 || maxTokens > 1_000_000) return fail(res, "maxTokens");
     const price = this.price(model);
-    if (!price) return send(res, 400, { error: { message: `meter: no price known for model "${model}", so no cap could hold on it` } });
+    if (!price) return fail(res, "noPrice");
 
-    const target = `${upstream.baseUrl.replace(/\/+$/, "")}/${rest.join("/")}${url.search}`;
-    const headers: Record<string, string> = {};
-    for (const [k, v] of Object.entries(req.headers)) if (!HOP.has(k) && typeof v === "string") headers[k] = v;
-    const keys = this.keys.get(name)!;
-    const started = Date.now();
-    const call = (key: string): Promise<Response> =>
-      fetch(target, {
-        method: req.method ?? "POST",
-        headers: { ...headers, ...(upstream.format === "anthropic" ? { "x-api-key": key } : { authorization: `Bearer ${key}` }) },
-        body: req.method === "GET" || req.method === "HEAD" ? undefined : body,
-        redirect: "manual",
-      });
-    let reply: Response;
-    try {
-      reply = await call(keys.useSpare && keys.spare ? keys.spare : keys.primary);
-      if ((reply.status === 401 || reply.status === 403) && keys.spare && !keys.useSpare) {
-        keys.useSpare = true;
-        this.log({ run: run.run, upstream: name, note: "the provider refused the first key; using the spare from now on" });
-        await reply.body?.cancel();
-        reply = await call(keys.spare);
-      }
-    } catch (error) {
-      return send(res, 502, { error: { message: `meter: ${name} unreachable: ${error instanceof Error ? error.message : String(error)}` } });
-    }
-    const back: Record<string, string> = {};
-    reply.headers.forEach((v, k) => {
-      if (!BACK_HOP.has(k)) back[k] = v;
-    });
-    res.writeHead(reply.status, back);
-    const meter = new UsageMeter(upstream.format);
-    try {
-      if (reply.body) for await (const chunk of reply.body) {
-        meter.feed(chunk as Uint8Array);
-        res.write(chunk);
-      }
-    } catch {
-      // the stream broke: what it carried is counted below
-    }
-    res.end();
-    const usage = meter.result();
-    // A failed request is not billed; a successful one without counts is charged what the run had left.
-    const cost = usage ? (costOf(usage, price) ?? 0) : reply.ok ? Math.max(0, run.capUsd - run.spentUsd) : 0;
-    run.spentUsd += cost;
+    // Reserve the worst case, all in one synchronous step: no request can slip between the check and the reservation.
+    if (this.inFlight >= (this.config.maxInFlight ?? 8)) return fail(res, "busy");
+    const at = new Date();
+    const worst = worstCaseUsd(price, upstream.format, body.length, maxTokens, at);
+    this.rollDay();
+    if (!run.open) return fail(res, "token");
+    if (this.spentToday + this.reservedToday + worst > this.config.dayCapUsd + 1e-12) return fail(res, "dayCap");
+    if (run.spentUsd + run.reservedUsd + worst > run.capUsd + 1e-12) return fail(res, "runCap");
+    run.reservedUsd += worst;
+    run.inFlight++;
     run.requests++;
-    this.spentToday += cost;
-    this.monthByUpstream.set(name, (this.monthByUpstream.get(name) ?? 0) + cost);
-    this.ledger({ kind: "spend", run: run.run, upstream: name, model, usd: cost });
-    this.log({ run: run.run, upstream: name, host: new URL(upstream.baseUrl).host, model, status: reply.status, ...(usage ?? {}), usageKnown: usage !== null, costUsd: cost, ms: Date.now() - started });
+    this.reservedToday += worst;
+    this.inFlight++;
+
+    let usage: Usage | null = null;
+    let status = 0;
+    let meter: UsageMeter | null = null;
+    try {
+      ({ usage, status, meter } = await this.relay(req, res, upstream, name, body, parsed));
+    } finally {
+      // The reply's own counts, priced; the whole reservation when they can't be read, or none came.
+      const cost = usage ? usageCostUsd(usage, price, at) : worst;
+      run.reservedUsd -= worst;
+      this.reservedToday -= worst;
+      run.spentUsd += cost;
+      this.spentToday += cost;
+      this.monthByUpstream.set(name, (this.monthByUpstream.get(name) ?? 0) + cost);
+      run.inFlight--;
+      this.inFlight--;
+      this.ledger({ kind: "spend", run: run.run, upstream: name, model: capped(model), usd: cost });
+      this.log(this.requestsPath, { run: run.run, upstream: name, host: capped(new URL(upstream.baseUrl).host), model: capped(model), status, ...(usage ?? {}), usageKnown: usage !== null, costUsd: cost, reservedUsd: worst });
+      if (upstream.recordUsageShape && meter?.raw && this.shapesLeft-- > 0) this.log(this.shapesPath, { upstream: name, model: capped(model), status, usage: numbersIn(meter.raw) });
+      if (run.inFlight === 0 && run.drained) run.drained();
+    }
   }
 
-  private log(e: Record<string, unknown>): void {
-    appendFileSync(this.requestsPath, `${JSON.stringify({ t: new Date().toISOString(), ...e })}\n`, { mode: 0o600 });
+  /** Forwards the request and streams the reply back, reading its counts; the proxy's own errors are fixed text. */
+  private async relay(req: IncomingMessage, res: ServerResponse, upstream: Upstream, name: string, body: Buffer, parsed: Record<string, unknown>): Promise<{ usage: Usage | null; status: number; meter: UsageMeter | null }> {
+    const headers: Record<string, string> = { "content-type": "application/json", accept: String(req.headers.accept ?? "text/event-stream, application/json") };
+    for (const h of ["anthropic-version", "anthropic-beta"]) if (typeof req.headers[h] === "string") headers[h] = req.headers[h] as string;
+    const key = this.keys.get(name)!;
+    if (upstream.format === "anthropic") headers["x-api-key"] = key;
+    else headers.authorization = `Bearer ${key}`;
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), this.config.upstreamTimeoutMs ?? 15 * 60_000);
+    const clientGone = (): void => abort.abort();
+    res.on("close", clientGone);
+    try {
+      let reply: Response;
+      try {
+        reply = await fetch(`${upstream.baseUrl.replace(/\/+$/, "")}${ALLOWED[upstream.format]}`, { method: "POST", headers, body, redirect: "manual", signal: abort.signal });
+      } catch {
+        fail(res, abort.signal.aborted ? "timeout" : "unreachable");
+        return { usage: null, status: abort.signal.aborted ? 504 : 502, meter: null };
+      }
+      res.writeHead(reply.status, { "content-type": reply.headers.get("content-type") ?? "application/json" });
+      const meter = new UsageMeter(upstream.format, upstream.reasoningApart === true, JSON.stringify(parsed).includes('"ttl":"1h"'));
+      let complete = false;
+      try {
+        if (reply.body) {
+          for await (const chunk of reply.body) {
+            meter.feed(chunk as Uint8Array);
+            if (!res.write(chunk)) await Promise.race([once(res, "drain"), once(res, "close")]);
+          }
+        }
+        complete = true;
+      } catch {
+        // the stream broke or the time ran out: the reservation stands
+      }
+      res.end();
+      return { usage: complete && reply.ok ? meter.result() : reply.ok ? null : { input: 0, cacheRead: 0, write5m: 0, write1h: 0, output: 0 }, status: reply.status, meter };
+    } finally {
+      clearTimeout(timer);
+      res.off("close", clientGone);
+    }
   }
 
-  /** The control socket: POST /runs {run, capUsd, upstreams?}, DELETE /runs/<token>, GET /status. */
+  /** The control socket (root only): POST /runs {run, capUsd, upstreams?}, DELETE /runs/<token>, GET /status. */
   private async controlRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const json = (status: number, o: unknown): void => {
+      const text = JSON.stringify(o);
+      res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text) });
+      res.end(text);
+    };
     const path = new URL(req.url ?? "/", "http://control").pathname;
-    if (req.method === "GET" && path === "/status") return send(res, 200, this.status());
+    if (req.method === "GET" && path === "/status") return json(200, this.status());
     if (req.method === "POST" && path === "/runs") {
-      const body = await readBody(req);
-      let o: { run?: unknown; capUsd?: unknown; upstreams?: unknown } = {};
+      const body = await readBody(req, 64 * 1024);
+      let o: { run?: unknown; capUsd?: unknown; upstreams?: unknown };
       try {
         o = JSON.parse(body?.toString("utf8") || "{}") as typeof o;
       } catch {
-        return send(res, 400, { error: "the body must be JSON" });
+        return json(400, { error: "the body must be JSON" });
       }
       const upstreams = Array.isArray(o.upstreams) ? o.upstreams.map(String) : null;
-      if (upstreams?.some((u) => !this.config.upstreams[u])) return send(res, 400, { error: "an unknown upstream" });
+      if (upstreams?.some((u) => !Object.hasOwn(this.config.upstreams, u))) return json(400, { error: "an unknown upstream" });
       const opened = this.openRun(String(o.run ?? ""), Number(o.capUsd), upstreams);
-      return "token" in opened ? send(res, 200, { token: opened.token }) : send(res, 402, { error: opened.refused });
+      return "token" in opened ? json(200, { token: opened.token }) : json(402, { error: opened.refused });
     }
     if (req.method === "DELETE" && path.startsWith("/runs/")) {
-      const r = this.closeRun(decodeURIComponent(path.slice(6)));
-      return r ? send(res, 200, { run: r.run, spentUsd: r.spentUsd, requests: r.requests }) : send(res, 404, { error: "no open run with that token" });
+      const r = await this.closeRun(decodeURIComponent(path.slice(6)));
+      return r ? json(200, { run: r.run, spentUsd: r.spentUsd, requests: r.requests }) : json(404, { error: "no open run with that token" });
     }
-    send(res, 404, { error: "unknown" });
+    json(404, { error: "unknown" });
   }
 
   async start(): Promise<{ addresses: string[] }> {
@@ -366,10 +572,7 @@ export class Meter {
       const host = l.slice(0, i);
       const port = Number(l.slice(i + 1));
       const server = createServer((req, res) => {
-        this.forward(req, res).catch((e: unknown) => {
-          if (!res.headersSent) send(res, 500, { error: { message: `meter: ${e instanceof Error ? e.message : String(e)}` } });
-          else res.end();
-        });
+        this.forward(req, res).catch(() => fail(res, "internal"));
       });
       await new Promise<void>((resolve, reject) => {
         server.once("error", reject);
@@ -381,13 +584,16 @@ export class Meter {
     }
     if (existsSync(this.config.control)) rmSync(this.config.control);
     const control = createServer((req, res) => {
-      this.controlRequest(req, res).catch(() => send(res, 500, { error: "control failed" }));
+      this.controlRequest(req, res).catch(() => {
+        if (!res.headersSent) res.writeHead(500);
+        res.end();
+      });
     });
     await new Promise<void>((resolve, reject) => {
       control.once("error", reject);
       control.listen(this.config.control, resolve);
     });
-    chmodSync(this.config.control, 0o660);
+    chmodSync(this.config.control, 0o600);
     this.control = control;
     return { addresses };
   }
@@ -400,17 +606,24 @@ export class Meter {
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   const i = process.argv.indexOf("--config");
   const path = i === -1 ? undefined : process.argv[i + 1];
   if (!path) {
     process.stderr.write("usage: node bench/meter/proxy.ts --config meter.json\n");
     process.exit(2);
   }
-  const config = JSON.parse(readFileSync(path, "utf8")) as MeterConfig;
-  const meter = new Meter(config);
+  let meter: Meter;
+  let config: MeterConfig;
+  try {
+    config = JSON.parse(readFileSync(path, "utf8")) as MeterConfig;
+    meter = new Meter(config, { configPath: path });
+  } catch (e) {
+    process.stderr.write(`meter: ${e instanceof Error ? e.message : String(e)}\n`);
+    process.exit(1);
+  }
   meter.start().then(
-    ({ addresses }) => process.stderr.write(`meter: listening on ${addresses.join(", ")}; control at ${config.control} (${dirname(config.control)})\n`),
+    ({ addresses }) => process.stderr.write(`meter: listening on ${addresses.join(", ")}; control at ${config.control}\n`),
     (e: unknown) => {
       process.stderr.write(`meter: ${e instanceof Error ? e.message : String(e)}\n`);
       process.exit(1);

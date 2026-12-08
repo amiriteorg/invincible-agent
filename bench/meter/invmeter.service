@@ -1,0 +1,48 @@
+# The metering proxy for paid eval runs (bench/meter). install-ultra.sh installs it as
+# /etc/systemd/system/invmeter.service, keeping the LoadCredential lines whose keys exist; start and stop it with
+# systemctl. Its code, node and config are root's (/opt/invmeter, /etc/invmeter): it checks so at start (hardened).
+[Unit]
+Description=Invincible-agent metering proxy (paid eval runs)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=invmeter
+Group=invmeter
+ExecStart=/opt/invmeter/bin/node /opt/invmeter/app/bench/meter/proxy.ts --config /etc/invmeter/meter.json
+# The keys, read by systemd from root's own files; the proxy sees them only in $CREDENTIALS_DIRECTORY.
+LoadCredential=deepseek:/root/invincible-bench/keys/deepseek
+LoadCredential=gemini:/root/invincible-bench/keys/gemini
+LoadCredential=anthropic:/root/invincible-bench/keys/anthropic
+# /run/invmeter (the control socket: root and invmeter only) and /var/lib/invmeter (the ledger and logs).
+RuntimeDirectory=invmeter
+RuntimeDirectoryMode=0700
+StateDirectory=invmeter
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/invmeter
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RemoveIPC=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+Restart=no
+
+[Install]
+WantedBy=multi-user.target
