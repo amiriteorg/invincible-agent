@@ -395,8 +395,8 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
     title: (args) => `Verify ${Array.isArray(args.checks) ? args.checks.length : 0} requirement${Array.isArray(args.checks) && args.checks.length === 1 ? "" : "s"}`,
     async run(args, ctx) {
       const checks = (Array.isArray(args.checks) ? args.checks : []) as { requirement?: unknown; command?: unknown; timeout?: unknown }[];
-      if (!checks.length) return fail("Give at least one check: a requirement, and a command that exits 0 only if it holds.");
-      if (checks.length > 30) return fail(`Give at most 30 checks in a call, not ${checks.length}: the requirements that matter most first.`);
+      if (!checks.length) return fail("Give at least one check: a requirement, and a command that exits 0 only if it holds.", { errorKind: "bad_args" });
+      if (checks.length > 30) return fail(`Give at most 30 checks in a call, not ${checks.length}: the requirements that matter most first.`, { errorKind: "bad_args" });
       const lines: string[] = [];
       let passed = 0;
       const failed: string[] = [];
