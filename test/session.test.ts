@@ -10,7 +10,7 @@ import { systemPrompt } from "../src/agent/prompt.ts";
 import { AgentSession, type SessionSnapshot } from "../src/agent/session.ts";
 import { namedPaths } from "../src/agent/task-paths.ts";
 import { cgroupCpuLimit } from "../src/util/cpus.ts";
-import type { ModelRequest, ModelResponse, Provider } from "../src/providers/types.ts";
+import { ProviderError, type ModelRequest, type ModelResponse, type Provider } from "../src/providers/types.ts";
 import { defaultTools } from "../src/tools/index.ts";
 import { ToolRegistry } from "../src/tools/registry.ts";
 import { checkAccess, localFiles, resolvePath } from "../src/tools/paths.ts";
@@ -589,10 +589,91 @@ describe("a session", () => {
     assert.match(again, /1\. request 1\n/);
   });
 
+  /** The summary asked for at the end of the conversation itself (the request on the cached prefix). */
+  const askedInPlace = (r: ModelRequest): boolean => /^The conversation so far is about to be compacted/.test(String(r.messages.at(-1)?.content ?? ""));
+
+  it("asks for the summary on the cached prefix: the conversation as the request before sent it, with its system prompt and tools, then the ask", async () => {
+    writeFileSync(join(dir.path, "kilo.txt"), Array.from({ length: 25 }, (_, i) => `line ${i} ${"k".repeat(40)}`).join("\n") + "\n");
+    // Seven reads first: compaction prunes the oldest output (over 600 characters, older than the latest six) before
+    // the summary, which must still see it as it was sent.
+    const provider = stub((r) => {
+      if (r.tools.length === 0) return { text: "SUMMARY FROM A SEPARATE REQUEST" };
+      if (askedInPlace(r)) return { text: "SUMMARY ON THE PREFIX" };
+      const reads = r.messages.filter((m) => m.role === "tool").length;
+      const last = r.messages.at(-1)!;
+      return (last.role === "user" && last.content === "request 1") || (last.role === "tool" && reads < 7) ? { toolCalls: [{ id: `r${reads}`, name: "read", arguments: { path: "kilo.txt" } }] } : { text: "ok" };
+    });
+    const s = session(provider, 20_000);
+    await s.run("request 1");
+    // Past 80% of the window with request 2, and still inside it: compacted before it is sent.
+    await s.run(`request 2 ${"x".repeat(25_000)}`);
+    const k = provider.requests.findIndex((r) => r.tools.length === 0 || askedInPlace(r));
+    assert.ok(k > 0, "a summary was asked for");
+    const asked = provider.requests[k]!;
+    const previous = provider.requests[k - 1]!;
+    assert.ok(askedInPlace(asked), "at the end of the conversation, not in a separate request");
+    assert.equal(asked.system, previous.system);
+    assert.deepEqual(asked.tools, previous.tools);
+    assert.deepEqual(asked.messages.slice(0, previous.messages.length), previous.messages, "what the request before sent, unchanged: its cached prefix");
+    assert.match(String(asked.messages.find((m) => m.role === "tool")!.content), /line 24 k{40}/, "the oldest output whole, though compaction prunes it");
+    assert.match(String(asked.messages.at(-2)!.content), /^request 2 x{10}/, "and what came since");
+    assert.match(String(s.messages[0]!.content), /Summary of the work so far:\nSUMMARY ON THE PREFIX/);
+  });
+
+  it("falls back to a summarizer's request when the model calls a tool instead of summarizing on the prefix, and runs no tool", async () => {
+    writeFileSync(join(dir.path, "never-read.txt"), "x\n");
+    const provider = stub((r) => {
+      if (askedInPlace(r)) return { text: "Let me look at the file first.", toolCalls: [{ id: "c1", name: "read", arguments: { path: "never-read.txt" } }] };
+      return r.tools.length === 0 ? { text: "SUMMARY FROM A SEPARATE REQUEST" } : { text: "ok" };
+    });
+    const s = session(provider, 20_000);
+    await s.run("request 1");
+    await s.run(`request 2 ${"x".repeat(35_000)}`);
+    await s.run(`request 3 ${"z".repeat(4_000)}`);
+    const kinds = provider.requests.map((r) => (askedInPlace(r) ? "in place" : r.tools.length === 0 ? "summarizer" : "turn"));
+    assert.deepEqual(kinds.filter((k) => k !== "turn"), ["in place", "summarizer"]);
+    assert.match(String(s.messages[0]!.content), /Summary of the work so far:\nSUMMARY FROM A SEPARATE REQUEST/);
+    assert.ok(!s.messages.some((m) => m.role === "tool"), "the tool it asked for wasn't run");
+  });
+
+  it("falls back to a summarizer's request when the request on the prefix fails (the endpoint refuses its length, say)", async () => {
+    const provider = stub((r) => {
+      if (askedInPlace(r)) throw new ProviderError("context_overflow", "HTTP 400: the prompt is too long", { retryable: false, status: 400 });
+      return r.tools.length === 0 ? { text: "SUMMARY FROM A SEPARATE REQUEST" } : { text: "ok" };
+    });
+    const s = session(provider, 20_000);
+    await s.run("request 1");
+    await s.run(`request 2 ${"x".repeat(35_000)}`);
+    const result = await s.run(`request 3 ${"z".repeat(4_000)}`);
+    assert.equal(result.status, "done");
+    assert.equal(result.counters.compactions, 1);
+    assert.match(String(s.messages[0]!.content), /Summary of the work so far:\nSUMMARY FROM A SEPARATE REQUEST/);
+  });
+
+  it("shows a second compaction the first summary whole", async () => {
+    const first = `FIRST SUMMARY ${"a".repeat(4_000)} MIDDLE OF THE FIRST SUMMARY ${"b".repeat(4_000)}`;
+    let summaries = 0;
+    const provider = stub((r) => {
+      if (r.tools.length > 0 && !askedInPlace(r)) return { text: "ok" };
+      summaries++;
+      return { text: summaries === 1 ? first : "SECOND SUMMARY" };
+    });
+    const s = session(provider, 20_000);
+    await s.run("request 1");
+    await s.run(`request 2 ${"x".repeat(35_000)}`);
+    await s.run(`request 3 ${"z".repeat(4_000)}`);
+    assert.equal(summaries, 1);
+    await s.run(`request 4 ${"w".repeat(20_000)}`);
+    assert.equal(summaries, 2, "a second compaction");
+    const second = provider.requests.filter((r) => r.tools.length === 0 || askedInPlace(r))[1]!;
+    assert.ok(JSON.stringify(second.messages).includes("MIDDLE OF THE FIRST SUMMARY"), "the first summary, not cut");
+  });
+
   it("compacts at the user's request: what came before the last reply is summarized and the reply kept; a failed summary changes nothing", async () => {
     let refuse = false;
     const provider = stub((r) => {
-      if (r.tools.length) return { text: `reply to ${String(r.messages.at(-1)!.content)}` };
+      if (r.tools.length && !askedInPlace(r)) return { text: `reply to ${String(r.messages.at(-1)!.content)}` };
+      // A summary, on the cached prefix or in a summarizer's request: refused both ways when `refuse`.
       if (refuse) throw new Error("summary refused");
       return { text: "SUMMARY OF EARLIER WORK" };
     });
@@ -611,7 +692,14 @@ describe("a session", () => {
     const before = s.estimatedTokens();
     const done = await s.compact(signal, "keep the numbers");
     assert.deepEqual(done, { before, after: s.estimatedTokens(), summarized: 3 });
-    assert.match(String(provider.requests.at(-1)!.messages[0]!.content), /reply to request 1[\s\S]*keep the numbers/, "the summary keeps what the user asked");
+    const asked = provider.requests.at(-1)!;
+    assert.ok(askedInPlace(asked), "asked on the cached prefix");
+    assert.deepEqual(
+      asked.messages.slice(0, -1).map((m) => [m.role, String(m.content)]),
+      [["user", "request 1"], ["assistant", "reply to request 1"], ["user", "request 2"]],
+      "the conversation before the last reply, as it was sent",
+    );
+    assert.match(String(asked.messages.at(-1)!.content), /keep the numbers/, "the summary keeps what the user asked");
     assert.deepEqual(
       s.messages.map((m) => m.role),
       ["user", "assistant"],
