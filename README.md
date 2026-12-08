@@ -463,7 +463,10 @@ What it does about the ways open models fail, each counted in `counters`:
     old outputs still in it), so the endpoint's cache of that prefix serves most of the request.
   - **When it can't be:** the conversation no longer fits, the spend ceiling is too close, or the model calls a tool
     or fails there. Then a separate request summarizes the older turns, each cut to fit.
-  - **An earlier summary** is never cut.
+  - **The requests** (the task, the user's follow-ups) are kept whole up to 16,000 characters each, in that request
+    and in the requests the compacted history quotes; a longer one keeps its head and tail.
+  - **An earlier summary** is kept whole. When the separate request is over its bound, the turns after the summary
+    are cut first, and the summary only when it alone is over the bound.
   - **After a compaction,** the history names the files changed so far with the file tools (30 at most, then a
     count), to be read again before an edit.
 - **The shell:** each command runs in its own process group with its output in a file, so a timeout kills everything

@@ -128,14 +128,23 @@ export function pruneToolResults(messages: ChatMessage[], keep: number): { prune
 export const COMPACTED = "[The conversation so far was compacted";
 
 /**
+ * How long a request (a user message: the task, a follow-up) may be and still be kept whole when the history is
+ * compacted, in the summarizer's transcript and among the requests the compacted history quotes. A longer one is cut
+ * in the middle.
+ */
+export const REQUEST_KEPT_CHARS = 16_000;
+
+/**
  * The history as text for the summarizer, each part cut short, the whole at most `maxChars`. An earlier compaction's
- * message isn't cut on its own: its summary is the only record of what came before it.
+ * message isn't cut on its own: its summary is the only record of what came before it. When the whole is over
+ * `maxChars`, that message (the first, where compaction puts it) is kept whole if it fits, and the turns after it are
+ * cut to what is left.
  */
 export function renderTranscript(messages: readonly ChatMessage[], maxChars: number): string {
   const parts: string[] = [];
   for (const m of messages) {
     if (m.role === "user") {
-      const text = m.content.startsWith(COMPACTED) ? m.content : truncateMiddle(m.content, 6000).text;
+      const text = m.content.startsWith(COMPACTED) ? m.content : truncateMiddle(m.content, REQUEST_KEPT_CHARS).text;
       parts.push(`USER:\n${text}${m.images?.length ? `\n[${m.images.length === 1 ? "1 image attached" : `${m.images.length} images attached`}]` : ""}`);
     } else if (m.role === "assistant") {
       const lines: string[] = [];
@@ -146,6 +155,11 @@ export function renderTranscript(messages: readonly ChatMessage[], maxChars: num
       const images = m.images?.length ? `\n[${m.images.length === 1 ? "1 image" : `${m.images.length} images`}]` : "";
       parts.push(`RESULT of ${m.name}${m.isError ? " (error)" : ""}:\n${truncateMiddle(m.content, 2000).text}${images}`);
     }
+  }
+  const first = messages[0];
+  if (first?.role === "user" && first.content.startsWith(COMPACTED) && parts.length > 1) {
+    const left = maxChars - parts[0]!.length - 2;
+    if (left > 0) return `${parts[0]}\n\n${truncateMiddle(parts.slice(1).join("\n\n"), left).text}`;
   }
   return truncateMiddle(parts.join("\n\n"), maxChars).text;
 }

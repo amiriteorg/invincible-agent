@@ -15,6 +15,10 @@
 - Compaction asks for its summary at the end of the conversation itself, as the request before sent it, so the
   endpoint's cache of that prefix serves it. A separate summarizer's request is the fallback. A second compaction
   sees the first one's summary whole: it isn't cut to 6,000 characters any more.
+- Compaction keeps a request (the task, a follow-up) whole up to 16,000 characters, in a separate summarizer's request
+  (6,000 before) and in the requests the compacted history quotes (8,000 before). When that summarizer's request is
+  over its bound, an earlier compaction's message is kept whole and the turns after it are cut, where the cut in the
+  middle could take the summary.
 - `final` gains `files_not_parsing`: the files the run left not parsing. `INVINCIBLE_AGENT_SYNTAX_CHECK=off` turns the
   syntax check after an edit off; `files_not_parsing` is then `null`.
 - Before `bash` runs a command that commits or pushes, what it could send out is searched for credentials: the run's
