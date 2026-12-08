@@ -9,6 +9,10 @@
  * (its BODY_FIELDS), it refuses any top-level field beyond those of Invincible-agent's golden requests, and any
  * `anthropic-beta` header.
  *
+ * Each arm's first request carries the settings its own model's golden request pins: the model, max_tokens, stream
+ * options and the family's normal reasoning settings from its profile (src/providers/profiles.ts). The rig passes no
+ * reasoning flags of its own; the golden requests are for the study's models.
+ *
  * Inside a task container, the base URL keeps the provider's own host (http://api.anthropic.com:8787/anthropic).
  * Here, with no such host, it is 127.0.0.1. So a second test checks that the proxy's URL keeps every host-based
  * choice the provider's own URL makes.
@@ -23,9 +27,11 @@ import { createProvider } from "../src/providers/index.ts";
 import { startFakeModel, type FakeModel } from "./helpers/fake-model.ts";
 import { expectExit, runCli, testEnv } from "./helpers/run.ts";
 
+/** A golden request's body: the first request Invincible-agent makes for that family's model. */
+const goldenBody = (name: string): Record<string, unknown> =>
+  (JSON.parse(readFileSync(new URL(`./golden/requests/${name}.json`, import.meta.url), "utf8")) as { body: Record<string, unknown> }).body;
 /** The top-level fields of Invincible-agent's golden requests, per kind of provider: all the proxy lets through. */
-const golden = (name: string): string[] =>
-  Object.keys((JSON.parse(readFileSync(new URL(`./golden/requests/${name}.json`, import.meta.url), "utf8")) as { body: object }).body);
+const golden = (name: string): string[] => Object.keys(goldenBody(name));
 const BODY_FIELDS = { openai: [...new Set([...golden("deepseek"), ...golden("gemini")])], anthropic: golden("anthropic") };
 
 // A run's token as the proxy makes them (192 random bits), and the key the proxy holds in its place.
@@ -41,6 +47,7 @@ interface Seen {
   /** Top-level fields the proxy would refuse: none beyond the golden requests'. */
   strayFields: string[];
   anthropicBeta: boolean;
+  body: Record<string, unknown>;
   model: unknown;
   maxTokens: unknown;
 }
@@ -87,6 +94,7 @@ async function startFakeProxy(upstreams: Record<string, { format: "openai" | "an
         maxTokens: body.max_tokens ?? body.max_completion_tokens,
         strayFields: Object.keys(body).filter((k) => !BODY_FIELDS[up.format].includes(k)),
         anthropicBeta: req.headers["anthropic-beta"] !== undefined,
+        body,
       });
       if (req.method !== "POST" || path !== allowed || url.search !== "") return refuse(res, 404, "no such route");
       if ((bearer || apiKey) !== TOKEN) return refuse(res, 401, "not an open run's token");
@@ -140,9 +148,9 @@ const adapterArgs = (model: string, provider: "openai" | "anthropic", baseUrl: s
 
 describe("the bench rig's route through the metering proxy", () => {
   for (const arm of [
-    { upstream: "gemini", format: "openai" as const, model: "models/gemini-4-neon" },
-    { upstream: "anthropic", format: "anthropic" as const, model: "claude-opus-5-5" },
-    { upstream: "deepseek", format: "openai" as const, model: "deepseek-flash" },
+    { upstream: "gemini", format: "openai" as const, model: "models/gemini-4-neon", golden: "gemini" },
+    { upstream: "anthropic", format: "anthropic" as const, model: "claude-opus-5-5", golden: "anthropic" },
+    { upstream: "deepseek", format: "openai" as const, model: "deepseek-flash", golden: "deepseek" },
   ]) {
     it(`${arm.model}: reaches /${arm.upstream}${arm.format === "openai" ? "/chat/completions" : "/v1/messages"} with the run's token, and the provider sees only the key`, async () => {
       const model = await startFakeModel(arm.format, [{ text: "Nothing to change: done." }]);
@@ -169,6 +177,13 @@ describe("the bench rig's route through the metering proxy", () => {
           assert.deepEqual(s.strayFields, [], "only the golden requests' fields");
           assert.equal(s.anthropicBeta, false, "no anthropic-beta header");
         }
+        // The settings the golden request for this very model pins, reasoning included: everything but the
+        // conversation itself (messages, system, tools).
+        const want = goldenBody(arm.golden);
+        assert.equal(want.model, arm.model, "the golden request is for the arm's own model");
+        const settings = (b: Record<string, unknown>): Record<string, unknown> =>
+          Object.fromEntries(Object.entries(b).filter(([k]) => !["messages", "system", "tools"].includes(k)));
+        assert.deepEqual(settings(proxy.seen[0]!.body), settings(want), "the first request's settings are the golden request's");
         const first = model.requests[0]!;
         if (arm.format === "openai") assert.equal(first.headers.authorization, `Bearer ${KEY}`);
         else assert.equal(first.headers["x-api-key"], KEY);
