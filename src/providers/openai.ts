@@ -53,10 +53,18 @@ export function toOpenAIMessages(system: string, messages: readonly ChatMessage[
       const calls = m.toolCalls ?? [];
       const reasoning = replayedReasoning(m);
       out.push({
+        ...m.extra,
         role: "assistant",
         content: m.content || (calls.length ? null : ""),
         ...(reasoning !== null ? { reasoning_content: reasoning } : {}),
-        ...(calls.length ? { tool_calls: calls.map((c) => ({ id: c.id, type: "function" as const, function: { name: c.name, arguments: c.arguments } })) } : {}),
+        ...(calls.length
+          ? {
+              tool_calls: calls.map((c) => {
+                const { function: inFunction, ...beside } = c.extra ?? {};
+                return { ...beside, id: c.id, type: "function" as const, function: { ...(isObject(inFunction) ? inFunction : {}), name: c.name, arguments: c.arguments } };
+              }),
+            }
+          : {}),
       });
     }
   }
@@ -99,6 +107,31 @@ interface CallSlot {
   name: string;
   args: string;
   object: Record<string, unknown> | null;
+  /** Fields beyond id, type and function (and inside function, beyond name and arguments), kept to send back. */
+  extra: Record<string, unknown> | null;
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Merges a delta's extra fields into what came before: objects field by field, anything else replaced. */
+function mergeExtra(into: Record<string, unknown> | null, from: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...(into ?? {}) };
+  for (const [k, v] of Object.entries(from)) {
+    if (v === null || v === undefined) continue;
+    out[k] = isObject(v) && isObject(out[k]) ? mergeExtra(out[k] as Record<string, unknown>, v) : v;
+  }
+  return out;
+}
+
+/** The fields of a reply's delta that IA reads or that are OpenAI's own; anything else is sent back unchanged. */
+const KNOWN_DELTA = new Set(["role", "content", "reasoning_content", "reasoning", "tool_calls", "refusal", "function_call", "audio", "annotations"]);
+const KNOWN_CALL = new Set(["index", "id", "type", "function"]);
+const KNOWN_FUNCTION = new Set(["name", "arguments"]);
+
+/** The fields of `o` not in `known`, if any. */
+function extraOf(o: Record<string, unknown>, known: ReadonlySet<string>): Record<string, unknown> | null {
+  const out = Object.entries(o).filter(([k, v]) => !known.has(k) && v !== null && v !== undefined);
+  return out.length ? Object.fromEntries(out) : null;
 }
 
 export class OpenAIProvider implements Provider {
@@ -147,6 +180,7 @@ export class OpenAIProvider implements Provider {
     let reasoningField: "reasoning_content" | "reasoning" | undefined;
     let finish: string | null = null;
     let usage: Usage | null = null;
+    let extra: Record<string, unknown> | null = null;
     let done = false;
     const slots: CallSlot[] = [];
     const byIndex = new Map<number, CallSlot>();
@@ -155,7 +189,7 @@ export class OpenAIProvider implements Provider {
         let slot = byIndex.get(part.index);
         // A new id at a known index is a new call (some servers give every call index 0).
         if (!slot || (typeof part.id === "string" && part.id && slot.id && part.id !== slot.id)) {
-          slot = { id: "", name: "", args: "", object: null };
+          slot = { id: "", name: "", args: "", object: null, extra: null };
           byIndex.set(part.index, slot);
           slots.push(slot);
         }
@@ -164,12 +198,14 @@ export class OpenAIProvider implements Provider {
       // No index: a new id starts a new call; otherwise it continues the last one.
       const last = slots[slots.length - 1];
       if (last && (!part.id || part.id === last.id)) return last;
-      const slot = { id: "", name: "", args: "", object: null };
+      const slot: CallSlot = { id: "", name: "", args: "", object: null, extra: null };
       slots.push(slot);
       return slot;
     };
     const readChoice = (choice: Record<string, unknown>): void => {
       const delta = (choice.delta ?? choice.message ?? {}) as Record<string, unknown>;
+      const replyExtra = extraOf(delta, KNOWN_DELTA);
+      if (replyExtra) extra = mergeExtra(extra, replyExtra);
       const said = textOf(delta.content);
       if (said) {
         text += said;
@@ -189,6 +225,10 @@ export class OpenAIProvider implements Provider {
           const slot = slotFor(part);
           if (typeof part.id === "string" && part.id && !slot.id) slot.id = part.id;
           const fn = (part.function ?? {}) as Record<string, unknown>;
+          const callExtra = extraOf(part, KNOWN_CALL);
+          if (callExtra) slot.extra = mergeExtra(slot.extra, callExtra);
+          const fnExtra = isObject(fn) ? extraOf(fn, KNOWN_FUNCTION) : null;
+          if (fnExtra) slot.extra = mergeExtra(slot.extra, { function: fnExtra });
           if (typeof fn.name === "string" && fn.name && !slot.name) slot.name = fn.name;
           const args = fn.arguments;
           if (typeof args === "string") slot.args += args;
@@ -251,6 +291,7 @@ export class OpenAIProvider implements Provider {
         id: s.id || `call_${++this.ids}`,
         name: s.name,
         arguments: s.object && !s.args ? s.object : s.args,
+        ...(s.extra ? { extra: s.extra } : {}),
       }));
     // Two calls with one id (some servers): each gets its own.
     const seen = new Set<string>();
@@ -267,6 +308,7 @@ export class OpenAIProvider implements Provider {
       rawFinishReason: finish,
       usage,
       ...(reasoningField ? { reasoningField } : {}),
+      ...(extra ? { extra } : {}),
     };
   }
 }
