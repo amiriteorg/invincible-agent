@@ -253,6 +253,8 @@ run_batch() {
   done
   (( named == 0 )) || scope="named$named"
   local job="${label}__invincible-agent__${model//\//-}__${scope}"
+  # The proxy lists a run by its name cut to 128 characters, and the batch finds its run by name.
+  (( ${#job} <= 128 )) || die "the job name $job is over 128 characters: use a shorter --label"
   JOB_DIR="$BENCH_ROOT/jobs/$job"
   [[ ! -e $JOB_DIR ]] || die "job $job already exists: pick another --label"
   if [[ ${INVBENCH_BLOCK_BENCHMARK:-0} == 1 ]]; then

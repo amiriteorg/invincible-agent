@@ -23,6 +23,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 BENCH = Path(__file__).resolve().parents[1]
+RUNS_EXAMPLE = BENCH / "meter" / "runs.example.json"   # the proxy's GET /runs, as its tests pin it
 TOKEN = "meter-" + "cd" * 24
 NET_OK = "172.31.242.0/24 172.31.242.1"
 
@@ -378,9 +379,13 @@ class MeterShTest(unittest.TestCase):
     JOB = "auto__invincible-agent__gemini-models-gemini-4-neon__named1"
 
     def run_state(self, run_cap: int = 0, day_cap: int = 0, **figures) -> dict:
-        """One open run as the proxy's GET /runs lists it (the shape the core thread gave)."""
-        return {"run": self.JOB, "capUsd": 2.0, "spentUsd": 0.5, "reservedUsd": 0.1, "inFlight": 1,
-                "requests": 9, "stopped": False, "refused": {"runCap": run_cap, "dayCap": day_cap}, **figures}
+        """One open run as the proxy's GET /runs lists it: its own example (bench/meter/runs.example.json,
+        which its tests hold to the live list), renamed to this batch's run."""
+        if not RUNS_EXAMPLE.is_file():
+            self.skipTest("needs the proxy's bench/meter/runs.example.json (#77)")
+        run = json.loads(RUNS_EXAMPLE.read_text(encoding="utf-8"))["runs"][0]
+        return {**run, "run": self.JOB, "stopped": False, "refused": {**run["refused"], "runCap": run_cap,
+                                                                       "dayCap": day_cap}, **figures}
 
     def listing(self, *runs: dict) -> tuple[int, dict]:
         other = {**self.run_state(), "run": "someone-else__invincible-agent__x__all", "stopped": True}
@@ -406,7 +411,7 @@ class MeterShTest(unittest.TestCase):
 
     def test_a_run_refused_for_its_cap_stops_the_batch(self):
         control, seen = start_control(self, (200, {"token": TOKEN}),
-                                      runs=[self.listing(self.run_state(run_cap=2, spentUsd=1.97))])
+                                      runs=[self.listing(self.run_state(run_cap=2, spentUsd=1.97, capUsd=2))])
         run = self.batch(control, "60")
         self.assertEqual(run.returncode, 130, run.stderr)
         self.assertIn("the run reached its cap: $1.97 spent of $2.00, 2 requests refused", run.stderr)
@@ -465,6 +470,14 @@ class MeterShTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("the proxy has no GET /runs: no automatic stop for this batch", run.stderr)
         self.assertFalse(Path(f"{self.marker}.terminated").exists())
+
+    def test_a_job_name_the_proxy_would_cut_is_refused(self):
+        control, seen = start_control(self, (200, {"token": TOKEN}))
+        run = self.meter("run", "--cap", "1", "--label", "x" * 100, "gemini/models/gemini-4-neon", "--task", "regex-log",
+                         control=control)
+        self.assertEqual(run.returncode, 2)
+        self.assertIn("is over 128 characters: use a shorter --label", run.stderr)
+        self.assertEqual(seen, [])
 
     def test_a_refused_run_starts_nothing(self):
         control, seen = start_control(self, (402, {"error": "the day's cap can't hold that run"}))
