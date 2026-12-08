@@ -107,7 +107,7 @@ have() { [ -f "$KEYS/$1" ]; }
 ups=""
 add() { ups="${ups:+$ups,}$1"; }
 have deepseek && add '"deepseek": {"baseUrl": "https://api.deepseek.com", "format": "openai", "credential": "deepseek", "models": ["deepseek-flash"]}'
-have gemini && add '"gemini": {"baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai", "format": "openai", "credential": "gemini", "models": ["models/gemini-4-neon", "gemini-4-neon"], "recordUsageShape": true, "reasoningApart": true}'
+have gemini && add '"gemini": {"baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai", "format": "openai", "credential": "gemini", "models": ["models/gemini-4-neon", "gemini-4-neon"], "recordUsageShape": true, "reasoningApart": true, "thinkingAllowance": 65536}'
 have anthropic && add '"anthropic": {"baseUrl": "https://api.anthropic.com", "format": "anthropic", "credential": "anthropic", "models": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]}'
 [ -n "$ups" ] || { echo "no keys in $KEYS: nothing to configure" >&2; exit 1; }
 

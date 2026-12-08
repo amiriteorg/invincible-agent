@@ -27,14 +27,15 @@ it holds the spend caps for every paid run.
   - Every other method or path gets a 404 and goes nowhere.
 - **What may be asked.** Only what Invincible-agent itself sends, so that nothing in a request can raise its price
   past its worst case.
-  - **The fields:** exactly the top-level fields of IA's own requests (`test/golden/requests`, `BODY_FIELDS`).
-    - OpenAI-style: `model`, `messages`, `stream`, `stream_options`, `tools`, `max_tokens`.
-    - Anthropic: `model`, `max_tokens`, `stream`, `system`, `messages`, `tools`.
+  - **The fields:** exactly the fields of IA's own requests, which carry each family's normal settings
+    (`test/golden/requests`; `BODY_FIELDS`, and `NESTED_FIELDS` for the keys inside object fields).
+    - OpenAI-style: `model`, `messages`, `stream`, `stream_options` (`include_usage` only), `tools`, `max_tokens`.
+    - Anthropic: `model`, `max_tokens`, `stream`, `system`, `messages`, `tools`, `output_config` (`effort` only).
 
-    Any other field is refused by name. That covers `speed` (fast mode, twice the price), `n` above 1,
-    `service_tier`, `inference_geo`, `fallbacks`, `context_management` and top-level `cache_control`. IA's optional
-    `temperature`, `thinking`, `reasoning_effort` and `output_config` are refused too, until its golden requests
-    carry them.
+    Any other field is refused by name, dotted when nested (`output_config.task_budget`). That covers `speed` (fast
+    mode, twice the price), `n` above 1, `service_tier`, `inference_geo`, `fallbacks`, `context_management` and
+    top-level `cache_control`. IA's optional `temperature`, `thinking` and `reasoning_effort`, which it sends only
+    when its flags say so, are refused too, until the golden requests carry them.
   - **No beta headers** (`anthropic-beta`): each can switch on a feature the worst case doesn't cover. Only
     `anthropic-version` is passed on.
   - **Inline content only:** the block and part types IA sends, with images in base64 (Anthropic) or as `data:` URLs
@@ -51,7 +52,10 @@ it holds the spend caps for every paid run.
 - **Caps (HTTP 402).** Every request reserves its worst case before it is forwarded, in one synchronous step, so
   requests in parallel can't overshoot a cap.
   - **The worst case:** each byte of the body counts as a prompt token at the dearest input rate (for Anthropic, an
-    hour-long cache write), plus `max_tokens` of output, at the hour's price.
+    hour-long cache write), plus `max_tokens` of output, at the hour's price. Where a provider doesn't say its
+    thinking stays inside `max_tokens`, its upstream's `thinkingAllowance` is added to the output. Gemini's is 65,536:
+    Google's thinking page says `max_output_tokens` includes thought tokens, but only for its own API, not the
+    OpenAI-compatible endpoint. It stays until the usage shapes settle it.
   - **A run** is refused once its spend and reservations would pass its cap.
   - **The day (UTC)** is refused once the day's spend and reservations would pass the day's cap. A run opens only if
     what open runs could still spend leaves room for its cap.
