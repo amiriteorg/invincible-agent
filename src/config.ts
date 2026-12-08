@@ -6,6 +6,7 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { readMcpConfigs, type McpServerConfig } from "./mcp/config.ts";
 import { modelInfo, type Price } from "./providers/models.ts";
+import { profileFor, type ModelProfile } from "./providers/profiles.ts";
 import { checkReasoning, EFFORTS, type Effort, type Reasoning } from "./providers/reasoning.ts";
 import { DEFAULT_RETRY, type RetryPolicy } from "./providers/retry.ts";
 import { sessionsDir } from "./sessions.ts";
@@ -18,6 +19,8 @@ export interface AgentConfig {
   provider: "openai" | "anthropic";
   model: string;
   baseUrl: string;
+  /** What IA does differently for the model's family (empty for every family so far: today's behaviour). */
+  profile: ModelProfile;
   /** The variable the key came from (it is hidden from the shell), or null without a key. */
   apiKeyEnv: string | null;
   apiKey: string | undefined;
@@ -300,6 +303,7 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     provider,
     model,
     baseUrl,
+    profile: profileFor(model, baseUrl),
     apiKeyEnv,
     apiKey,
     cwd,
@@ -351,6 +355,7 @@ export function configForModel(config: AgentConfig, model: string, env: NodeJS.P
   return {
     ...config,
     model,
+    profile: profileFor(model, config.baseUrl),
     contextWindow: config.given.contextWindow ?? info.contextWindow,
     maxOutputTokens,
     price: info.price,

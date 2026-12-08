@@ -1,0 +1,108 @@
+{
+ "body": {
+  "max_tokens": 64000,
+  "messages": [
+   {
+    "content": [
+     {
+      "cache_control": {
+       "type": "ephemeral"
+      },
+      "text": "Say done.",
+      "type": "text"
+     }
+    ],
+    "role": "user"
+   }
+  ],
+  "model": "claude-sonnet-5-5",
+  "stream": true,
+  "system": [
+   {
+    "cache_control": {
+     "type": "ephemeral"
+    },
+    "text": "sha256:311911a96597d4f0",
+    "type": "text"
+   }
+  ],
+  "tools": [
+   {
+    "description": "sha256:f1485b840121830e",
+    "input_schema": "sha256:cc3bacf1e402061c",
+    "name": "bash"
+   },
+   {
+    "description": "sha256:6fa47873453fafbf",
+    "input_schema": "sha256:1d6e78ef213f2415",
+    "name": "read"
+   },
+   {
+    "description": "sha256:83de118af48fb6dd",
+    "input_schema": "sha256:b49ad6551f853e14",
+    "name": "edit"
+   },
+   {
+    "description": "sha256:ff7931f14998400f",
+    "input_schema": "sha256:1e91ade6fb5f82a6",
+    "name": "apply_patch"
+   },
+   {
+    "description": "sha256:91f53960756b6abf",
+    "input_schema": "sha256:8ef162961b923820",
+    "name": "write"
+   },
+   {
+    "description": "sha256:82dc99c3d2d8b642",
+    "input_schema": "sha256:bae27838b6beeb38",
+    "name": "glob"
+   },
+   {
+    "description": "sha256:2e095a307a2654de",
+    "input_schema": "sha256:ca889c7d9f10ee1f",
+    "name": "grep"
+   },
+   {
+    "description": "sha256:e2ea46f0b269ee98",
+    "input_schema": "sha256:c01ead4a71470887",
+    "name": "plan"
+   },
+   {
+    "description": "sha256:5d4fa489c08d380c",
+    "input_schema": "sha256:970fa53b19f4fb0d",
+    "name": "bash_output"
+   },
+   {
+    "description": "sha256:d0fcab29bab72567",
+    "input_schema": "sha256:9e3eca34642327bd",
+    "name": "bash_kill"
+   },
+   {
+    "description": "sha256:7ef059158cab63ec",
+    "input_schema": "sha256:4fa83a5debe6512a",
+    "name": "terminal_start"
+   },
+   {
+    "description": "sha256:82f6e4c94bac8bce",
+    "input_schema": "sha256:d5af774ea4904ffc",
+    "name": "terminal_send"
+   },
+   {
+    "cache_control": {
+     "type": "ephemeral"
+    },
+    "description": "sha256:387479c84afce642",
+    "input_schema": "sha256:624de1ab6c4ac809",
+    "name": "terminal_close"
+   }
+  ]
+ },
+ "headers": {
+  "accept": "text/event-stream, application/json",
+  "anthropic-version": "2023-06-01",
+  "authorization": "<key>",
+  "content-type": "application/json",
+  "x-api-key": "<key>"
+ },
+ "path": "/v1/messages"
+}

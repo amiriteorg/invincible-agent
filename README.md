@@ -158,7 +158,7 @@ model call.
 
 | `type` | Fields |
 |---|---|
-| `start` | `version`, `provider`, `model`, `base_url`, `cwd`, `max_turns`, `timeout_s`, `max_budget_usd` (`null` for none), `context_window`, `reasoning` (`thinking`, `effort`, `budget_tokens`: what was asked, `null` where the endpoint's default applies), `instructions` (the project instruction files in the prompt, by path from `cwd`; ` (cut short)` after one that was), `instructions_skipped` (those neither read nor named, with why), `task` |
+| `start` | `version`, `provider`, `model`, `base_url`, `family` (`anthropic`, `deepseek`, `gemini` or `other`: whose model profile the run uses; every family's is today's behaviour so far), `cwd`, `max_turns`, `timeout_s`, `max_budget_usd` (`null` for none), `context_window`, `reasoning` (`thinking`, `effort`, `budget_tokens`: what was asked, `null` where the endpoint's default applies), `instructions` (the project instruction files in the prompt, by path from `cwd`; ` (cut short)` after one that was), `instructions_skipped` (those neither read nor named, with why), `task` |
 | `assistant` | `turn`, `text`, `reasoning`? |
 | `tool_call` | `turn`, `id`, `name`, `args`, `repairs`? (what was repaired in the call, in words) |
 | `tool_result` | `turn`, `id`, `name`, `is_error`, `exit_code`? (bash), `content` (what the model was told), `ms` |
