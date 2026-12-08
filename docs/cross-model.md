@@ -123,6 +123,8 @@ Each class has a detector over IA's events and transcript, reported as a rate pe
 | Loops | `repeated_calls`; the same tool and arguments again, or back to back; retry chains of 3 or more |
 | Environment friction | exit 127, missing modules, sleeps and polls, and `cd`-prefixed calls (70% of IA's bash calls on deepseek-flash) |
 
+The first mining, of IA's TB2 losses on deepseek-flash, is in `docs/tb2-failure-mining.md`.
+
 ### A4. The report
 
 For each model and instrument, the report gives:
