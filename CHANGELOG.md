@@ -9,6 +9,9 @@
   and the counters `gate_rounds` and `verify_calls`.
 - `final` gains `tool_errors_by`: failed tool calls by tool and kind (`bash:exit`, `bash:shell_syntax`,
   `edit:no_match`, …).
+- After `write`, `edit` or `apply_patch`, a Python, JSON, JavaScript or shell file the call changed is parsed, not run.
+  The result says when the call left it not parsing, with the line, and when it parses again. A file that didn't
+  parse before the call isn't blamed on it. The counter `syntax_errors_after_edit` counts these.
 
 ## 0.2.0
 

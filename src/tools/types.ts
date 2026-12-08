@@ -27,6 +27,8 @@ export interface WorkState {
   lastVerify: VerifyRecord | null;
   /** Files changed with the file tools since the last verify. */
   editedSinceVerify: Set<string>;
+  /** Files a call's result said don't parse, until one says they parse again (the syntax check after an edit). */
+  syntaxBroken: Set<string>;
 }
 
 /** What a verify call found: its requirements passed, failed, or not checked (a check that can't fail, or refused). */
@@ -39,7 +41,7 @@ export interface VerifyRecord {
 }
 
 export function newWorkState(): WorkState {
-  return { plan: [], seq: 0, lastEditSeq: 0, lastRunSeq: 0, editedSinceRun: new Set(), edited: new Set(), lastVerify: null, editedSinceVerify: new Set() };
+  return { plan: [], seq: 0, lastEditSeq: 0, lastRunSeq: 0, editedSinceRun: new Set(), edited: new Set(), lastVerify: null, editedSinceVerify: new Set(), syntaxBroken: new Set() };
 }
 
 /** Reads and writes text files: the local disk, or the ACP client's buffers when it offers them. */
@@ -113,6 +115,8 @@ export interface ToolResult {
   locations?: { path: string; line?: number }[];
   /** A failed call, by kind (exit, timeout, no_match …), for the run's count of tool errors by tool and kind. */
   errorKind?: string;
+  /** Files the call changed and left not parsing (the syntax check after an edit), for the run's count. */
+  syntaxErrors?: number;
 }
 
 export interface Tool {

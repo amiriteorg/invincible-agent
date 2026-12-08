@@ -11,6 +11,7 @@ import { snippetAround } from "./edit-apply.ts";
 import { noteEdit, readExisting } from "./files.ts";
 import { applyHunks, parsePatch, PatchError, patchFiles } from "./patch-apply.ts";
 import { checkAccess, isDirectory, notFound, resolvePath, type ResolvedPath } from "./paths.ts";
+import { forgetSyntax, syntaxAfterEdit } from "./syntax.ts";
 import { fail, ok, type Tool, type ToolContext, type ToolResult } from "./types.ts";
 
 interface Planned {
@@ -108,13 +109,27 @@ export async function applyPatch(text: string, ctx: ToolContext, base = ctx.root
     done.push(described(p));
   }
 
+  // Each file left behind, parsed; one moved keeps what was said of it.
+  const checks: string[] = [];
+  let broken = 0;
+  for (const p of planned) {
+    const said = p.verb === "Delete" || p.verb === "Move" ? forgetSyntax(ctx, p.path.display) : false;
+    if (p.after === null) continue;
+    if (said) ctx.state.syntaxBroken.add(p.to!.display);
+    const syntax = await syntaxAfterEdit(ctx, (p.to ?? p.path).display, p.before, p.after);
+    if (!syntax) continue;
+    checks.push(syntax.note);
+    if (syntax.broken) broken++;
+  }
+
   const notes = planned.filter((p) => p.how.length).map((p) => `${(p.to ?? p.path).display}: ${p.how.join("; ")}`);
   const one = planned.length === 1 ? planned[0]! : null;
   const snippet = one && one.after !== null && one.lines.length && one.verb !== "Add" ? `\n${snippetAround(one.after, one.lines[0]!, 3)}` : "";
-  const content = `Patched: ${done.join("; ")}.${notes.length ? ` (Found not exactly: ${notes.join("; ")}.)` : ""}${snippet}`;
+  const content = `Patched: ${done.join("; ")}.${notes.length ? ` (Found not exactly: ${notes.join("; ")}.)` : ""}${snippet}${checks.length ? `\n${checks.join("\n")}` : ""}`;
   return ok(content, {
     ...(one ? { diff: diffs[0]! } : { diffs }),
     locations: planned.map((p) => ({ path: (p.to ?? p.path).abs, ...(p.lines.length ? { line: p.lines[0]! } : {}) })),
+    ...(broken ? { syntaxErrors: broken } : {}),
   });
 }
 
