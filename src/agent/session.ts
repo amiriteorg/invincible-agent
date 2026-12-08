@@ -157,6 +157,7 @@ export class AgentSession {
   private cost = 0;
   private costUnknown = false;
   private costFromProvider = false;
+  private uncounted = 0;
   /** The run's spend ceiling in USD (RunOptions.maxBudgetUsd), if it has one. */
   private ceiling: number | undefined;
   private turn = 0;
@@ -183,6 +184,11 @@ export class AgentSession {
 
   get busy(): boolean {
     return this.running;
+  }
+
+  /** The model requests, over the session's life, whose usage the provider didn't give. */
+  get uncountedRequests(): number {
+    return this.uncounted;
   }
 
   snapshot(): SessionSnapshot {
@@ -600,6 +606,7 @@ export class AgentSession {
   private recordUsage(usage: Usage | null): void {
     if (!usage) {
       this.costUnknown = true;
+      this.uncounted++;
       return;
     }
     this.usage = addUsage(this.usage, usage);
