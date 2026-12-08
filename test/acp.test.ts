@@ -15,7 +15,7 @@ import { png } from "./helpers/images.ts";
 import { startHttpMcp, STDIO_FIXTURE } from "./helpers/mcp.ts";
 import { CLI, modelArgs, ROOT, tempDir, testEnv } from "./helpers/run.ts";
 import { FAKE } from "./helpers/secrets.ts";
-import { promptParts, slashCommand } from "../src/acp.ts";
+import { AUTH_METHODS, promptParts, slashCommand } from "../src/acp.ts";
 import { SUMMARY_SYSTEM } from "../src/agent/prompt.ts";
 import { resolveConfig } from "../src/config.ts";
 
@@ -1471,6 +1471,18 @@ describe("ACP sign-in", () => {
   it("names the base URL when the model needs one and only that is missing", async () => {
     const replies = await rawAcp({ INVINCIBLE_AGENT_MODEL: "deepseek-flash" }, [init, newSession]);
     assert.deepEqual(errorOf(replies[1])?.data?.missing, ["INVINCIBLE_AGENT_BASE_URL"]);
+  });
+
+  it("is listed in the README, each method with its variables, for people outside a client that shows them", () => {
+    const readme = readFileSync(join(ROOT, "README.md"), "utf8");
+    const section = readme.slice(readme.indexOf("**Sign-in:**"), readme.indexOf("**Models:**"));
+    assert.ok(section.length > 0, "a Sign-in part before Models in the ACP section");
+    for (const m of AUTH_METHODS) {
+      const row = section.split("\n").find((l) => l.startsWith(`| \`${m.id}\``) || l.startsWith(`- \`${m.id}\``));
+      assert.ok(row, `${m.id} is listed`);
+      if (m.type === "env_var") for (const v of m.vars) assert.ok(row!.includes(`\`${v.name}\``), `${m.id}: ${v.name}`);
+    }
+    assert.match(section, /INVINCIBLE_AGENT_MODEL/);
   });
 
   it("still exits 2 on a setting that is wrong rather than missing", async () => {
