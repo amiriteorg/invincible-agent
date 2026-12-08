@@ -20,7 +20,7 @@ import { fail, newWorkState, type FileAccess, type PermissionGate, type PlanItem
 import { extractTextToolCalls } from "../util/textcalls.ts";
 import { formatDuration, formatInt, formatUsd, plural, preview, truncateMiddle } from "../util/text.ts";
 import { missingPaths } from "./task-paths.ts";
-import { COMPACTED, dropOldImages, historyChars, isGarbled, keepFrom, pruneToolResults, renderTranscript, TokenEstimator } from "./context.ts";
+import { COMPACTED, dropOldImages, historyChars, isGarbled, keepFrom, pruneToolResults, renderTranscript, REQUEST_KEPT_CHARS, TokenEstimator } from "./context.ts";
 import { newCounters, type CheckSummary, type Counters, type EventSink, type RunStatus, type UsageTotals } from "./events.ts";
 import { isUnifiedDiff, patchInCommand } from "../tools/patch-apply.ts";
 import { replayedReasoningChars } from "../providers/openai.ts";
@@ -1019,7 +1019,7 @@ export class AgentSession {
    */
   private replaceBefore(start: number, summary: string | null, why: string, next: string): void {
     const requests = this.requests.length <= 6 ? this.requests : [this.requests[0]!, ...this.requests.slice(-5)];
-    const asked = requests.map((r, i) => `${requests.length > 1 ? `${i + 1}. ` : ""}${truncateMiddle(r, 8000).text}`).join("\n\n");
+    const asked = requests.map((r, i) => `${requests.length > 1 ? `${i + 1}. ` : ""}${truncateMiddle(r, REQUEST_KEPT_CHARS).text}`).join("\n\n");
     // What the file tools changed, named: the summary may not hold what is in those files now.
     const changed = [...this.state.edited];
     const files = changed.length
