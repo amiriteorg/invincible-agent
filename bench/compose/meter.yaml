@@ -1,0 +1,23 @@
+# Compose overlay for runs through the metering proxy (INVBENCH_METER=1; bench/meter.sh run opens the
+# run). The task container joins the rig's meter network (invbench-meter-net, made by bench/meter.sh
+# net). There the host's address is 172.31.242.1, and the proxy listens on its port 8787.
+# The model providers' own hostnames resolve to that address, so the agent's base URL keeps the
+# provider's host, e.g. http://api.anthropic.com:8787/anthropic. Whatever Invincible-agent decides
+# by host is as it is against the provider; the proxy routes by the path.
+# The container gets the run's token as its key, never a provider key, and nothing of the proxy's is
+# mounted. Any direct call to these hosts from the task reaches the proxy, which refuses it without
+# the token. The names and the address match invbench/model_route.py (its tests check).
+# Added by bench/run.sh when INVBENCH_METER=1.
+services:
+  main:
+    networks:
+      - default
+      - invbench-meter
+    extra_hosts:
+      - "api.deepseek.com:172.31.242.1"
+      - "generativelanguage.googleapis.com:172.31.242.1"
+      - "api.anthropic.com:172.31.242.1"
+networks:
+  invbench-meter:
+    external: true
+    name: invbench-meter-net

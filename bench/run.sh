@@ -56,6 +56,13 @@
 # INVBENCH_PEAK_HOLD=1: no trial starts that could run into the model provider's peak window (its
 # setup allowance and agent time limit must end before it; invbench.peak_gate); held trials take no
 # host slot. For runs compared at the off-peak price. Recorded as peak_hold.
+# INVBENCH_METER=1: the model's requests go through the metering proxy (invmeter.service), which holds
+# the providers' keys and the spend caps. Run through bench/meter.sh run, which opens a run on the
+# proxy and passes only its token, in INVBENCH_METER_TOKEN; this script never reads a key file then.
+# Invincible-agent only; gemini/... (AI Studio's OpenAI-compatible endpoint) and anthropic/... (Messages)
+# run only this way, deepseek/... either way. Task containers join the meter network
+# (compose/meter.yaml) and get the token as their key. Each trial records its host, endpoint and model
+# (invbench.model_route).
 set -euo pipefail
 
 RIG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -185,25 +192,49 @@ fi
 # ------------------------------------------------------------------------------------ model
 # Each provider: where its key lives on the host, the variable Harbor reads it from, and its
 # OpenAI-compatible and Anthropic-compatible endpoints. Add Kimi, Qwen, GLM here when needed.
-KEY_FILE="" KEY_ENV="" OPENAI_BASE="" ANTHROPIC_BASE=""
+# Through the metering proxy (INVBENCH_METER=1) the route comes from invbench.model_route instead,
+# and the key is the proxy run's token.
+KEY_FILE="" KEY_ENV="" OPENAI_BASE="" ANTHROPIC_BASE="" METER=0 METER_ROUTE_JSON=""
+[[ ${INVBENCH_METER:-0} == 1 ]] && METER=1
 if (( NEEDS_MODEL )); then
   [[ $MODEL != none ]] || die "$HARNESS needs a model, e.g. deepseek/deepseek-flash"
   [[ $MODEL == */* ]] || MODEL="${MODEL%%-*}/$MODEL"   # deepseek-flash -> deepseek/deepseek-flash
   [[ $MODEL =~ ^[A-Za-z0-9][A-Za-z0-9._:@+/-]*$ ]] || die "model '$MODEL' has unexpected characters"
-  case ${MODEL%%/*} in
-    deepseek)
-      KEY_FILE="$KEY_DIR/deepseek" KEY_ENV=DEEPSEEK_API_KEY
-      OPENAI_BASE="https://api.deepseek.com" ANTHROPIC_BASE="https://api.deepseek.com/anthropic" ;;
-    *) die "provider '${MODEL%%/*}' is not set up in bench/run.sh yet (README: Adding a provider)" ;;
-  esac
-  case $ROUTE in
-    openai)    ROUTE_ARGS=(--api-format openai_chat_completions --base-url "$OPENAI_BASE") ;;
-    anthropic) ROUTE_ARGS=(--api-format anthropic_messages --base-url "$ANTHROPIC_BASE") ;;
-    *)         ROUTE_ARGS=() ;;
-  esac
+  if (( METER )); then
+    [[ -x $VENV/bin/python ]] || die "Harbor's Python is not installed in $VENV; run bench/setup-ultra.sh first"
+    route=$(PYTHONPATH="$RIG_DIR" "$VENV/bin/python" -I -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from invbench.model_route import main
+sys.exit(main(["shell", "--harness", sys.argv[2], "--model", sys.argv[3]]))' "$RIG_DIR" "$HARNESS" "$MODEL") \
+      || die "no route through the metering proxy (see above)"
+    eval "$route"   # METER_UPSTREAM, METER_API_FORMAT, METER_BASE_URL, METER_NETWORK, ..., METER_ROUTE_JSON
+    case $METER_API_FORMAT in
+      openai_chat_completions) ROUTE=openai ;;
+      anthropic_messages)      ROUTE=anthropic ;;
+    esac
+    # Harbor reads the key from this variable alone: the run's token, never a provider's key.
+    KEY_ENV=INVBENCH_METER_TOKEN
+    ROUTE_ARGS=(--api-format "$METER_API_FORMAT" --base-url "$METER_BASE_URL" --api-key-name "$KEY_ENV")
+  else
+    case ${MODEL%%/*} in
+      deepseek)
+        KEY_FILE="$KEY_DIR/deepseek" KEY_ENV=DEEPSEEK_API_KEY
+        OPENAI_BASE="https://api.deepseek.com" ANTHROPIC_BASE="https://api.deepseek.com/anthropic" ;;
+      gemini|anthropic)
+        die "${MODEL%%/*} runs only through the metering proxy: bench/meter.sh run, as root, opens the run and passes its token (INVBENCH_METER=1)" ;;
+      *) die "provider '${MODEL%%/*}' is not set up in bench/run.sh yet (README: Adding a provider)" ;;
+    esac
+    case $ROUTE in
+      openai)    ROUTE_ARGS=(--api-format openai_chat_completions --base-url "$OPENAI_BASE") ;;
+      anthropic) ROUTE_ARGS=(--api-format anthropic_messages --base-url "$ANTHROPIC_BASE") ;;
+      *)         ROUTE_ARGS=() ;;
+    esac
+  fi
 else
   [[ $MODEL == none ]] || log "$HARNESS uses no model; ignoring '$MODEL'"
-  MODEL=none ROUTE_ARGS=()
+  (( ! METER )) || log "$HARNESS uses no model; INVBENCH_METER does not apply"
+  MODEL=none ROUTE_ARGS=() METER=0
 fi
 
 # ------------------------------------------------------------------------------------ tasks
@@ -312,7 +343,20 @@ fi
 # ------------------------------------------------------------------------------------ key
 # The key goes from its file into this process's environment, and from there Harbor passes it to
 # the agent. It is never printed, never on a command line, never written outside the key folder.
-if (( NEEDS_MODEL )) && (( ! DRY_RUN )); then
+# Through the metering proxy there is no key here at all: the run's token comes from bench/meter.sh
+# in INVBENCH_METER_TOKEN, and every provider-key variable is cleared, so none can reach Harbor or
+# a container.
+if (( NEEDS_MODEL )) && (( METER )); then
+  unset DEEPSEEK_API_KEY GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_GENERATIVE_AI_API_KEY ANTHROPIC_API_KEY \
+    ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY MODEL_API_KEY INVBENCH_MODEL_API_KEY
+  if (( DRY_RUN )); then
+    export INVBENCH_METER_TOKEN="${INVBENCH_METER_TOKEN:-dry-run-placeholder}"
+  else
+    [[ -n ${INVBENCH_METER_TOKEN:-} ]] \
+      || die "INVBENCH_METER=1 needs the open run's token in INVBENCH_METER_TOKEN: run through bench/meter.sh run"
+    export INVBENCH_METER_TOKEN
+  fi
+elif (( NEEDS_MODEL )) && (( ! DRY_RUN )); then
   [[ -r $KEY_FILE ]] || die "no key for ${MODEL%%/*}: $KEY_FILE is missing or unreadable"
   IFS= read -r key_value <"$KEY_FILE" || true
   key_value=${key_value//[[:space:]]/}            # a stray CR or space would break auth
@@ -366,6 +410,22 @@ elif [[ ${INVBENCH_INSTALL_CACHE:-0} == 1 ]] && (( ! DRY_RUN )); then
   log "harness installs take their GitHub downloads from the install cache ($CACHE_RECORD)"
 fi
 
+unset INVBENCH_MODEL_ROUTE   # only this block sets it: the adapter's record of each trial's route
+if (( METER )) && (( ! DRY_RUN )); then
+  # The task containers reach the proxy on the meter network, at the host's address there
+  # (compose/meter.yaml). Check both before any trial starts: the network as bench/meter.sh net makes
+  # it, and the proxy's own answer to a request with no route (a 404, before any token is looked at).
+  net=$(docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{.Gateway}}{{end}}' "$METER_NETWORK" 2>/dev/null) \
+    || die "no $METER_NETWORK network: run bench/meter.sh net (before starting invmeter)"
+  [[ $net == "$METER_SUBNET $METER_ADDRESS" ]] \
+    || die "$METER_NETWORK is '$net', not '$METER_SUBNET $METER_ADDRESS': see bench/meter.sh net"
+  reply=$(curl -s --max-time 10 "http://$METER_ADDRESS:$METER_PORT/" 2>/dev/null || true)
+  [[ $reply == *"meter: no such route"* ]] \
+    || die "the metering proxy does not answer on $METER_ADDRESS:$METER_PORT (its listen needs that address: TASK_NET_ADDR)"
+  export INVBENCH_MODEL_ROUTE="$METER_ROUTE_JSON"   # read by invbench.agents.invincible
+  log "model requests go through the metering proxy: upstream $METER_UPSTREAM, $METER_BASE_URL in the container, $METER_ADDRESS:$METER_PORT on the host"
+fi
+
 PEAK_RECORD=""
 if [[ ${INVBENCH_PEAK_HOLD:-0} == 1 ]] && (( NEEDS_MODEL )); then
   PEAK_RECORD="a trial starts only when its setup allowance (600 s) and agent time limit end before the provider's peak window (invbench.peak_gate)"
@@ -387,6 +447,7 @@ CMD+=(--plugin invbench.slot_gate:SlotGate
 [[ $BENCHMARK != swe-bench-verified ]] || CMD+=(--plugin invbench.final_patch:FinalPatch)
 EXTRA_COMPOSE=()
 IFS=: read -r -a EXTRA_COMPOSE <<<"${INVBENCH_EXTRA_COMPOSE:-}"
+(( ! METER )) || EXTRA_COMPOSE+=("$RIG_DIR/compose/meter.yaml")
 if [[ -n $BLOCK_RECORD ]]; then
   EXTRA_COMPOSE+=("$BLOCK_OVERLAY")
   CMD+=(--plugin invbench.block_log:BlockLog     # refused requests, per trial
@@ -405,8 +466,9 @@ if (( NEEDS_MODEL )); then
         --pk "invbench.spend_gate:SpendGate.job_cap_usd=$JOB_CAP_USD"
         --pk "invbench.spend_gate:SpendGate.total_cap_usd=$TOTAL_CAP_USD"
         --pk "invbench.spend_gate:SpendGate.cap_file=$SPEND_CAP_FILE")
-  if [[ ${MODEL%%/*} == deepseek ]]; then
+  if [[ ${MODEL%%/*} == deepseek ]] && (( ! METER )); then
     # New trials wait while the account is dry (invbench.balance; the 6 Dec 23:37 refusals).
+    # Through the proxy the rig holds no key to read the balance with; the proxy's caps hold.
     CMD+=(--pk "invbench.spend_gate:SpendGate.balance_key_env=$KEY_ENV"
           --pk "invbench.spend_gate:SpendGate.balance_reserve_usd=$BALANCE_RESERVE_USD"
           --pk "invbench.spend_gate:SpendGate.balance_hold_file=$BALANCE_HOLD")
@@ -416,7 +478,7 @@ CMD+=("${ROUTE_ARGS[@]}" "${AGENT_ARGS[@]}" "${TASK_ARGS[@]}" "${EXTRA[@]}")
 (( DRY_RUN )) && CMD+=(--dry-run)
 
 install -d -m 0700 "$BENCH_ROOT/logs" "$BENCH_ROOT/results" "$BENCH_ROOT/state"
-if (( NEEDS_MODEL )) && (( ! DRY_RUN )) && [[ ${MODEL%%/*} == deepseek ]]; then
+if (( NEEDS_MODEL )) && (( ! DRY_RUN )) && (( ! METER )) && [[ ${MODEL%%/*} == deepseek ]]; then
   # A job starts only on an account that is available with more than the job's cap (no tokens
   # used). Otherwise it holds, says so here and in state/balance-hold.json, and looks again.
   until line=$("$VENV/bin/python" -I "$RIG_DIR/invbench/balance.py" --key-env "$KEY_ENV" --min-usd "$JOB_CAP_USD"); do
@@ -450,11 +512,11 @@ git -C "$REPO_DIR" diff --quiet HEAD -- bench 2>/dev/null || rig_commit="$rig_co
   "$DATASET" "$REGISTRY" "$TASK_LABEL" "$CONCURRENCY" "$("$HARBOR" --version 2>/dev/null | tail -n 1)" \
   "$rig_commit" "$(hostname -s)" "$AGENT_COMMIT" "$STARTED" "$FINISHED" "$rc" \
   "$(IFS=:; echo "${EXTRA_COMPOSE[*]}")" "$BLOCK_RECORD" "$CACHE_RECORD" "$NONINTERACTIVE_RECORD" \
-  "$BLOCKED_SETTINGS" "$BENCHMARK" "$PEAK_RECORD" <<'EOF'
+  "$BLOCKED_SETTINGS" "$BENCHMARK" "$PEAK_RECORD" "$METER_ROUTE_JSON" <<'EOF'
 import json, sys
 (out, harness, agent, model, route, dataset, registry, tasks, concurrency, harbor_version,
  rig_commit, host, agent_commit, started, finished, rc, extra_compose, block, cache,
- noninteractive, blocked_settings, benchmark, peak_hold) = sys.argv[1:]
+ noninteractive, blocked_settings, benchmark, peak_hold, model_route) = sys.argv[1:]
 if registry:   # Terminal-Bench: tasks at a commit of its repository (datasets/registry.json)
     with open(registry, encoding="utf-8") as fh:
         dataset_commit = json.load(fh)[0]["tasks"][0]["git_commit_id"]
@@ -473,6 +535,8 @@ record = {
     "noninteractive": noninteractive or None,
     "blocked_run_settings": blocked_settings or None,
     "peak_hold": peak_hold or None,
+    # Through the metering proxy: its upstream, the provider's host and endpoint, the model.
+    "model_route": json.loads(model_route) if model_route else None,
 }
 with open(out, "w", encoding="utf-8") as fh:
     json.dump(record, fh, indent=2)

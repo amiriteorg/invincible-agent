@@ -25,10 +25,16 @@ Two choices beyond the bare contract, both supported by the CLI:
 full run to ``invincible-agent.transcript.jsonl`` beside it. Token usage comes from the
 ``final`` line (cumulative), or, when the run was cut off before it, from the per-call ``usage``
 lines summed.
+
+Each trial records where its model requests went, in ``agent_result.metadata.model_route``: host,
+endpoint and model (invbench.model_route). Through the metering proxy, bench/run.sh gives the run's
+route in ``INVBENCH_MODEL_ROUTE``. A trial whose endpoint differs from that route fails before the
+agent starts.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
 from pathlib import Path
@@ -50,6 +56,7 @@ from invbench.agents._common import (
     upload_text,
 )
 from invbench.agents.cached_install import NvmFromCache
+from invbench.model_route import trial_record
 from invbench.timeouts import trial_agent_timeout_sec
 from invbench.usage import usage_from_events
 
@@ -80,6 +87,7 @@ class InvincibleAgent(NvmFromCache, BaseInstalledAgent):
         self._allow_outside = str(allow_outside).lower() not in ("false", "0", "no")
         self._timeout_margin = float(timeout_margin_sec)
         self._timeout_passed: int | None = None
+        self._model_route: dict[str, Any] | None = None
 
     def _agent_timeout(self) -> int | None:
         """Harbor's limit for this trial minus the margin, for --timeout (None if unknown)."""
@@ -135,6 +143,11 @@ class InvincibleAgent(NvmFromCache, BaseInstalledAgent):
         provider = (
             "anthropic" if endpoint.api_format == ModelApiFormat.ANTHROPIC_MESSAGES else "openai"
         )
+        # Where this trial's requests go; through the metering proxy it must be the run's route.
+        route = os.environ.get("INVBENCH_MODEL_ROUTE")
+        self._model_route = trial_record(
+            endpoint.base_url, endpoint.model_id, endpoint.api_format.value, json.loads(route) if route else None
+        )
         await upload_text(environment, instruction, INSTRUCTION_PATH, mode="0644")
         logs = self.environment_logs_dir.as_posix()
         outside = "--allow-outside " if self._allow_outside else ""
@@ -162,6 +175,7 @@ class InvincibleAgent(NvmFromCache, BaseInstalledAgent):
             "timeout_sec_passed": self._timeout_passed,
             "timeout_margin_sec": self._timeout_margin,
             "allow_outside": self._allow_outside,
+            "model_route": self._model_route,
         }
         self.record_install_cache(context)
         total, cost = usage_from_events(list(iter_json_lines(self.logs_dir / OUTPUT)))
