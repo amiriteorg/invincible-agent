@@ -209,6 +209,17 @@ describe("the credential check before a commit or a push", () => {
     assert.deepEqual(readdirSync(marks), [], "no program the repository names ran");
   });
 
+  it("looks only at commits for a push: changes not committed aren't going out", async () => {
+    const remote = join(dir.path, "remote4.git");
+    execFileSync("git", ["init", "-q", "--bare", remote]);
+    const r = repo("push-uncommitted");
+    git(r, "remote", "add", "origin", remote);
+    writeFileSync(join(r, "draft.env"), `TOKEN=${KNOWN}\n`);
+    const push = await bash("git push -q origin HEAD:main", r);
+    assert.equal(push.isError, false, push.content);
+    assert.equal(git(remote, "rev-list", "--count", "main"), "1");
+  });
+
   it("refuses in a headless run, where there is no one to ask", async () => {
     const request = { toolCallId: "t1", title: "Run git push", toolKind: "execute" as const, rawInput: {} };
     assert.equal(await headlessPermissions.ask("secret", request), false);

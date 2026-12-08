@@ -162,9 +162,8 @@ need to see a key it is given.
 the same two kinds of credential, masked or not. That covers `git commit` and `git push`, inside `sh -c '…'` or `eval`
 too, in the folder the command line moves to with `cd` or `git -C`.
 - **What could go out:**
-  - the changes since HEAD, staged or not;
-  - the files git would add (not those it ignores);
-  - for a push, the commits it sends that no remote-tracking branch has.
+  - for a commit, the changes since HEAD, staged or not, and the files git would add (not those it ignores);
+  - for a push, only the commits it sends that no remote-tracking branch has.
 
   Only added lines count: a credential being taken out isn't going out.
 - **What the check itself runs:** its own git calls run none of the programs the repository's config or attributes

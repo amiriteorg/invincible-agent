@@ -2,9 +2,9 @@
  * The check before a command that commits or pushes: what it could send out is searched for credentials, values the
  * run knows are secret and tokens of a well-known format (util/secrets.ts). bash then refuses such a command, or in
  * ACP asks about it each time. What could go out, in each repository the command line works in:
- * - the changes since HEAD, staged or not, and the files git doesn't ignore and doesn't track yet (git add -A would
- *   take them): a commit could take any of these;
- * - for a push, also the commits it sends that no remote-tracking branch has (HEAD's, or its refspecs' sources).
+ * - for a commit, the changes since HEAD, staged or not, and the files git doesn't ignore and doesn't track yet (git
+ *   add -A would take them): a commit could take any of these;
+ * - for a push, the commits it sends that no remote-tracking branch has (HEAD's, or its refspecs' sources).
  * Only added lines are searched: a credential taken out isn't one going out. git itself runs none of the programs the
  * repository names (SAFE, noFilters). A guard against mistakes, not a sandbox: a commit or push made by a script, an
  * alias or another program, or in a repository the same line creates, isn't seen.
@@ -248,13 +248,16 @@ export async function goingOut(command: string, cwd: string, root: string, find:
   for (const top of tops) {
     const more = await noFilters(top, signal);
     const head = await git(["rev-parse", "--verify", "-q", "HEAD"], top, signal, more);
-    // Staged or not, against HEAD; with no commit yet, what is staged, and what isn't.
-    for (const args of head ? [[...diff, "HEAD"]] : [[...diff, "--cached"], diff]) {
-      const out = await git(args, top, signal, more);
-      if (out) check(top, addedLines(out));
+    // What a commit could take: staged or not, against HEAD (with no commit yet, what is staged, and what isn't), and
+    // the files git would add. A push alone sends commits only.
+    if (commit) {
+      for (const args of head ? [[...diff, "HEAD"]] : [[...diff, "--cached"], diff]) {
+        const out = await git(args, top, signal, more);
+        if (out) check(top, addedLines(out));
+      }
+      const untracked = await git(["ls-files", "--others", "--exclude-standard", "-z"], top, signal, more);
+      if (untracked) check(top, untrackedLines(top, untracked));
     }
-    const untracked = await git(["ls-files", "--others", "--exclude-standard", "-z"], top, signal, more);
-    if (untracked) check(top, untrackedLines(top, untracked));
     if (push?.length && head) {
       const log = await git(["log", ...push, "--not", "--remotes", `--max-count=${MAX_COMMITS}`, "-p", ...diff.slice(1), "--format=%x00%h"], top, signal, more);
       for (const part of (log ?? "").split("\u0000").slice(1)) {
