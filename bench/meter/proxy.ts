@@ -93,7 +93,11 @@ function readKey(u: Upstream, name: string): string {
     throw new Error(`upstream ${name} has neither a keyFile nor a credential`);
   }
   const mode = statSync(path).mode & 0o777;
-  if (mode & 0o077) throw new Error(`upstream ${name}'s key file can be read by others (mode ${mode.toString(8)}): it must be 600 or 400`);
+  // systemd may hand a credential over with an ACL for the service's user, which reads as group bits (0440). That is
+  // systemd's doing, in a folder only the service sees, so group bits pass there; others' bits never do.
+  if (mode & (u.credential ? 0o007 : 0o077)) {
+    throw new Error(`upstream ${name}'s key file can be read by others (mode ${mode.toString(8)}): it must be ${u.credential ? "readable by no one but the service" : "600 or 400"}`);
+  }
   return loadKey(`upstream ${name}'s key file`, readFileSync(path, "utf8"));
 }
 

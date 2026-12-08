@@ -17,7 +17,7 @@
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -189,6 +189,28 @@ describe("the metering proxy", () => {
     const config: MeterConfig = { listen: [], control: join(dir.path, "h.sock"), stateDir: join(dir.path, "h-state"), dayCapUsd: 1, upstreams: { deep: deep("http://127.0.0.1:9") }, hardened: true };
     writeFileSync(configFile, JSON.stringify(config));
     assert.throws(() => new Meter(config, { configPath: configFile }), /must be root's and writable by no one else/);
+  });
+
+  it("N5: takes a key systemd hands over with group read (its ACL), but never one others can read", () => {
+    const creds = join(dir.path, "creds");
+    mkdirSync(creds, { recursive: true });
+    const saved = process.env.CREDENTIALS_DIRECTORY;
+    process.env.CREDENTIALS_DIRECTORY = creds;
+    try {
+      const credential = (name: string, mode: number): MeterConfig => {
+        const p = join(creds, name);
+        writeFileSync(p, KEY);
+        chmodSync(p, mode);
+        return { listen: [], control: join(dir.path, `c-${name}.sock`), stateDir: join(dir.path, `c-${name}-state`), dayCapUsd: 1, upstreams: { deep: { baseUrl: "http://127.0.0.1:9", format: "openai", credential: name, models: ["deepseek-flash"] } } };
+      };
+      assert.doesNotThrow(() => new Meter(credential("acl", 0o440)));
+      assert.throws(() => new Meter(credential("world", 0o444)), /can be read by others/);
+      // A key file of its own, outside systemd, is still its owner's alone.
+      assert.throws(() => new Meter({ ...credential("own", 0o400), upstreams: { deep: deep("http://127.0.0.1:9", keyFile("kgroup", KEY, 0o440)) } }), /can be read by others/);
+    } finally {
+      if (saved === undefined) delete process.env.CREDENTIALS_DIRECTORY;
+      else process.env.CREDENTIALS_DIRECTORY = saved;
+    }
   });
 
   it("5: refuses to start with a sign-in token for a key", () => {
