@@ -71,6 +71,9 @@ const TABLE: Row[] = [
   { match: /deepseek-chat/, contextWindow: 128_000, maxOutputTokens: 8_192 },
   { match: /deepseek-reasoner/, contextWindow: 128_000, maxOutputTokens: 64_000 },
   { match: /deepseek/, contextWindow: 128_000, maxOutputTokens: 32_000 },
+  // Gemini 4 Neon (Google's Gemini API pricing and models pages, read 2026-12-08): the standard paid tier, thinking billed
+  // as output, implicit caching only; a 1M context, 64K out ("64K / 1M" with long decode). Not on the free tier.
+  { match: /gemini-4-neon/, contextWindow: 1_000_000, maxOutputTokens: 64_000, price: { input: 3, output: 15, cacheRead: 0.15 } },
   { match: /kimi-k2|moonshot.*k2/, contextWindow: 256_000, maxOutputTokens: 32_000, price: { input: 0.6, output: 2.5, cacheRead: 0.15 } },
   { match: /kimi|moonshot/, contextWindow: 128_000, maxOutputTokens: 32_000 },
   { match: /qwen3?-coder/, contextWindow: 256_000, maxOutputTokens: 32_000 },
