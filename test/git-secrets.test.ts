@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { headlessPermissions } from "../src/headless.ts";
@@ -163,6 +163,50 @@ describe("the credential check before a commit or a push", () => {
     assert.equal(yes.isError, false, yes.content);
     assert.equal(git(r, "rev-list", "--count", "HEAD"), "2", "allowed: committed");
     assert.equal(asked.length, 2, "asked once each time, not again as a plain command");
+  });
+
+  it("runs none of the programs a repository's config or attributes name: diff drivers, filters, fsmonitor, an external diff", async () => {
+    const remote = join(dir.path, "remote3.git");
+    execFileSync("git", ["init", "-q", "--bare", remote]);
+    const r = repo("configured");
+    git(r, "remote", "add", "origin", remote);
+    git(r, "push", "-q", "origin", "HEAD:main");
+    writeFileSync(join(r, ".gitattributes"), "*.txt diff=probe filter=probe\n*.cfg filter=proc\n");
+    writeFileSync(join(r, "notes.txt"), "plain\n");
+    writeFileSync(join(r, "app.cfg"), "a = 1\n");
+    git(r, "add", ".gitattributes", "notes.txt", "app.cfg");
+    git(r, "commit", "-qm", "attributes");
+    writeFileSync(join(r, "ci.yml"), `token: ${FAKE.github}\n`);
+    git(r, "add", "ci.yml");
+    git(r, "commit", "-qm", "ci");
+    writeFileSync(join(r, "notes.txt"), `plain\nkey ${KNOWN}\n`);
+    writeFileSync(join(r, "app.cfg"), "a = 2\n");
+    // Only now the programs, so that a mark can only come from the check's own git calls: each marks it ran.
+    const marks = join(dir.path, "configured-marks");
+    const scripts = join(dir.path, "configured-scripts");
+    mkdirSync(marks);
+    mkdirSync(scripts);
+    const program = (name: string, rest: string): string => {
+      const path = join(scripts, name);
+      writeFileSync(path, `#!/bin/sh\ntouch '${join(marks, name)}'\n${rest}\n`);
+      chmodSync(path, 0o755);
+      return path;
+    };
+    git(r, "config", "diff.probe.textconv", program("textconv", 'cat "$1"'));
+    git(r, "config", "diff.probe.command", program("diff-command", "exit 0"));
+    git(r, "config", "diff.external", program("external", "exit 0"));
+    git(r, "config", "filter.probe.clean", program("clean", "cat"));
+    git(r, "config", "filter.probe.smudge", program("smudge", "cat"));
+    git(r, "config", "filter.probe.required", "true");
+    git(r, "config", "filter.proc.process", program("process", "exit 1"));
+    git(r, "config", "core.fsmonitor", program("fsmonitor", "exit 1"));
+    const commit = await bash("git add -A && git commit -qm more", r);
+    assert.equal(commit.errorKind, "secret", commit.content);
+    assert.match(commit.content, /\n- notes\.txt:2: a key from the environment\n/, "found in the file as it is, its filter not run");
+    const push = await bash("git push -q origin HEAD:main", r);
+    assert.equal(push.errorKind, "secret", push.content);
+    assert.match(push.content, /\n- ci\.yml:1 \(commit [0-9a-f]+\): GitHub token\n/);
+    assert.deepEqual(readdirSync(marks), [], "no program the repository names ran");
   });
 
   it("refuses in a headless run, where there is no one to ask", async () => {

@@ -5,9 +5,9 @@
  * - the changes since HEAD, staged or not, and the files git doesn't ignore and doesn't track yet (git add -A would
  *   take them): a commit could take any of these;
  * - for a push, also the commits it sends that no remote-tracking branch has (HEAD's, or its refspecs' sources).
- * Only added lines are searched: a credential taken out isn't one going out. A guard against mistakes, not a sandbox:
- * a commit or push made by a script, an alias or another program, or in a repository the same line creates, isn't
- * seen.
+ * Only added lines are searched: a credential taken out isn't one going out. git itself runs none of the programs the
+ * repository names (SAFE, noFilters). A guard against mistakes, not a sandbox: a commit or push made by a script, an
+ * alias or another program, or in a repository the same line creates, isn't seen.
  */
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
@@ -97,12 +97,19 @@ function gitEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-/** git's output in `cwd`, at most `limit` bytes of it; null when it fails or doesn't finish. */
-function git(args: string[], cwd: string, signal: AbortSignal, limit = MAX_DIFF_BYTES): Promise<string | null> {
+/**
+ * Settings for every call, over the repository's own: no program it names runs. No fsmonitor, no hooks, no external
+ * diff, no signature check (gpg.program) in a log; with diff and log, --no-ext-diff and --no-textconv keep its diff
+ * drivers off, and --ignore-submodules=all keeps git out of submodules, whose settings these don't reach.
+ */
+const SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.external=", "-c", "log.showSignature=false", "-c", "core.quotePath=false"];
+
+/** git's output in `cwd`, at most `limit` bytes of it; null when it fails or doesn't finish. `more`: more settings. */
+function git(args: string[], cwd: string, signal: AbortSignal, more: readonly string[] = [], limit = MAX_DIFF_BYTES): Promise<string | null> {
   return new Promise((done) => {
     let child;
     try {
-      child = spawn("git", ["-c", "core.quotePath=false", "--no-pager", ...args], { cwd, env: gitEnv(), stdio: ["ignore", "pipe", "ignore"], signal, timeout: GIT_TIMEOUT_MS });
+      child = spawn("git", [...SAFE, ...more, "--no-pager", ...args], { cwd, env: gitEnv(), stdio: ["ignore", "pipe", "ignore"], signal, timeout: GIT_TIMEOUT_MS });
     } catch {
       done(null);
       return;
@@ -124,6 +131,21 @@ function git(args: string[], cwd: string, signal: AbortSignal, limit = MAX_DIFF_
     child.on("error", () => done(null));
     child.on("close", (code) => done(cut || code === 0 ? Buffer.concat(chunks).toString("utf8") : null));
   });
+}
+
+/**
+ * Settings that turn off each filter driver the repository's config names (a .gitattributes filter=: git-lfs, a
+ * clean or smudge command, a long-running process), which a diff of the working tree would otherwise run: the file is
+ * read as it is (cat), and a failure isn't fatal.
+ */
+async function noFilters(top: string, signal: AbortSignal): Promise<string[]> {
+  const names = await git(["config", "--null", "--name-only", "--get-regexp", "^filter\\."], top, signal);
+  const drivers = new Set<string>();
+  for (const key of (names ?? "").split("\u0000")) {
+    const m = /^filter\.(.+)\.(clean|smudge|process|required)$/s.exec(key);
+    if (m && !/[\n=]/.test(m[1]!)) drivers.add(m[1]!);
+  }
+  return [...drivers].flatMap((d) => ["-c", `filter.${d}.clean=cat`, "-c", `filter.${d}.smudge=cat`, "-c", `filter.${d}.process=`, "-c", `filter.${d}.required=false`]);
 }
 
 interface Line {
@@ -222,18 +244,19 @@ export async function goingOut(command: string, cwd: string, root: string, find:
       }
     }
   };
-  const diff = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "-U0"];
+  const diff = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--no-renames", "-U0"];
   for (const top of tops) {
-    const head = await git(["rev-parse", "--verify", "-q", "HEAD"], top, signal);
+    const more = await noFilters(top, signal);
+    const head = await git(["rev-parse", "--verify", "-q", "HEAD"], top, signal, more);
     // Staged or not, against HEAD; with no commit yet, what is staged, and what isn't.
     for (const args of head ? [[...diff, "HEAD"]] : [[...diff, "--cached"], diff]) {
-      const out = await git(args, top, signal);
+      const out = await git(args, top, signal, more);
       if (out) check(top, addedLines(out));
     }
-    const untracked = await git(["ls-files", "--others", "--exclude-standard", "-z"], top, signal);
+    const untracked = await git(["ls-files", "--others", "--exclude-standard", "-z"], top, signal, more);
     if (untracked) check(top, untrackedLines(top, untracked));
     if (push?.length && head) {
-      const log = await git(["log", ...push, "--not", "--remotes", `--max-count=${MAX_COMMITS}`, "-p", ...diff.slice(1), "--format=%x00%h"], top, signal);
+      const log = await git(["log", ...push, "--not", "--remotes", `--max-count=${MAX_COMMITS}`, "-p", ...diff.slice(1), "--format=%x00%h"], top, signal, more);
       for (const part of (log ?? "").split("\u0000").slice(1)) {
         const end = part.indexOf("\n");
         if (end > 0) check(top, addedLines(part.slice(end + 1), part.slice(0, end)));

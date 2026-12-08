@@ -167,6 +167,9 @@ too, in the folder the command line moves to with `cd` or `git -C`.
   - for a push, the commits it sends that no remote-tracking branch has.
 
   Only added lines count: a credential being taken out isn't going out.
+- **What the check itself runs:** its own git calls run none of the programs the repository's config or attributes
+  name. That covers filters (git-lfs's included, so a file is read as it is), diff drivers and textconv, an external
+  diff, fsmonitor, hooks and signature checks. Submodules are left out.
 - **What happens:**
   - **A headless run refuses** such a command. The model is told the file, the line, the commit and the kind, never
     the value, and how to take it out. `tool_errors_by` counts it as `bash:secret`.
