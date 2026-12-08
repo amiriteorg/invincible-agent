@@ -319,6 +319,17 @@ describe("the command line", () => {
     assert.match(blank.warnings.join("\n"), /INVINCIBLE_AGENT_API_KEY/, "the warning names it");
   });
 
+  it("for ACP, records a model or base URL that isn't set instead of failing, and leaves the model's own checks till one is", () => {
+    const acp = { allowUnset: true };
+    assert.deepEqual(resolveConfig({}, {}, acp).unset, ["INVINCIBLE_AGENT_MODEL"], "no model: the URL it needs isn't known yet");
+    assert.deepEqual(resolveConfig({ model: "deepseek-flash" }, {}, acp).unset, ["INVINCIBLE_AGENT_BASE_URL"]);
+    assert.deepEqual(resolveConfig({ model: "claude-opus-5-5" }, {}, acp).unset, []);
+    assert.doesNotThrow(() => resolveConfig({ "max-budget-usd": "1" }, {}, acp), "a price waits for the model");
+    assert.throws(() => resolveConfig({ "max-budget-usd": "0" }, {}, acp), /--max-budget-usd must be a number above 0/, "a wrong value still fails");
+    assert.throws(() => resolveConfig({}, {}), /No model/, "a headless run still fails at once");
+  });
+
+
   const built = join(ROOT, "dist", "cli.js");
   it("runs from the built JavaScript too (the published bin)", { skip: existsSync(built) ? false : "dist/ isn't built: run npm run build" }, () => {
     const run = spawnSync(process.execPath, [built, "--version"], { encoding: "utf8", env: testEnv() });
