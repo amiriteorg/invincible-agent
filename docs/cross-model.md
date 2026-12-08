@@ -95,6 +95,19 @@ that table yet. Its price goes in from Google's price page before its first run,
 
 **Cost of the traps.** 13 traps × 3 runs cost an estimated $0.2 on deepseek-flash and $8 on Opus 5.5.
 
+**Slots: a lesson from the TB2 repeats.** A run fills the host's 4 task slots only when its jobs × per-job
+concurrency comes to 4 or more.
+- **What happened:** the 8 Dec repeats run three harnesses side by side (`compare.sh --side-by-side`) at the
+  default `--per-job 1`, so one slot sits idle all run.
+- **What it cost:** run 1 did about 18 trials an hour (50 in its first 2 h 43 min, CI holds included). At that
+  pace, each run takes about a third longer than it would on four slots. That is an estimate, and it assumes
+  the host and the API keep up.
+- **Why it stays:** it was caught during run 1, and runs 2 and 3 keep it anyway. The repeats measure the
+  harnesses' spread under one set of conditions, and a load change between runs would confound that.
+- **For the subset runs:** settle the slots before the first run. Use one job at `--concurrency 4`, or three
+  jobs side by side at `--per-job 2`; the slot gate still caps that at 4 and hands slots out first come, first
+  served. Then keep the setting for every run of the study.
+
 ### A3. Failure taxonomy
 
 Each class has a detector over IA's events and transcript, reported as a rate per 100 tool calls and per task:
