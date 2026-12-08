@@ -29,6 +29,8 @@ export interface Counters {
   edits_with_patch: number;
   edits_with_diff: number;
   edits_with_patch_in_bash: number;
+  /** Files an edit left not parsing (the syntax check after write, edit and apply_patch), one for each time said. */
+  syntax_errors_after_edit: number;
   /** Argument names or values repaired. */
   args_repaired: number;
   unknown_tools: number;
@@ -72,6 +74,7 @@ export const newCounters = (): Counters => ({
   edits_with_patch: 0,
   edits_with_diff: 0,
   edits_with_patch_in_bash: 0,
+  syntax_errors_after_edit: 0,
   args_repaired: 0,
   unknown_tools: 0,
   bad_json: 0,
