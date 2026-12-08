@@ -152,6 +152,17 @@ export function gateFailed(failed: readonly string[], unchecked: readonly string
 export const SUMMARY_SYSTEM =
   "You summarize the work of an AI coding agent so that it can continue with a fresh context. You are precise and factual, and you keep every detail the agent needs to continue: exact names, paths, commands, errors.";
 
+/** What a summary for compaction holds. */
+const SUMMARY_POINTS = `1. The task: what was asked, with every requirement and every exact name, path and format.
+2. The plan and where it stands: what is done and checked, what remains.
+3. What was learned: the project's layout, how to build, run and test it, where the relevant code is.
+4. The files created or changed, and what changed in each.
+5. The commands that matter and their results; the latest errors or test failures, quoted exactly.
+6. Decisions made, and approaches that failed (so they are not repeated).
+7. The immediate next step.`;
+
+const summaryFocus = (focus: string): string => (focus ? `The user asked for this summary, and for it to keep above all: ${focus}\n` : "");
+
 /** The summarizer's request; `focus` is what the user asked it to keep, when they asked for the compaction (/compact). */
 export function summaryRequest(transcript: string, focus = ""): string {
   return `Here is the transcript of an AI coding agent's work so far:
@@ -161,14 +172,18 @@ ${transcript}
 </transcript>
 
 Write a summary that lets the agent continue the task without the transcript. Include:
-1. The task: what was asked, with every requirement and every exact name, path and format.
-2. The plan and where it stands: what is done and checked, what remains.
-3. What was learned: the project's layout, how to build, run and test it, where the relevant code is.
-4. The files created or changed, and what changed in each.
-5. The commands that matter and their results; the latest errors or test failures, quoted exactly.
-6. Decisions made, and approaches that failed (so they are not repeated).
-7. The immediate next step.
-${focus ? `The user asked for this summary, and for it to keep above all: ${focus}\n` : ""}Write plain text, at most 1,500 words. Don't call tools.`;
+${SUMMARY_POINTS}
+${summaryFocus(focus)}Write plain text, at most 1,500 words. Don't call tools.`;
+}
+
+/**
+ * The same summary, asked for at the end of the conversation itself: the request is the one before it, as it was
+ * sent, plus this, so the endpoint's cache of that prefix serves it.
+ */
+export function summaryAsk(focus = ""): string {
+  return `The conversation so far is about to be compacted: it will be replaced by your summary, with the latest turns kept as they are. Write a summary that lets you continue the task without it. Include:
+${SUMMARY_POINTS}
+${summaryFocus(focus)}Write plain text, at most 1,500 words. Don't call tools: reply with the summary only.`;
 }
 
 /** /init's request: an AGENTS.md for the repository, from what the agent finds in it; `input` is what the user added. */

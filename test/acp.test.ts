@@ -1037,15 +1037,20 @@ describe("ACP", () => {
         assert.equal(userText(req).at(-1), "/initialize the database", "not one of the commands: sent as it is");
         return { text: "Initialized." };
       },
-      // The first /compact: its summary fails.
+      // The first /compact: its summary fails, on the cached prefix and then in a summarizer's request.
+      { status: 400, body: JSON.stringify({ error: { message: "summary refused (fake)" } }) },
       { status: 400, body: JSON.stringify({ error: { message: "summary refused (fake)" } }) },
       (req) => {
-        assert.equal(req.body.tools, undefined, "the summary's request has no tools");
-        const [system, user] = openAIMessages(req);
-        assert.equal(system!.content, SUMMARY_SYSTEM);
-        assert.match(String(user!.content), /One bug, in a\.ts\./, "what came before the last reply is summarized");
-        assert.doesNotMatch(String(user!.content), /Initialized\./, "the last reply isn't: it is kept");
-        assert.match(String(user!.content), /keep the file names/, "and the summary keeps what the user asked");
+        // The second, on the cached prefix: the conversation before the last reply as it was sent, then the ask.
+        assert.ok(Array.isArray(req.body.tools) && req.body.tools.length > 0, "the tools, as every request of the conversation has them");
+        const messages = openAIMessages(req);
+        assert.notEqual(messages[0]!.content, SUMMARY_SYSTEM, "the conversation's own system prompt");
+        const users = userText(req);
+        assert.match(users[0]!, /^Review /);
+        assert.equal(users[1], "/initialize the database");
+        assert.ok(messages.some((m) => m.role === "assistant" && m.content === "One bug, in a.ts."), "what came before the last reply is summarized");
+        assert.ok(!messages.some((m) => m.content === "Initialized."), "the last reply isn't: it is kept");
+        assert.match(users.at(-1)!, /^The conversation so far is about to be compacted[\s\S]*keep the file names/, "and the summary keeps what the user asked");
         return { text: "SUMMARY: a review found one bug, in a.ts.", usage: { input: 90_000, output: 100 } };
       },
       (req) => {

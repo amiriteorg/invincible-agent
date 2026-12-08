@@ -437,6 +437,11 @@ What it does about the ways open models fail, each counted in `counters`:
   40,000 for other tools); the whole output is then kept in a file in the session's scratch folder, which the message
   names and the file tools read without asking. Near the window, old outputs are dropped, then the model summarizes the
   older turns (the task, the plan, decisions, files, the last errors).
+  - **How the summary is asked for:** at the end of the conversation itself, as the request before sent it (with the
+    old outputs still in it), so the endpoint's cache of that prefix serves most of the request.
+  - **When it can't be:** the conversation no longer fits, the spend ceiling is too close, or the model calls a tool
+    or fails there. Then a separate request summarizes the older turns, each cut to fit.
+  - **An earlier summary** is never cut.
 - **The shell:** each command runs in its own process group with its output in a file, so a timeout kills everything
   it started while the shell's state (directory, variables, functions, aliases) carries on; no command can wait on
   input, a pager or an editor; a command that floods its output is stopped before it fills the disk. A command that

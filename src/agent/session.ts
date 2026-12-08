@@ -20,11 +20,11 @@ import { fail, newWorkState, type FileAccess, type PermissionGate, type PlanItem
 import { extractTextToolCalls } from "../util/textcalls.ts";
 import { formatDuration, formatInt, formatUsd, plural, preview, truncateMiddle } from "../util/text.ts";
 import { missingPaths } from "./task-paths.ts";
-import { dropOldImages, historyChars, isGarbled, keepFrom, pruneToolResults, renderTranscript, TokenEstimator } from "./context.ts";
+import { COMPACTED, dropOldImages, historyChars, isGarbled, keepFrom, pruneToolResults, renderTranscript, TokenEstimator } from "./context.ts";
 import { newCounters, type CheckSummary, type Counters, type EventSink, type RunStatus, type UsageTotals } from "./events.ts";
 import { isUnifiedDiff, patchInCommand } from "../tools/patch-apply.ts";
 import { replayedReasoningChars } from "../providers/openai.ts";
-import { gateFailed, gateRequest, gateStale, GATE_NO_VERIFY, SUMMARY_SYSTEM, summaryRequest, systemPrompt } from "./prompt.ts";
+import { gateFailed, gateRequest, gateStale, GATE_NO_VERIFY, SUMMARY_SYSTEM, summaryAsk, summaryRequest, systemPrompt } from "./prompt.ts";
 import type { ProjectInstructions } from "./instructions.ts";
 
 export interface SessionOptions {
@@ -883,6 +883,8 @@ export class AgentSession {
     const budget = Math.max(8_000, this.options.contextWindow - this.options.reserveTokens);
     const before = this.estimatedTokens();
     if (!force && before <= budget * 0.8) return null;
+    // The history as the request before sent it, and what came since: a summary asked of it reuses the cached prefix.
+    const sent = this.messages.slice();
     const pruned = pruneToolResults(this.messages, 6);
     if (pruned.pruned) this.historyEdited();
     const afterPrune = this.estimatedTokens();
@@ -895,20 +897,30 @@ export class AgentSession {
     let start = keepFrom(this.messages, keepChars);
     const older = start === -1 ? this.messages.slice(0) : this.messages.slice(0, start);
     if (start === -1) start = this.messages.length;
-    const content = this.summaryContent(older, budget);
-    const stop = this.budgetStop(this.estimator.tokens(SUMMARY_SYSTEM.length + content.length));
-    if (stop) return stop;
     let summary: string | null = null;
-    try {
-      summary = await this.summarize(content, signal);
-    } catch (error) {
+    // First on the cached prefix, while the history as sent still fits a request and its worst case the spend ceiling.
+    const ask = summaryAsk();
+    const inPlace = this.requestTokens(sent) + this.estimator.tokens(ask.length);
+    if (!force && inPlace <= budget && !this.budgetStop(inPlace)) {
+      summary = await this.summarizeInPlace(sent, ask, signal);
       if (signal.aborted) return null;
-      this.notice("compaction_failed", `The summary for compaction failed (${preview((error as Error).message, 200)}): dropping older turns instead.`);
+    }
+    // Else, or when the model gave no summary there: a summarizer's request of the older turns, cut to fit.
+    if (summary === null) {
+      const content = this.summaryContent(older, budget);
+      const stop = this.budgetStop(this.estimator.tokens(SUMMARY_SYSTEM.length + content.length));
+      if (stop) return stop;
+      try {
+        summary = await this.summarize(content, signal);
+      } catch (error) {
+        if (signal.aborted) return null;
+        this.notice("compaction_failed", `The summary for compaction failed (${preview((error as Error).message, 200)}): dropping older turns instead.`);
+      }
     }
     this.replaceBefore(
       start,
       summary,
-      "[The conversation so far was compacted to stay within the model's context window.]",
+      `${COMPACTED} to stay within the model's context window.]`,
       start < this.messages.length ? "The latest turns follow. Continue the task from where it stands." : "Continue the task from where it stands.",
     );
     this.counters.compactions++;
@@ -931,16 +943,33 @@ export class AgentSession {
     try {
       const before = this.estimatedTokens();
       const older = this.messages.slice(0, last);
-      const content = this.summaryContent(older, Math.max(8_000, this.options.contextWindow - this.options.reserveTokens), focus);
+      const budget = Math.max(8_000, this.options.contextWindow - this.options.reserveTokens);
       // Under a spend ceiling (`budgetLeft`, what is left of it): not a summary that could cost more.
-      if (budgetLeft !== undefined) {
-        const worst = this.worstCost(this.estimator.tokens(SUMMARY_SYSTEM.length + content.length));
-        if (worst === null) throw new Error("the summary's cost can't be known, so the spend ceiling can't be held");
-        if (worst > budgetLeft) throw new Error(`the summary could cost up to ${formatUsd(worst)}, more than the ${formatUsd(Math.max(0, budgetLeft))} left under the spend ceiling`);
+      const within = (tokens: number): boolean => {
+        if (budgetLeft === undefined) return true;
+        const worst = this.worstCost(tokens);
+        return worst !== null && worst <= budgetLeft;
+      };
+      let summary: string | null = null;
+      // First on the cached prefix (the conversation up to the last reply, as sent), when it fits.
+      const ask = summaryAsk(focus);
+      const inPlace = this.requestTokens(older) + this.estimator.tokens(ask.length);
+      if (inPlace <= budget && within(inPlace)) {
+        summary = await this.summarizeInPlace(older, ask, signal);
+        if (signal.aborted) throw new Error("cancelled");
       }
-      const summary = await this.summarize(content, signal);
+      if (summary === null) {
+        const content = this.summaryContent(older, budget, focus);
+        const tokens = this.estimator.tokens(SUMMARY_SYSTEM.length + content.length);
+        if (budgetLeft !== undefined && !within(tokens)) {
+          const worst = this.worstCost(tokens);
+          if (worst === null) throw new Error("the summary's cost can't be known, so the spend ceiling can't be held");
+          throw new Error(`the summary could cost up to ${formatUsd(worst)}, more than the ${formatUsd(Math.max(0, budgetLeft))} left under the spend ceiling`);
+        }
+        summary = await this.summarize(content, signal);
+      }
       if (!summary) throw new Error("the model's summary was empty");
-      this.replaceBefore(last, summary, "[The conversation so far was compacted at the user's request.]", "Your last reply follows, then the user's next request.");
+      this.replaceBefore(last, summary, `${COMPACTED} at the user's request.]`, "Your last reply follows, then the user's next request.");
       return { before, after: this.estimatedTokens(), summarized: older.length };
     } finally {
       this.running = false;
@@ -950,6 +979,26 @@ export class AgentSession {
   /** The summarizer's request for `older`: their transcript, within the budget, and what the user asked it to keep. */
   private summaryContent(older: readonly ChatMessage[], budget: number, focus = ""): string {
     return summaryRequest(renderTranscript(older, this.estimator.chars(Math.min(budget * 0.6, 200_000))), focus);
+  }
+
+  /** A request's prompt, estimated: the system prompt, the tools, and `messages`. */
+  private requestTokens(messages: readonly ChatMessage[]): number {
+    return this.estimator.tokens(this.fixedChars + historyChars(messages));
+  }
+
+  /**
+   * The model's summary, asked for at the end of the conversation itself: the system prompt, tools and `messages` of
+   * the requests before, as they were sent, then `ask`, so the endpoint's cache of that prefix serves it. Its cost is
+   * counted with the others. Null when the model calls a tool or gives no text instead, or the request fails.
+   */
+  private async summarizeInPlace(messages: readonly ChatMessage[], ask: string, signal: AbortSignal): Promise<string | null> {
+    try {
+      const response = await this.options.provider.complete({ system: this.system, messages: [...messages, { role: "user", content: ask }], tools: this.specs, signal }, {});
+      this.recordUsage(response.usage);
+      return response.toolCalls.length ? null : response.text.trim() || null;
+    } catch {
+      return null;
+    }
   }
 
   /** The model's summary, from the summarizer's request (its cost counted with the others); null if it gave none. */
