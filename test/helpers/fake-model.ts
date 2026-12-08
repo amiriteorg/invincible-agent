@@ -18,7 +18,11 @@ export interface FakeTurn {
   toolCalls?: FakeCall[];
   /** The finish (OpenAI) or stop (Anthropic) reason; by default tool_calls/tool_use when there are calls, else stop/end_turn. */
   finish?: string;
-  usage?: { input: number; output: number; cached?: number };
+  /**
+   * null: an OpenAI stream that sends no usage. Reasoning is a part of output (OpenAI streams only); written, tokens
+   * written to the cache (Anthropic only).
+   */
+  usage?: { input: number; output: number; cached?: number; reasoning?: number; written?: number } | null;
   /** An error response instead of a stream. */
   status?: number;
   headers?: Record<string, string>;
@@ -81,8 +85,11 @@ function openAIEvents(turn: FakeTurn, n: number): string[] {
   });
   const finish = turn.finish ?? (turn.toolCalls?.length ? "tool_calls" : "stop");
   events.push(chunk({}, finish));
-  const u = turn.usage ?? { input: 1000, output: 50 };
-  events.push(JSON.stringify({ id, object: "chat.completion.chunk", choices: [], usage: { prompt_tokens: u.input, completion_tokens: u.output, prompt_tokens_details: { cached_tokens: u.cached ?? 0 } } }));
+  if (turn.usage !== null) {
+    const u = turn.usage ?? { input: 1000, output: 50 };
+    const reasoning = u.reasoning ? { completion_tokens_details: { reasoning_tokens: u.reasoning } } : {};
+    events.push(JSON.stringify({ id, object: "chat.completion.chunk", choices: [], usage: { prompt_tokens: u.input, completion_tokens: u.output, prompt_tokens_details: { cached_tokens: u.cached ?? 0 }, ...reasoning } }));
+  }
   events.push("[DONE]");
   return events.map((e) => `data: ${e}\n\n`);
 }
@@ -116,7 +123,7 @@ function anthropicEvents(turn: FakeTurn, n: number): string[] {
     "message_start",
     {
       type: "message_start",
-      message: { id: `msg_${n}`, type: "message", role: "assistant", model: "fake", content: [], stop_reason: null, usage: { input_tokens: u.input, output_tokens: 1, cache_read_input_tokens: u.cached ?? 0, cache_creation_input_tokens: 0 } },
+      message: { id: `msg_${n}`, type: "message", role: "assistant", model: "fake", content: [], stop_reason: null, usage: { input_tokens: u.input, output_tokens: 1, cache_read_input_tokens: u.cached ?? 0, cache_creation_input_tokens: u.written ?? 0 } },
     },
   ]);
   let index = 0;

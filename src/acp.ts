@@ -235,6 +235,30 @@ function budgetFrom(meta: unknown): number | undefined {
   return value;
 }
 
+/** ACP's usage for a prompt turn (unstable in the protocol): input counts cache reads and writes, output reasoning. */
+interface TurnUsage {
+  totalTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  thoughtTokens: number;
+  cachedReadTokens: number;
+  cachedWriteTokens: number;
+}
+
+/** A prompt's model requests, added up as ACP's usage for its turn. */
+function turnUsage(requests: readonly RequestUsage[]): TurnUsage {
+  const u = { totalTokens: 0, inputTokens: 0, outputTokens: 0, thoughtTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0 };
+  for (const r of requests) {
+    u.inputTokens += r.input_tokens + r.cache_read_tokens + r.cache_write_tokens;
+    u.outputTokens += r.output_tokens;
+    u.thoughtTokens += r.reasoning_tokens;
+    u.cachedReadTokens += r.cache_read_tokens;
+    u.cachedWriteTokens += r.cache_write_tokens;
+  }
+  u.totalTokens = u.inputTokens + u.outputTokens;
+  return u;
+}
+
 function stopReason(status: string): StopReason {
   switch (status) {
     case "done":
@@ -802,6 +826,12 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       const s = sessions.get(params.sessionId);
       if (!s) throw RequestError.sessionNotFound(params.sessionId);
       if (s.agent.busy) throw RequestError.invalidRequest(undefined, "a prompt is already running in this session");
+      // The reply gives the tokens of the requests the prompt makes; none when one's usage wasn't given, rather than a
+      // count short of it.
+      const requestsBefore = s.usage.requests?.length ?? 0;
+      const uncountedBefore = s.agent.uncountedRequests;
+      const reply = (stop: StopReason): { stopReason: StopReason; usage?: TurnUsage } =>
+        s.agent.uncountedRequests > uncountedBefore ? { stopReason: stop } : { stopReason: stop, usage: turnUsage((s.usage.requests ?? []).slice(requestsBefore)) };
       // A prompt may set the session's spend ceiling anew (raise it, say, after a prompt that stopped at it).
       const cap = budgetFrom(params._meta);
       if (cap !== undefined) s.maxBudgetUsd = cap;
@@ -813,7 +843,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       const command = slashCommand(params.prompt);
       if (command?.name === "compact") {
         for (const block of params.prompt) remember(s, { sessionUpdate: "user_message_chunk", content: block });
-        return compactNow(s, command.input);
+        return reply((await compactNow(s, command.input)).stopReason);
       }
       // /init and /review: the client is shown what the user typed, and the model is given the request in full.
       const blocks = command ? [{ type: "text" as const, text: COMMAND_REQUESTS[command.name]!(command.input) }, ...params.prompt.slice(1)] : params.prompt;
@@ -821,7 +851,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       // After a prompt cut off by the agent stopping, the model is told before the new request.
       const request = asked && s.interrupted ? `${INTERRUPTED}\n\n${asked}` : asked;
       if (asked) s.interrupted = false;
-      if (!request && !images.length) return { stopReason: "end_turn" };
+      if (!request && !images.length) return reply("end_turn");
       for (const block of params.prompt) remember(s, { sessionUpdate: "user_message_chunk", content: block });
       const controller = new AbortController();
       s.controller = controller;
@@ -842,7 +872,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
           send(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `\n\n[Stopped: the next model request could take this session past its spend ceiling (${formatUsd(s.maxBudgetUsd!)}); it has cost ${spent}.]` } });
         }
         await s.updates;
-        return { stopReason: stopReason(result.status) };
+        return reply(stopReason(result.status));
       } finally {
         s.controller = null;
         persist(s);

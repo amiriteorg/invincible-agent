@@ -793,6 +793,61 @@ describe("ACP", () => {
     }
   });
 
+  it("answers each prompt with the tokens its own model requests used, as ACP's usage; with none when a request's weren't given", async () => {
+    const work = join(dir.path, "turn-usage-work");
+    mkdirSync(work);
+    // USD per million tokens: input 1, output 2, cache reads 0.5.
+    const priced = { INVINCIBLE_AGENT_PRICE: "1,2,0.5" };
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "bash", arguments: { command: "true" } }], usage: { input: 1000, output: 100, cached: 400, reasoning: 30 } },
+      { text: "Done.", usage: { input: 3000, output: 50, cached: 1000 } },
+      { text: "Again.", usage: { input: 4000, output: 10, cached: 3000 } },
+      { text: "Uncounted.", usage: null },
+    ]);
+    try {
+      await withAgent(model, { env: priced }, async (agent, h) => {
+        const { sessionId } = await agent.request("session/new", { cwd: work, mcpServers: [] });
+        const ask = async (text: string) => (await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] })) as Record<string, unknown>;
+        type Usage = { inputTokens: number; outputTokens: number; cachedReadTokens: number; cachedWriteTokens: number };
+        const atPrice = (u: Usage): number => ((u.inputTokens - u.cachedReadTokens - u.cachedWriteTokens) * 1 + u.cachedReadTokens * 0.5 + u.outputTokens * 2) / 1e6;
+        const spent = (): number => (updatesOf(h, "usage_update").at(-1)?.cost as { amount: number } | undefined)?.amount ?? 0;
+        const near = (actual: number, expected: number, what: string): void => assert.ok(Math.abs(actual - expected) < 1e-12, `${what}: ${actual} is not ${expected}`);
+
+        const first = await ask("Run true.");
+        assert.deepEqual(
+          first,
+          { stopReason: "end_turn", usage: { totalTokens: 4150, inputTokens: 4000, outputTokens: 150, thoughtTokens: 30, cachedReadTokens: 1400, cachedWriteTokens: 0 } },
+          `input counts its cache reads and writes, output its reasoning, over both requests\n${h.stderr()}`,
+        );
+        near(atPrice(first.usage as Usage), spent(), "at the session's price, the turn's tokens cost what the session has");
+        const before = spent();
+        const second = await ask("Again.");
+        assert.deepEqual(second, { stopReason: "end_turn", usage: { totalTokens: 4010, inputTokens: 4000, outputTokens: 10, thoughtTokens: 0, cachedReadTokens: 3000, cachedWriteTokens: 0 } }, "the turn's own, not the session's");
+        near(atPrice(second.usage as Usage), spent() - before, "and what its cost grew by");
+        assert.deepEqual(await ask("Once more."), { stopReason: "end_turn" }, "a request whose usage wasn't given leaves the turn's unknown, not short");
+        if (model.errors.length) throw model.errors[0];
+      });
+    } finally {
+      await model.close();
+    }
+
+    // An endpoint that reports writing to its cache (Anthropic's): the writes count in input too.
+    const writer = await startFakeModel("anthropic", [{ text: "Cached.", usage: { input: 200, output: 20, cached: 300, written: 500 } }]);
+    try {
+      await withAgent(writer, { args: ["--provider", "anthropic"] }, async (agent, h) => {
+        const { sessionId } = await agent.request("session/new", { cwd: work, mcpServers: [] });
+        assert.deepEqual(
+          await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Cache it." }] }),
+          { stopReason: "end_turn", usage: { totalTokens: 1020, inputTokens: 1000, outputTokens: 20, thoughtTokens: 0, cachedReadTokens: 300, cachedWriteTokens: 500 } },
+          h.stderr(),
+        );
+        if (writer.errors.length) throw writer.errors[0];
+      });
+    } finally {
+      await writer.close();
+    }
+  });
+
   it("holds a spend ceiling per session, set in _meta or by --max-budget-usd: a prompt stops before a request that could cross it, and a later one can raise it", async () => {
     const work = join(dir.path, "acp-budget");
     mkdirSync(work);
