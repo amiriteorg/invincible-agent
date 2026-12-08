@@ -43,7 +43,8 @@ import {
   type StopReason,
   type ToolCallContent,
 } from "@agentclientprotocol/sdk";
-import { configForModel, hostKeyVar, localEndpoint, type AgentConfig, type PermissionMode } from "./config.ts";
+import { configForModel, currentKey, hostKeyVar, KNOWN_KEY_VARS, localEndpoint, type AgentConfig, type PermissionMode } from "./config.ts";
+import { readKeyFile } from "./providers/credentials.ts";
 import { Transcript, type AgentEvent, type EventSink } from "./agent/events.ts";
 import { AgentSession } from "./agent/session.ts";
 import { findInstructions } from "./agent/instructions.ts";
@@ -141,12 +142,16 @@ export const AUTH_METHODS: readonly AuthMethodSpec[] = [
 /**
  * What a sign-in method needs that the agent's environment doesn't give, by variable: a setting it started without
  * (its model, or the base URL the model needs), an env_var method's own variables, then the key for the agent's
- * endpoint (none for a server on this machine). Empty: ready.
+ * endpoint (none for a server on this machine). A key file, when one is given, is where the key comes from: it counts
+ * while it holds a key (whatever the endpoint), and a method's key variable isn't asked for. Empty: ready.
  */
-export function missingFor(method: AuthMethodSpec, config: Pick<AgentConfig, "apiKey" | "baseUrl" | "unset">, env: NodeJS.ProcessEnv): string[] {
+export function missingFor(method: AuthMethodSpec, config: Pick<AgentConfig, "apiKey" | "apiKeyFile" | "baseUrl" | "unset">, env: NodeJS.ProcessEnv): string[] {
   const settings = config.unset ?? [];
-  const own = method.type === "env_var" ? method.vars.map((v) => v.name).filter((name) => !env[name]?.trim() && !settings.includes(name)) : [];
+  const fileGivesKey = config.apiKeyFile ? "key" in readKeyFile(config.apiKeyFile) : null;
+  const asked = (name: string): boolean => !env[name]?.trim() && !settings.includes(name) && !(fileGivesKey !== null && KNOWN_KEY_VARS.includes(name));
+  const own = method.type === "env_var" ? method.vars.map((v) => v.name).filter(asked) : [];
   if (settings.length > 0 || own.length > 0) return [...settings, ...own];
+  if (fileGivesKey !== null) return fileGivesKey ? [] : ["INVINCIBLE_AGENT_API_KEY_FILE"];
   if (config.apiKey || localEndpoint(config.baseUrl)) return [];
   return [hostKeyVar(config.baseUrl) ?? "INVINCIBLE_AGENT_API_KEY"];
 }
@@ -700,7 +705,8 @@ export async function runAcp(config: AgentConfig): Promise<number> {
     }
     const { connections, notices } = await connectMcpServers(servers, cwd);
     for (const notice of notices) process.stderr.write(`invincible-agent: ${notice}\n`);
-    const shell = new ShellSession({ cwd, hideEnv: config.hiddenEnv, hideValues: config.apiKey ? [config.apiKey] : [], passEnv: config.passEnv });
+    const key = currentKey(config);
+    const shell = new ShellSession({ cwd, hideEnv: config.hiddenEnv, hideValues: key ? [key] : [], passEnv: config.passEnv });
     const builtIn = defaultTools({ defaultTimeoutS: config.bashTimeoutS });
     const tools = connections.length ? new ToolRegistry([...builtIn.tools, ...mcpTools(connections, new Set(builtIn.names))]) : builtIn;
     const s = {
@@ -725,6 +731,8 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       created: stored?.created ?? new Date().toISOString(),
     } as unknown as AcpSession;
     const serverInstructions = Object.fromEntries(connections.filter((c) => c.instructions).map((c) => [c.name, c.instructions!]));
+    // Read at each use: a key file's key can change during the session.
+    const known = (): string[] => knownSecrets(currentKey(config), config.hiddenEnv);
     s.agent = new AgentSession({
       provider: createProvider(settings),
       tools,
@@ -747,9 +755,9 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       ...(config.instructions ? { instructions: findInstructions(cwd) } : {}),
       ...(config.blockRules.length ? { blockRules: config.blockRules } : {}),
       // On by default here (INVINCIBLE_AGENT_MASK_SECRETS=off doesn't mask).
-      ...(config.maskSecrets !== false ? { maskSecrets: secretMasker(knownSecrets(config.apiKey, config.hiddenEnv)) } : {}),
+      ...(config.maskSecrets !== false ? { maskSecrets: secretMasker(known) } : {}),
       // Whether masked or not: a commit or push that would send out a credential is asked about.
-      findSecrets: secretFinder(knownSecrets(config.apiKey, config.hiddenEnv)),
+      findSecrets: secretFinder(known),
       sink: bridge(s),
       // Kept as each tool call starts and ends, so an agent stopped mid-prompt loses no finished work.
       onCheckpoint: () => persist(s, true),
@@ -841,7 +849,14 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       if (!method) throw RequestError.invalidParams({ methodId: params.methodId }, "no such sign-in method");
       const missing = missingFor(method, config, process.env);
       if (missing.length > 0) {
-        throw RequestError.authRequired({ missing }, `Invincible-agent has no sign-in: it reads its model, endpoint and API key from its environment. Set ${named(missing)} there, and start it again.`);
+        // Only the key file: what is wrong with it, and no restart needed, as each request reads it.
+        const file = config.apiKeyFile && missing.join() === "INVINCIBLE_AGENT_API_KEY_FILE" ? readKeyFile(config.apiKeyFile) : null;
+        throw RequestError.authRequired(
+          { missing },
+          file && "error" in file
+            ? `${file.error} Invincible-agent reads that file at each model request: put the key there, with no restart.`
+            : `Invincible-agent has no sign-in: it reads its model, endpoint and API key from its environment. Set ${named(missing)} there, and start it again.`,
+        );
       }
       return {};
     })

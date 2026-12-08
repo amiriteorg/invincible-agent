@@ -25,6 +25,9 @@ Model:
   --api-key-env <NAME>       the environment variable that holds the API key (env INVINCIBLE_AGENT_API_KEY_ENV; or
                              the key itself in INVINCIBLE_AGENT_API_KEY). A key is never taken as an argument, and
                              never printed.
+  --api-key-file <PATH>      a file that holds the API key, read at each model request, so a key changed in it is
+                             sent from the next one on (env INVINCIBLE_AGENT_API_KEY_FILE; after --api-key-env, before
+                             INVINCIBLE_AGENT_API_KEY)
   --models <a,b,…>           acp only: the other models a client may switch a session to, on the same endpoint (env
                              INVINCIBLE_AGENT_MODELS)
   --context-window <tokens>  the model's context window (default: known models, else 128000)
@@ -113,6 +116,7 @@ const OPTIONS = {
   provider: { type: "string" },
   "base-url": { type: "string" },
   "api-key-env": { type: "string" },
+  "api-key-file": { type: "string" },
   "max-turns": { type: "string" },
   timeout: { type: "string" },
   "max-budget-usd": { type: "string" },

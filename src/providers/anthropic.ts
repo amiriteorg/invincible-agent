@@ -4,7 +4,7 @@
  * request reads the previous one's prefix from the cache. The history is only ever appended to, and thinking blocks
  * go back exactly as they came (newer Claude models bind them to the conversation before them).
  */
-import { adaptiveCall, joinUrl, mapFinish, tokenCount, type Adaptable, type ProviderConfig } from "./common.ts";
+import { adaptiveCall, joinUrl, mapFinish, tokenCount, withKeyRetry, type Adaptable, type ProviderConfig } from "./common.ts";
 import { isContextOverflow, postStream, redact } from "./http.ts";
 import { anthropicReasoning } from "./reasoning.ts";
 import { ProviderError, type ChatMessage, type ModelRequest, type ModelResponse, type Provider, type StreamHandlers, type ThinkingBlock, type Usage } from "./types.ts";
@@ -142,8 +142,7 @@ export class AnthropicProvider implements Provider {
     return /\/v1$/.test(base) ? joinUrl(base, "messages") : joinUrl(base, "v1/messages");
   }
 
-  private headers(): Record<string, string> {
-    const key = this.config.apiKey;
+  private headers(key: string | undefined): Record<string, string> {
     const headers: Record<string, string> = { "anthropic-version": "2023-06-01" };
     if (key) {
       headers["x-api-key"] = key;
@@ -179,8 +178,12 @@ export class AnthropicProvider implements Provider {
     return adaptiveCall(this.state, request, handlers, this.config.retry, (maxTokens) => this.once(request, handlers, maxTokens));
   }
 
-  private async once(request: ModelRequest, handlers: StreamHandlers, maxTokens: number): Promise<ModelResponse> {
-    const secrets = this.config.apiKey ? [this.config.apiKey] : [];
+  private once(request: ModelRequest, handlers: StreamHandlers, maxTokens: number): Promise<ModelResponse> {
+    return withKeyRetry(this.config, handlers, (key) => this.attempt(request, handlers, maxTokens, key));
+  }
+
+  private async attempt(request: ModelRequest, handlers: StreamHandlers, maxTokens: number, key: string | undefined): Promise<ModelResponse> {
+    const secrets = key ? [key] : [];
     const blocks = new Map<number, OpenBlock>();
     const order: number[] = [];
     let stop: string | null = null;
@@ -264,7 +267,7 @@ export class AnthropicProvider implements Provider {
     };
     const result = await postStream(
       this.url(),
-      { headers: this.headers(), body: this.body(request, maxTokens), ...(request.signal ? { signal: request.signal } : {}), idleTimeoutMs: this.config.idleTimeoutMs, secrets },
+      { headers: this.headers(key), body: this.body(request, maxTokens), ...(request.signal ? { signal: request.signal } : {}), idleTimeoutMs: this.config.idleTimeoutMs, secrets },
       (event) => {
         let evt: Record<string, unknown>;
         try {

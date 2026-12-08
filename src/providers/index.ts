@@ -8,7 +8,7 @@ export function createProvider(config: AgentConfig): Provider {
   const options: ProviderConfig = {
     model: config.model,
     baseUrl: config.baseUrl,
-    ...(config.apiKey ? { apiKey: config.apiKey } : {}),
+    ...(config.apiKeyFile ? { apiKeyFile: config.apiKeyFile } : config.apiKey ? { apiKey: config.apiKey } : {}),
     maxOutputTokens: config.maxOutputTokens,
     ...(config.temperature !== undefined ? { temperature: config.temperature } : {}),
     reasoning: config.reasoning,

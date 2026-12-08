@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { knownSecrets, secretMasker } from "../src/util/secrets.ts";
+import { knownSecrets, secretFinder, secretMasker } from "../src/util/secrets.ts";
 import { FAKE } from "./helpers/secrets.ts";
 
 describe("secret masking", () => {
@@ -42,6 +42,17 @@ describe("secret masking", () => {
     assert.equal(mask("token=known-secret-value-123; again known-secret-value-123"), "token=[secret masked: a key from the environment]; again [secret masked: a key from the environment]");
     assert.equal(mask("short stays"), "short stays", "a value under 8 characters isn't taken for a secret");
     assert.deepEqual(knownSecrets("api-key-0123456789", ["A_KEY", "B_KEY", "MISSING"], { A_KEY: "env-secret-0123", B_KEY: "tiny" }), ["api-key-0123456789", "env-secret-0123"]);
+  });
+
+  it("takes the values it knows from a function at each call, so a key that changes (a key file's) is masked and found", () => {
+    let key = "first-key-0123456789";
+    const live = secretMasker(() => [key, undefined]);
+    const find = secretFinder(() => [key]);
+    assert.equal(live("a first-key-0123456789"), "a [secret masked: a key from the environment]");
+    key = "second-key-0123456789";
+    assert.equal(live("b second-key-0123456789 first-key-0123456789"), "b [secret masked: a key from the environment] first-key-0123456789", "the value it gives now");
+    assert.deepEqual(find("c second-key-0123456789"), ["a key from the environment"]);
+    assert.deepEqual(find("d first-key-0123456789"), []);
   });
 
   it("leaves what only looks random: hashes, UUIDs, base64 data, words with 'sk-' in them", () => {

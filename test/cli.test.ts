@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { Transcript } from "../src/agent/events.ts";
 import { configForModel, resolveConfig, UsageError } from "../src/config.ts";
@@ -15,6 +15,7 @@ describe("the command line", () => {
     assert.equal(help.code, 0);
     assert.match(help.stdout, /-p "<task>"/);
     assert.match(help.stdout, /--api-key-env <NAME>/);
+    assert.match(help.stdout, /--api-key-file <PATH>/);
     assert.match(help.stdout, /Exit codes: 0 finished/);
     const version = await runCli(["-v"]);
     assert.equal(version.stdout.trim(), VERSION);
@@ -317,6 +318,26 @@ describe("the command line", () => {
     const blank = resolveConfig({ model: "m", "base-url": "https://llm.example/v1" }, { INVINCIBLE_AGENT_API_KEY: "  " });
     assert.equal(blank.apiKey, undefined);
     assert.match(blank.warnings.join("\n"), /INVINCIBLE_AGENT_API_KEY/, "the warning names it");
+  });
+
+  it("takes the key from a file (--api-key-file, INVINCIBLE_AGENT_API_KEY_FILE) after --api-key-env and before INVINCIBLE_AGENT_API_KEY, and doesn't read it at start", () => {
+    const deepseek = { model: "deepseek-flash", "base-url": "https://api.deepseek.com" };
+    const env = { INVINCIBLE_AGENT_API_KEY_FILE: "keys/token", INVINCIBLE_AGENT_API_KEY: "ik-0123456789", DEEPSEEK_API_KEY: "dk-0123456789", MY_KEY: "mk-0123456789" };
+    const file = resolveConfig(deepseek, env);
+    assert.equal(file.apiKeyFile, resolve("keys/token"), "a relative path, from the folder the agent starts in");
+    assert.equal(file.apiKey, undefined, "each request reads the file");
+    assert.equal(file.apiKeyEnv, null);
+    assert.deepEqual(file.warnings, [], "a file that isn't there yet is read when a request needs it");
+    assert.ok(file.hiddenEnv.includes("INVINCIBLE_AGENT_API_KEY") && file.hiddenEnv.includes("DEEPSEEK_API_KEY"), "the unused keys stay out of the shell and masked");
+    assert.ok(!file.hiddenEnv.includes("INVINCIBLE_AGENT_API_KEY_FILE"), "a path is no secret to mask: the shell leaves it out as it does every INVINCIBLE_AGENT_ variable");
+    assert.equal(resolveConfig({ ...deepseek, "api-key-file": "/run/flag-token" }, env).apiKeyFile, "/run/flag-token", "the option before the variable");
+    for (const named of [resolveConfig({ ...deepseek, "api-key-env": "MY_KEY", "api-key-file": "/run/flag-token" }, env), resolveConfig({ ...deepseek, "api-key-file": "/run/flag-token" }, { ...env, INVINCIBLE_AGENT_API_KEY_ENV: "MY_KEY" })]) {
+      assert.equal(named.apiKey, "mk-0123456789", "a variable named by --api-key-env comes first");
+      assert.equal(named.apiKeyFile, null);
+    }
+    const blank = resolveConfig(deepseek, { ...env, INVINCIBLE_AGENT_API_KEY_FILE: "  " });
+    assert.equal(blank.apiKeyFile, null);
+    assert.equal(blank.apiKey, "ik-0123456789", "an empty setting names no file");
   });
 
   it("for ACP, records a model or base URL that isn't set instead of failing, and leaves the model's own checks till one is", () => {

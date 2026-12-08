@@ -39,16 +39,26 @@ export function writesMaskedSecret(...texts: string[]): string | null {
   return `"${MASKED} …]" stands for a secret in this file, a secret you can't see: writing it would put the placeholder in the file in place of the real value. Edit around it: leave that line as it is, and change the rest with edits that don't include it, not by writing the whole file.`;
 }
 
+/** Values known to be secret, or a function that gives them at each use (a key file's key can change during a run). */
+export type KnownSecrets = readonly (string | undefined)[] | (() => readonly (string | undefined)[]);
+
+/** The known values, prepared: once for a list, at each call for a function. */
+function knownValues(known: KnownSecrets, prepare: (values: readonly (string | undefined)[]) => string[]): () => string[] {
+  if (typeof known === "function") return () => prepare(known());
+  const fixed = prepare(known);
+  return () => fixed;
+}
+
 /**
  * A function that masks credentials in a text: each of `known` (values of 8 characters or more), and every token of
  * a well-known format, become "[secret masked: <kind>]".
  */
-export function secretMasker(known: readonly (string | undefined)[]): (text: string) => string {
+export function secretMasker(known: KnownSecrets): (text: string) => string {
   // The longest first, so a value inside another isn't masked in part.
-  const values = [...new Set(known.filter((v): v is string => typeof v === "string" && v.length >= 8))].sort((a, b) => b.length - a.length);
+  const values = knownValues(known, (list) => [...new Set(list.filter((v): v is string => typeof v === "string" && v.length >= 8))].sort((a, b) => b.length - a.length));
   return (text: string): string => {
     let out = text;
-    for (const value of values) if (out.includes(value)) out = out.split(value).join(masked(KNOWN_KIND));
+    for (const value of values()) if (out.includes(value)) out = out.split(value).join(masked(KNOWN_KIND));
     out = out.replace(AWS_SECRET, (_, name: string) => `${name}${masked("AWS secret access key")}`);
     for (const [kind, pattern] of PATTERNS) out = out.replace(pattern, masked(kind));
     return out;
@@ -59,14 +69,14 @@ export function secretMasker(known: readonly (string | undefined)[]): (text: str
  * A function that names the credentials in a text, by kind and never by value: each of `known` (values of 8
  * characters or more, "a key from the environment"), and tokens of a well-known format (the masker's kinds).
  */
-export function secretFinder(known: readonly (string | undefined)[]): (text: string) => string[] {
-  const values = [...new Set(known.filter((v): v is string => typeof v === "string" && v.length >= 8))];
+export function secretFinder(known: KnownSecrets): (text: string) => string[] {
+  const values = knownValues(known, (list) => [...new Set(list.filter((v): v is string => typeof v === "string" && v.length >= 8))]);
   // Copies without the g flag: test() on a global pattern would carry its position from one text to the next.
   const once = (p: RegExp): RegExp => new RegExp(p.source, p.flags.replace("g", ""));
   const tests: (readonly [string, RegExp])[] = [["AWS secret access key", once(AWS_SECRET)], ...PATTERNS.map(([kind, p]) => [kind, once(p)] as const)];
   return (text: string): string[] => {
     const kinds = new Set<string>();
-    if (values.some((value) => text.includes(value))) kinds.add(KNOWN_KIND);
+    if (values().some((value) => text.includes(value))) kinds.add(KNOWN_KIND);
     for (const [kind, pattern] of tests) if (pattern.test(text)) kinds.add(kind);
     return [...kinds];
   };

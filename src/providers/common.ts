@@ -1,3 +1,4 @@
+import { readKeyFile } from "./credentials.ts";
 import { fittingMaxTokens, lowerMaxTokens } from "./http.ts";
 import type { Reasoning } from "./reasoning.ts";
 import { withRetries, type RetryPolicy } from "./retry.ts";
@@ -7,6 +8,8 @@ export interface ProviderConfig {
   model: string;
   baseUrl: string;
   apiKey?: string;
+  /** A file whose contents (trimmed) are the key, read at each request; it comes before `apiKey`. */
+  apiKeyFile?: string;
   /** max_tokens to ask for; lowered for the session if the endpoint refuses it. */
   maxOutputTokens: number;
   temperature?: number;
@@ -15,6 +18,35 @@ export interface ProviderConfig {
   retry: RetryPolicy;
   /** Give up on a response that sends nothing for this long. */
   idleTimeoutMs: number;
+}
+
+/**
+ * The key for one request: what the key file holds now, when there is one, else `apiKey`. A key file that gives no key
+ * fails the request, naming the file and never what it holds: the request isn't sent.
+ */
+export function requestKey(config: Pick<ProviderConfig, "apiKey" | "apiKeyFile">): string | undefined {
+  if (config.apiKeyFile === undefined) return config.apiKey;
+  const read = readKeyFile(config.apiKeyFile);
+  if ("error" in read) throw new ProviderError("auth", read.error);
+  return read.key;
+}
+
+/**
+ * One request, sent with its key (`requestKey`'s). Refused for its key (401, 403) while the key file now holds another,
+ * it is sent once more with that one, and the retry is reported: a key changed under a live session (a metering proxy's
+ * new token) costs no failed turn. Once only: a second refusal stands. A key given otherwise is never sent again.
+ */
+export async function withKeyRetry<T>(config: Pick<ProviderConfig, "apiKey" | "apiKeyFile">, handlers: StreamHandlers, send: (key: string | undefined) => Promise<T>): Promise<T> {
+  const key = requestKey(config);
+  try {
+    return await send(key);
+  } catch (error) {
+    if (config.apiKeyFile === undefined || !(error instanceof ProviderError) || (error.status !== 401 && error.status !== 403)) throw error;
+    const now = readKeyFile(config.apiKeyFile);
+    if (!("key" in now) || now.key === key) throw error;
+    handlers.onRetry?.({ attempt: 1, waitMs: 0, reason: `${error.message} (the key file holds another key now: sent again with it)`, kind: error.kind, status: error.status });
+    return send(now.key);
+  }
 }
 
 /** What a provider may change about its requests after a refusal, for the rest of the session. */

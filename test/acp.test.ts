@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { after, before, describe, it } from "node:test";
@@ -39,11 +39,11 @@ after(() => keptSessions.cleanup());
 
 async function withAgent(
   model: FakeModel,
-  options: { args?: string[]; decide?: Decide; clientFs?: boolean; buffers?: Map<string, string>; env?: Record<string, string> },
+  options: { args?: string[]; decide?: Decide; clientFs?: boolean; buffers?: Map<string, string>; env?: Record<string, string>; key?: string[] },
   op: (agent: ClientContext, h: Harness) => Promise<void>,
 ): Promise<void> {
   const env = testEnv({ INVINCIBLE_AGENT_SESSIONS: keptSessions.path, ...options.env });
-  const child = spawn(process.execPath, [CLI, "acp", ...modelArgs(model.url), ...(options.args ?? [])], { cwd: ROOT, env, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [CLI, "acp", ...modelArgs(model.url, "openai", options.key), ...(options.args ?? [])], { cwd: ROOT, env, stdio: ["pipe", "pipe", "pipe"] });
   let stderr = "";
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (d: string) => (stderr += d));
@@ -97,6 +97,54 @@ describe("ACP", () => {
     dir = tempDir();
   });
   after(() => dir.cleanup());
+
+  it("reads its key file at each request: a live session sends a changed key without a restart, and a prompt fails, naming the file, while it is gone", async () => {
+    const keys = tempDir();
+    const file = join(keys.path, "token");
+    writeFileSync(file, "first-key-0123456789\n");
+    const model = await startFakeModel("openai", [
+      { text: "One." },
+      { toolCalls: [{ name: "bash", arguments: { command: `cat ${file}` } }] },
+      (req) => {
+        // Masked as the key read at start would be: the one the file holds now.
+        assert.match(lastToolResult(req), /\[secret masked: a key from the environment\]/);
+        assert.doesNotMatch(lastToolResult(req), /second-key/);
+        return { text: "Two." };
+      },
+      { text: "Four." },
+    ]);
+    try {
+      await withAgent(model, { key: ["--api-key-file", file] }, async (agent, h) => {
+        const session = await agent.request("session/new", { cwd: dir.path, mcpServers: [] });
+        const ask = (text: string) => agent.request("session/prompt", { sessionId: session.sessionId, prompt: [{ type: "text", text }] });
+        assert.equal((await ask("one")).stopReason, "end_turn", h.stderr());
+        // The metering proxy restarts and writes its new token to the same file.
+        writeFileSync(file, "second-key-0123456789\n");
+        assert.equal((await ask("two")).stopReason, "end_turn", h.stderr());
+        if (model.errors.length) throw model.errors[0];
+        assert.deepEqual(
+          model.requests.map((r) => r.headers.authorization),
+          ["Bearer first-key-0123456789", "Bearer second-key-0123456789", "Bearer second-key-0123456789"],
+        );
+        rmSync(file);
+        await ask("three");
+        assert.equal(model.requests.length, 3, "no request without its key");
+        const said = updatesOf(h, "agent_message_chunk")
+          .map((u) => (u.content as { text: string }).text)
+          .join("");
+        assert.ok(said.includes(`[Stopped by an error: The API key file ${file} doesn't exist.`), said);
+        const seen = `${JSON.stringify(h.updates)}${h.stderr()}`;
+        assert.ok(!seen.includes("-key-0123456789"), "no key shown to the client or in the log");
+        // Back in the file: the same session goes on.
+        writeFileSync(file, "third-key-0123456789\n");
+        assert.equal((await ask("four")).stopReason, "end_turn", h.stderr());
+        assert.equal(model.requests.at(-1)!.headers.authorization, "Bearer third-key-0123456789");
+      });
+    } finally {
+      await model.close();
+      keys.cleanup();
+    }
+  });
 
   it("streams messages, tool calls with diffs, and the plan; edits go through the client's files", async () => {
     const buffers = new Map<string, string>();
@@ -1563,6 +1611,29 @@ describe("ACP sign-in", () => {
     assert.doesNotMatch(JSON.stringify(withKey), /ak-test-0123456789/, "never the key itself");
     const local = await rawAcp({ INVINCIBLE_AGENT_MODEL: "m", INVINCIBLE_AGENT_BASE_URL: "http://localhost:9/v1" }, [init, signIn("environment")]);
     assert.deepEqual(local[1]?.result, {}, "a local server needs no key");
+  });
+
+  it("counts a readable, non-empty key file as the key, and names INVINCIBLE_AGENT_API_KEY_FILE while it isn't", async () => {
+    const keys = tempDir();
+    const file = join(keys.path, "token");
+    // A server on this machine needs no key, but one given a key file sends what the file holds, so the file counts.
+    const env = { INVINCIBLE_AGENT_MODEL: "m", INVINCIBLE_AGENT_BASE_URL: "http://localhost:9/v1", INVINCIBLE_AGENT_API_KEY_FILE: file };
+    try {
+      const gone = await rawAcp(env, [init, signIn("environment"), signIn("openai-compatible")]);
+      for (const reply of gone.slice(1)) {
+        assert.deepEqual(errorOf(reply)?.data?.missing, ["INVINCIBLE_AGENT_API_KEY_FILE"], JSON.stringify(reply));
+        assert.match(errorOf(reply)?.message ?? "", new RegExp(`The API key file ${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} doesn't exist`));
+      }
+      writeFileSync(file, "  \n");
+      assert.deepEqual(errorOf((await rawAcp(env, [init, signIn("environment")]))[1])?.data?.missing, ["INVINCIBLE_AGENT_API_KEY_FILE"], "an empty file");
+      writeFileSync(file, "file-key-0123456789\n");
+      const ready = await rawAcp(env, [init, signIn("environment"), signIn("openai-compatible")]);
+      assert.deepEqual(ready[1]?.result, {}, JSON.stringify(ready[1]));
+      assert.deepEqual(ready[2]?.result, {}, "a method's key variable isn't asked for: the file gives the key");
+      assert.doesNotMatch(JSON.stringify([...gone, ...ready]), /file-key-0123456789/, "never the key itself");
+    } finally {
+      keys.cleanup();
+    }
   });
 
   const newSession = { method: "session/new", params: { cwd: ROOT, mcpServers: [] } };

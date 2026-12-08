@@ -76,16 +76,15 @@ export function shortTempDir(prefix = "ia-test-"): { path: string; cleanup(): vo
   return { path, cleanup: () => rmSync(path, { recursive: true, force: true }) };
 }
 
-/** The common flags for a run against a fake model. */
-export const modelArgs = (url: string, provider: "openai" | "anthropic" = "openai"): string[] => [
+/** The common flags for a run against a fake model; `key`, the flags that give it its key (FAKE_KEY's by default). */
+export const modelArgs = (url: string, provider: "openai" | "anthropic" = "openai", key: readonly string[] = ["--api-key-env", "FAKE_KEY"]): string[] => [
   "--provider",
   provider,
   "--base-url",
   url,
   "--model",
   "fake-model",
-  "--api-key-env",
-  "FAKE_KEY",
+  ...key,
 ];
 
 /** Asserts the exit code, showing what went wrong (the final event, stderr, failed checks in the script) if not. */
