@@ -122,6 +122,25 @@ const HOST_KEYS: [RegExp, string][] = [
  */
 export const KNOWN_KEY_VARS: readonly string[] = [...new Set([...HOST_KEYS.map(([, name]) => name), "OPENAI_API_KEY", "ANTHROPIC_AUTH_TOKEN", "INVINCIBLE_AGENT_API_KEY"])];
 
+const hostOf = (baseUrl: string): string => {
+  try {
+    return new URL(baseUrl).hostname;
+  } catch {
+    return "";
+  }
+};
+
+/** The variable a key for this endpoint is usually kept in (the host table's), or null. */
+export function hostKeyVar(baseUrl: string): string | null {
+  const host = hostOf(baseUrl);
+  return HOST_KEYS.find(([re]) => re.test(host))?.[1] ?? null;
+}
+
+/** A server on this machine, which needs no key. */
+export function localEndpoint(baseUrl: string): boolean {
+  return /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])$/.test(hostOf(baseUrl));
+}
+
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -193,11 +212,11 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     apiKeyEnv = "INVINCIBLE_AGENT_API_KEY";
     apiKey = env.INVINCIBLE_AGENT_API_KEY.trim();
   } else {
-    const guess = HOST_KEYS.find(([re]) => re.test(host))?.[1];
+    const guess = hostKeyVar(baseUrl);
     if (guess && env[guess]?.trim()) {
       apiKeyEnv = guess;
       apiKey = env[guess]!.trim();
-    } else if (!/^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])$/.test(host)) {
+    } else if (!localEndpoint(baseUrl)) {
       warnings.push(`No API key: none of --api-key-env, INVINCIBLE_AGENT_API_KEY_ENV, INVINCIBLE_AGENT_API_KEY${guess ? ` or ${guess}` : ""} gave one. Requests go without a key.`);
     }
   }

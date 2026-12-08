@@ -42,7 +42,7 @@ import {
   type StopReason,
   type ToolCallContent,
 } from "@agentclientprotocol/sdk";
-import { configForModel, type AgentConfig, type PermissionMode } from "./config.ts";
+import { configForModel, hostKeyVar, localEndpoint, type AgentConfig, type PermissionMode } from "./config.ts";
 import { Transcript, type AgentEvent, type EventSink } from "./agent/events.ts";
 import { AgentSession } from "./agent/session.ts";
 import { findInstructions } from "./agent/instructions.ts";
@@ -69,6 +69,79 @@ const MODES: SessionModeState["availableModes"] = [
   { id: "accept-edits", name: "Accept edits", description: "Edits, and commands that only read inside the folder, run without asking; other commands ask first." },
   { id: "ask", name: "Ask", description: "Edits and commands ask first." },
 ];
+
+/** An environment variable an env_var method asks a client to set. */
+interface AuthVar {
+  name: string;
+  label: string;
+}
+
+type AuthMethodSpec = { id: string; name: string; description: string } & ({ type: "agent" } | { type: "env_var"; vars: AuthVar[] });
+
+/**
+ * How a client can give this agent what it needs. It has no sign-in: it reads its model, endpoint and key from its
+ * environment. So there is one agent method, which the ACP registry requires (an agent or terminal method) and whose
+ * authenticate checks the key for the agent's endpoint is set. Then come env_var methods that name the variables it
+ * reads for each kind of endpoint, so a client that still takes them can ask for each by name. ACP dropped env_var
+ * on 2026-07-27, and its SDKs now read one as an agent method, so authenticate answers for those ids too.
+ */
+export const AUTH_METHODS: readonly AuthMethodSpec[] = [
+  {
+    id: "environment",
+    name: "Environment variables",
+    description:
+      "Invincible-agent has no sign-in: it reads its model, endpoint and API key from its environment (INVINCIBLE_AGENT_MODEL, INVINCIBLE_AGENT_BASE_URL, and the key's variable). This checks the key for its endpoint is set, and names what is missing.",
+    type: "agent",
+  },
+  {
+    id: "deepseek",
+    name: "DeepSeek",
+    description: "DeepSeek's API, with your key.",
+    type: "env_var",
+    vars: [
+      { name: "INVINCIBLE_AGENT_BASE_URL", label: "Base URL: https://api.deepseek.com" },
+      { name: "DEEPSEEK_API_KEY", label: "API key" },
+    ],
+  },
+  {
+    id: "anthropic",
+    name: "Anthropic",
+    description: "Claude models on Anthropic's API, with your API key.",
+    type: "env_var",
+    vars: [{ name: "ANTHROPIC_API_KEY", label: "API key" }],
+  },
+  {
+    id: "gemini",
+    name: "Gemini",
+    description: "Gemini models on Google's OpenAI-compatible endpoint, with a Gemini API key from Google AI Studio.",
+    type: "env_var",
+    vars: [
+      { name: "INVINCIBLE_AGENT_BASE_URL", label: "Base URL: https://generativelanguage.googleapis.com/v1beta/openai" },
+      { name: "GEMINI_API_KEY", label: "API key" },
+    ],
+  },
+  {
+    id: "openai-compatible",
+    name: "OpenAI-compatible endpoint",
+    description: "Any Chat Completions API: its base URL and its key.",
+    type: "env_var",
+    vars: [
+      { name: "INVINCIBLE_AGENT_BASE_URL", label: "Base URL" },
+      { name: "INVINCIBLE_AGENT_API_KEY", label: "API key" },
+    ],
+  },
+];
+
+/**
+ * What a sign-in method needs that the agent's environment doesn't give, by variable: an env_var method's own
+ * variables, then the key for the agent's endpoint (none for a server on this machine). Empty: ready.
+ */
+export function missingFor(method: AuthMethodSpec, config: Pick<AgentConfig, "apiKey" | "baseUrl">, env: NodeJS.ProcessEnv): string[] {
+  const unset = method.type === "env_var" ? method.vars.map((v) => v.name).filter((name) => !env[name]?.trim()) : [];
+  if (unset.length > 0) return unset;
+  if (config.apiKey || localEndpoint(config.baseUrl)) return [];
+  return [hostKeyVar(config.baseUrl) ?? "INVINCIBLE_AGENT_API_KEY"];
+}
 
 /**
  * The slash commands offered to the client. A prompt that starts with one runs it, the rest of its first text being
@@ -728,10 +801,20 @@ export async function runAcp(config: AgentConfig): Promise<number> {
           _meta: { [BUDGET_KEY]: true },
         },
         agentInfo: { name: NAME, title: "Invincible-agent", version: VERSION },
-        authMethods: [],
+        authMethods: [...AUTH_METHODS],
       };
     })
-    .onRequest("authenticate", () => ({}))
+    // Signs in to nothing: says whether what the method needs is set, and names what is missing.
+    .onRequest("authenticate", ({ params }) => {
+      const method = AUTH_METHODS.find((m) => m.id === params.methodId);
+      if (!method) throw RequestError.invalidParams({ methodId: params.methodId }, "no such sign-in method");
+      const missing = missingFor(method, config, process.env);
+      if (missing.length > 0) {
+        const names = missing.length === 1 ? missing[0] : `${missing.slice(0, -1).join(", ")} and ${missing.at(-1)}`;
+        throw RequestError.authRequired({ missing }, `Invincible-agent has no sign-in: it reads its model, endpoint and API key from its environment. Set ${names} there, and start it again.`);
+      }
+      return {};
+    })
     .onRequest("session/new", async ({ params, client }) => {
       const cwd = folder(params.cwd);
       const meta = (params._meta ?? {}) as Record<string, unknown>;
