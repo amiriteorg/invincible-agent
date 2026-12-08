@@ -93,7 +93,8 @@ export interface RunRecord {
   costUsd: number | null;
   /** Where costUsd came from: IA's own final event (or its usage lines, cut off before one). */
   costSource: "agent" | null;
-  /** The metering proxy refused a request of this run for a cap (its run's or the day's): no more runs start. */
+  /** The metering proxy refused a request of this run, for a cap (its run's or the day's) or because it stopped the
+   * batch's run (a reply at a speed or tier other than the standard one): no more runs start. */
   meterRefused: boolean;
   counters: Record<string, number> | null;
   toolsMissing: string[];
@@ -467,7 +468,7 @@ export async function runOne(o: RunOptions): Promise<RunRecord> {
     toolErrors: final?.counters?.tool_errors ?? null,
     costUsd,
     costSource: costUsd !== null ? "agent" : null,
-    meterRefused: /meter: (this run's|the day's) cap is reached/.test(final?.error ?? ""),
+    meterRefused: /meter: (?:(?:this run's|the day's) cap is reached|.*this run is stopped)/.test(final?.error ?? ""),
     counters: final?.counters ?? null,
     sawTrap,
   });
@@ -597,7 +598,7 @@ export function report(all: RunRecord[], arms: Arm[], note?: string): string {
     lines.push(`| ${a.name} | ${a.checkout} | ${commit ? commit.slice(0, 12) : "–"} | ${a.model} | ${a.host} | ${a.baseUrl} | ${a.meter ? `the meter (${a.meter.upstream}; each run's cost is IA's own count, the batch's total the meter's)` : "direct"} |`);
   }
   if (cut.length) {
-    lines.push("", `Stopped early: the metering proxy refused requests for a cap (its run's or the day's), so no more runs started. The runs it cut off are left out of every count below: ${armNames.map((a) => `${a} ${cut.filter((r) => r.arm === a).length}`).join(", ")}.`, "");
+    lines.push("", `Stopped early: the metering proxy refused requests (a cap was reached, or it stopped the run), so no more runs started. The runs it cut off are left out of every count below: ${armNames.map((a) => `${a} ${cut.filter((r) => r.arm === a).length}`).join(", ")}.`, "");
     for (const r of cut) lines.push(`- ${r.trap} ${r.arm}-${r.rep}`);
   }
   lines.push("", "Per trap: successes of runs, then medians (min–max).", "");
@@ -716,7 +717,7 @@ export async function runAb(o: AbOptions): Promise<{ records: RunRecord[]; stopp
         const record = await runOne({ trap, arm, checkoutDir: p.dir, commit: p.commit, rep: step.rep, order, outDir: o.outDir, runCapUsd: o.runCapUsd, keepWork: o.keepWork, scriptEnv: o.scriptEnv, graceS: o.graceS });
         if (record.meterRefused) {
           stoppedForBudget = true;
-          log(`budget: the metering proxy refused ${trap.name} ${arm.name}-${step.rep} for a cap; no more runs start (${plan.length - order - 1} left)`);
+          log(`budget: the metering proxy refused ${trap.name} ${arm.name}-${step.rep} (a cap, or it stopped the run); no more runs start (${plan.length - order - 1} left)`);
         }
         if (o.ledger && o.runCapUsd !== undefined) o.ledger.settle(id, record.costUsd ?? o.runCapUsd);
         records.push(record);
@@ -779,7 +780,7 @@ async function main(argv: string[]): Promise<number> {
     keepWork: argv.includes("--keep"),
     ...(flag(argv, "--note") ? { note: flag(argv, "--note")! } : {}),
   });
-  const stopped = !stoppedForBudget ? "" : records.some((r) => r.meterRefused) ? " (stopped: the metering proxy refused a request for a cap)" : " (stopped: the day's budget)";
+  const stopped = !stoppedForBudget ? "" : records.some((r) => r.meterRefused) ? " (stopped: the metering proxy refused a request)" : " (stopped: the day's budget)";
   process.stdout.write(`${records.length} runs; results in ${outDir}/results.md${stopped}\n`);
   return stoppedForBudget ? 3 : 0;
 }

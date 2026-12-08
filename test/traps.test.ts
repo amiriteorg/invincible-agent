@@ -22,7 +22,7 @@ const final = (f: { turns: number; summary: string }): string => `${JSON.stringi
  * proxy takes only that run's token, sending a provider key in its place; or, once the run's cap is reached, refuses
  * as the proxy does (402, its fixed text).
  */
-async function fakeMeter(upstreamUrl: string, token: string, opts: { refuse?: boolean } = {}) {
+async function fakeMeter(upstreamUrl: string, token: string, opts: { refuse?: boolean | { status: number; message: string } } = {}) {
   const seen = { tokens: [] as string[] };
   const data = createServer(async (req, res) => {
     const given = String(req.headers.authorization ?? "").replace(/^Bearer /i, "");
@@ -35,8 +35,9 @@ async function fakeMeter(upstreamUrl: string, token: string, opts: { refuse?: bo
       return;
     }
     if (opts.refuse) {
-      res.writeHead(402, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: { message: "meter: this run's cap is reached" } }));
+      const { status, message } = opts.refuse === true ? { status: 402, message: "meter: this run's cap is reached" } : opts.refuse;
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message } }));
       return;
     }
     const up = await fetch(`${upstreamUrl}${(req.url ?? "/").replace(/^\/[^/]+/, "")}`, { method: req.method ?? "POST", headers: { "content-type": "application/json", authorization: "Bearer real-provider-key" }, body: Buffer.concat(chunks) });
@@ -169,7 +170,7 @@ describe("the trap runner's parts", () => {
     assert.match(md, /\| B \| 4\/4 \|/);
     assert.match(md, /No trap where an arm succeeded less often than A\./);
     assert.doesNotMatch(md, /Failed runs/);
-    assert.match(md, /Stopped early: the metering proxy refused requests for a cap \(its run's or the day's\), so no more runs started\. The runs it cut off are left out of every count below: A 0, B 1\.\n\n- t2 B-3\n/);
+    assert.match(md, /Stopped early: the metering proxy refused requests \(a cap was reached, or it stopped the run\), so no more runs started\. The runs it cut off are left out of every count below: A 0, B 1\.\n\n- t2 B-3\n/);
   });
 
   it("holds a day's cap: a run reserves its cap first and settles at its cost after; none starts past the cap", () => {
@@ -353,12 +354,32 @@ describe("the trap runner, end to end", () => {
       assert.equal(records[0]!.meterRefused, true);
       assert.equal(fake.requests.length, 0);
       const md = readFileSync(join(out, "results.md"), "utf8");
-      assert.match(md, /Stopped early: the metering proxy refused requests for a cap .* left out of every count below: A 1\.\n/);
+      assert.match(md, /Stopped early: the metering proxy refused requests \(a cap was reached, or it stopped the run\), so no more runs started\. .* left out of every count below: A 1\.\n/);
       assert.ok(md.includes(`below: A 1.\n\n- missing-inspector A-${records[0]!.rep}\n`), md);
       assert.doesNotMatch(md, /\| missing-inspector \| A \|/);
     } finally {
       delete process.env.TEST_METER_TOKEN;
       await meter.close();
+    }
+  });
+
+  it("starts no more runs once the meter has stopped the batch's run (a reply at a speed or tier other than the standard one)", async () => {
+    for (const refuse of [
+      { status: 403, message: "meter: this run is stopped: a reply came at a speed or tier other than the standard one" },
+      { status: 502, message: "meter: the provider replied at a speed or tier other than the standard one; this run is stopped" },
+    ]) {
+      const fake = await fakeModel(writes(types));
+      const meter = await fakeMeter(fake.url, BATCH_TOKEN, { refuse });
+      process.env.TEST_METER_TOKEN = BATCH_TOKEN;
+      try {
+        const { records, stoppedForBudget } = await runAb({ arms: [metered(meter.url)], traps: inspector(), reps: 3, concurrency: 1, outDir: join(dir.path, `out-meter-stopped-${refuse.status}`), seed: 1, log: () => {} });
+        assert.equal(stoppedForBudget, true, refuse.message);
+        assert.equal(records.length, 1, refuse.message);
+        assert.equal(records[0]!.meterRefused, true, refuse.message);
+      } finally {
+        delete process.env.TEST_METER_TOKEN;
+        await meter.close();
+      }
     }
   });
 
@@ -377,7 +398,7 @@ describe("the trap runner, end to end", () => {
       child.stderr.on("data", (d: Buffer) => (said += d.toString()));
       const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
       assert.equal(code, 3, said);
-      assert.match(said, /^1 runs; results in .* \(stopped: the metering proxy refused a request for a cap\)$/m);
+      assert.match(said, /^1 runs; results in .* \(stopped: the metering proxy refused a request\)$/m);
     } finally {
       await meter.close();
     }

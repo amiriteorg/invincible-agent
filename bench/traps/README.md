@@ -93,9 +93,10 @@ node bench/traps/run.ts --config arms.json --reps 3 --concurrency 2 --out /tmp/a
     provider's own, for the record;
   - each run's cost is IA's own count (`costSource: "agent"`). The batch's total is the proxy's count, when root
     closes the run;
-  - once the proxy refuses a run's request for a cap (its HTTP 402), that run is marked `meterRefused`, no more
+  - once the proxy refuses a run's request, for a cap (its 402) or because it stopped the batch's run after a reply at a
+    speed or tier other than the standard one (its 403 or 502), that run is marked `meterRefused`, no more
     runs start, and the runner exits 3. The report says the batch stopped early, and lists the runs the proxy cut off
-    apart from every count, since they measure the cap rather than the agent.
+    apart from every count, since they measure the proxy's stop rather than the agent.
 
 **Output.** Each run's folder holds `events.jsonl`, `transcript.jsonl`, `stderr.txt`, `command.json` and
 `run.json`. The out folder holds `results.json` and `results.md`. `--note TEXT` puts a line under the report's title.
