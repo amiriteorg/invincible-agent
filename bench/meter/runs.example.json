@@ -1,0 +1,14 @@
+{
+  "runs": [
+    {
+      "run": "tb2-subset-gemini-20261209T0400Z",
+      "capUsd": 5,
+      "spentUsd": 1.234567,
+      "reservedUsd": 0.421,
+      "inFlight": 2,
+      "requests": 37,
+      "stopped": false,
+      "refused": { "runCap": 0, "dayCap": 0 }
+    }
+  ]
+}

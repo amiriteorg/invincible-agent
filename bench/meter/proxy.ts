@@ -358,6 +358,8 @@ interface Run {
   active: Set<() => void>;
   /** A reply came at a speed or tier other than the standard one: the run takes no more requests. */
   stopped: boolean;
+  /** Its requests refused for a cap (402): its own cap's, and the day's. */
+  refused: { runCap: number; dayCap: number };
 }
 
 /** What a request that has reserved its worst case settles against. */
@@ -530,7 +532,7 @@ export class Meter {
     if (!(Number.isFinite(capUsd) && capUsd > 0)) return { refused: "a run needs a cap above 0" };
     if (this.committed() + capUsd > this.config.dayCapUsd + 1e-12) return { refused: "the day's cap can't hold that run" };
     const token = `meter-${randomBytes(24).toString("hex")}`;
-    this.runs.set(token, { run: capped(run), token, capUsd, spentUsd: 0, reservedUsd: 0, inFlight: 0, requests: 0, upstreams, open: true, drained: null, active: new Set(), stopped: false });
+    this.runs.set(token, { run: capped(run), token, capUsd, spentUsd: 0, reservedUsd: 0, inFlight: 0, requests: 0, upstreams, open: true, drained: null, active: new Set(), stopped: false, refused: { runCap: 0, dayCap: 0 } });
     this.ledger({ kind: "open", run: capped(run), usd: capUsd });
     return { token };
   }
@@ -683,8 +685,14 @@ export class Meter {
       this.rollDay();
       if (!run.open) return fail(res, "token");
       if (run.stopped) return fail(res, "stopped");
-      if (this.spentToday + this.reservedToday + worst > this.config.dayCapUsd + 1e-12) return fail(res, "dayCap");
-      if (run.spentUsd + run.reservedUsd + worst > run.capUsd + 1e-12) return fail(res, "runCap");
+      if (this.spentToday + this.reservedToday + worst > this.config.dayCapUsd + 1e-12) {
+        run.refused.dayCap++;
+        return fail(res, "dayCap");
+      }
+      if (run.spentUsd + run.reservedUsd + worst > run.capUsd + 1e-12) {
+        run.refused.runCap++;
+        return fail(res, "runCap");
+      }
       run.reservedUsd += worst;
       run.requests++;
       this.reservedToday += worst;
@@ -800,7 +808,17 @@ export class Meter {
     }
   }
 
-  /** The control socket (root only): POST /runs {run, capUsd, upstreams?}, DELETE /runs/<token>, GET /status. */
+  /**
+   * The open runs, by name, with their cap, spend, reservations, requests under way and in all, whether a reply's speed
+   * or tier stopped them, and their cap refusals. Never a token. A run that has closed isn't listed.
+   */
+  openRuns(): Record<string, unknown>[] {
+    return [...this.runs.values()]
+      .filter((r) => r.open)
+      .map((r) => ({ run: r.run, capUsd: r.capUsd, spentUsd: r.spentUsd, reservedUsd: r.reservedUsd, inFlight: r.inFlight, requests: r.requests, stopped: r.stopped, refused: { ...r.refused } }));
+  }
+
+  /** The control socket (root only): POST /runs {run, capUsd, upstreams?}, DELETE /runs/<token>, GET /runs, GET /status. */
   private async controlRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const json = (status: number, o: unknown): void => {
       const text = JSON.stringify(o);
@@ -809,6 +827,7 @@ export class Meter {
     };
     const path = new URL(req.url ?? "/", "http://control").pathname;
     if (req.method === "GET" && path === "/status") return json(200, this.status());
+    if (req.method === "GET" && path === "/runs") return json(200, { runs: this.openRuns() });
     if (req.method === "POST" && path === "/runs") {
       const body = await readBody(req, 64 * 1024);
       let o: { run?: unknown; capUsd?: unknown; upstreams?: unknown };

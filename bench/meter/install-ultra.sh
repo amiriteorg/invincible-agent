@@ -202,6 +202,7 @@ To start it in a paid window, and stop it afterwards:
 Runs are opened and closed by root alone, on its control socket:
   curl -s --unix-socket /run/invmeter/control.sock -X POST -d '{"run": "<name>", "capUsd": <cap>}' http://meter/runs
   curl -s --unix-socket /run/invmeter/control.sock -X DELETE http://meter/runs/<token>
+  curl -s --unix-socket /run/invmeter/control.sock http://meter/runs
   curl -s --unix-socket /run/invmeter/control.sock http://meter/status
 Its records: /var/lib/invmeter/ledger.jsonl, requests.jsonl, usage-shapes.jsonl (Gemini's usage fields, to check).
 EOF

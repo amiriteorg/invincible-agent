@@ -14,6 +14,11 @@ it holds the spend caps for every paid run.
   - Root alone opens and closes runs, on a control socket that is mode 0600 inside the service's 0700 runtime folder:
     - `POST /runs` with `{run, capUsd, upstreams?}`;
     - `DELETE /runs/<token>`;
+    - `GET /runs`: the open runs by name, never a token. Each has `capUsd`, `spentUsd`, `reservedUsd`, `inFlight`,
+      `requests`, `stopped` (a reply came at a non-standard speed or tier) and `refused` (its requests refused for its
+      own cap, `runCap`, and for the day's, `dayCap`; the day's is checked first). A closed run isn't listed.
+      `runs.example.json` shows the shape. The rig's `meter.sh` reads it to stop a batch whose run is stopped,
+      refused or gone;
     - `GET /status`.
   - A run's token is 192 random bits and works only while the run is open. The runner and the agent only ever get
     the token.
