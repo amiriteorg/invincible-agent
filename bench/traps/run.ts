@@ -66,6 +66,12 @@ export interface Arm {
   price?: string;
   /** More IA flags for this arm ("--effort", "high", …). */
   args?: string[];
+  /**
+   * More environment variables for IA in this arm's runs, such as {"INVINCIBLE_AGENT_SYNTAX_CHECK": "off"}: an A/B of
+   * a switch on one build. Never a key (a key goes through keyFile or the meter), the price (`price`), or one of the
+   * variables the runner sets itself (armEnvProblem).
+   */
+  env?: Record<string, string>;
 }
 
 export interface RunRecord {
@@ -411,6 +417,8 @@ export async function runOne(o: RunOptions): Promise<RunRecord> {
   ];
   writeFileSync(join(runDir, "command.json"), `${JSON.stringify({ node: process.execPath, args }, null, 1)}\n`);
   const env: Record<string, string> = {
+    // The arm's first, so the runner's own variables stand whatever it holds (runAb refuses those names anyway).
+    ...arm.env,
     PATH: toolbox.path,
     HOME: join(runDir, "home"),
     TMPDIR: join(runDir, "tmp"),
@@ -592,10 +600,10 @@ export function report(all: RunRecord[], arms: Arm[], note?: string): string {
   const armNames = arms.map((a) => a.name);
   const traps = [...new Set(records.map((r) => r.trap))].sort();
   const lines: string[] = ["# Trap A/B", "", ...(note ? [note, ""] : [])];
-  lines.push("| Arm | Checkout | Commit | Model | Host | Endpoint | Through |", "|---|---|---|---|---|---|---|");
+  lines.push("| Arm | Checkout | Commit | Model | Host | Endpoint | Through | Env |", "|---|---|---|---|---|---|---|---|");
   for (const a of arms) {
     const commit = all.find((r) => r.arm === a.name)?.commit ?? null;
-    lines.push(`| ${a.name} | ${a.checkout} | ${commit ? commit.slice(0, 12) : "–"} | ${a.model} | ${a.host} | ${a.baseUrl} | ${a.meter ? `the meter (${a.meter.upstream}; each run's cost is IA's own count, the batch's total the meter's)` : "direct"} |`);
+    lines.push(`| ${a.name} | ${a.checkout} | ${commit ? commit.slice(0, 12) : "–"} | ${a.model} | ${a.host} | ${a.baseUrl} | ${a.meter ? `the meter (${a.meter.upstream}; each run's cost is IA's own count, the batch's total the meter's)` : "direct"} | ${envText(a.env)} |`);
   }
   if (cut.length) {
     lines.push("", `Stopped early: the metering proxy refused requests (a cap was reached, or it stopped the run), so no more runs started. The runs it cut off are left out of every count below: ${armNames.map((a) => `${a} ${cut.filter((r) => r.arm === a).length}`).join(", ")}.`, "");
@@ -663,6 +671,29 @@ export function report(all: RunRecord[], arms: Arm[], note?: string): string {
   return `${lines.join("\n")}\n`;
 }
 
+/** The variables the runner sets for IA itself. */
+const RUNNER_ENV = ["PATH", "HOME", "TMPDIR", "LANG", "TERM", "TRAP_API_KEY"];
+/** A word of a variable's name (between underscores) that says it holds a credential. */
+const CREDENTIAL_WORD = /^(?:API)?KEYS?$|^TOKENS?$|^SECRETS?$|^PASSWORDS?$|^PASSWD$|^CREDENTIALS?$/;
+
+/** Why an arm's env can't be used, or null. */
+export function armEnvProblem(env: unknown): string | null {
+  if (env === undefined) return null;
+  if (typeof env !== "object" || env === null || Array.isArray(env)) return "env must be an object of names and their values";
+  for (const [name, value] of Object.entries(env)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return `env: "${name}" isn't a variable's name`;
+    if (typeof value !== "string") return `env: ${name}'s value must be a string`;
+    if (RUNNER_ENV.includes(name)) return `env can't set ${name}: the runner sets it`;
+    if (name === "INVINCIBLE_AGENT_PRICE") return "env can't set INVINCIBLE_AGENT_PRICE: give the arm a price";
+    if (name.toUpperCase().split("_").some((word) => CREDENTIAL_WORD.test(word))) return `env can't set ${name}: a key goes through keyFile or the meter, never the arms file`;
+  }
+  return null;
+}
+
+/** An arm's env as the report's table shows it ("|" escaped). */
+const envText = (env: Record<string, string> | undefined): string =>
+  env && Object.keys(env).length ? Object.entries(env).map(([name, value]) => `${name}=${value}`.replace(/\|/g, "\\|")).join(" ") : "–";
+
 // ---------------------------------------------------------------------------------------------------------------
 // The whole A/B
 
@@ -689,6 +720,8 @@ export async function runAb(o: AbOptions): Promise<{ records: RunRecord[]; stopp
   for (const arm of o.arms) {
     if (arm.meter && arm.keyFile) throw new Error(`arm ${arm.name}: a meter or a key file, not both (the meter holds the key)`);
     if (arm.meter && !process.env[arm.meter.tokenEnv]) throw new Error(`arm ${arm.name}: the meter's token isn't in $${arm.meter.tokenEnv} (root's script opens the batch's run and puts it there)`);
+    const envProblem = armEnvProblem(arm.env);
+    if (envProblem) throw new Error(`arm ${arm.name}: ${envProblem}`);
   }
   const prepared = new Map<string, { dir: string; commit: string | null; cleanup: () => void }>();
   try {

@@ -60,6 +60,13 @@ node bench/traps/run.ts --config arms.json --reps 3 --concurrency 2 --out /tmp/a
 - `price` gives IA a price (`INVINCIBLE_AGENT_PRICE`) for a model its table lacks. A capped run needs one, or IA
   refuses its first request.
 - `args` adds IA flags such as `--effort`.
+- `env` adds environment variables for IA in that arm's runs, such as `{"INVINCIBLE_AGENT_SYNTAX_CHECK": "off"}`. Two
+  arms on the same checkout, one with a switch, measure that switch on one build. The report's arm table shows each
+  arm's `env`. The runner refuses an `env`, before any run, that would set:
+  - a key: a name with `KEY`, `TOKEN`, `SECRET`, `PASSWORD` or `CREDENTIAL` as a word. Keys go through `keyFile` or
+    the meter, never the arms file;
+  - the price, which `price` gives;
+  - one of the runner's own variables: `PATH`, `HOME`, `TMPDIR`, `LANG`, `TERM` or `TRAP_API_KEY`.
 
 **Every run is isolated:**
 - a fresh work folder, a HOME and TMPDIR of its own, and `LANG=C.UTF-8`;
