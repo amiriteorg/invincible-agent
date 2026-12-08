@@ -55,8 +55,11 @@ export interface MeterConfig {
   maxInFlight?: number;
   /** The largest request body (default 8 MB). */
   maxBodyBytes?: number;
-  /** How long a reply may take, start to end (default 15 minutes). */
+  /** One deadline per request, start to end: its body coming in, the provider's reply, and that reply's delivery to the
+   * client (default 15 minutes). Past it the request ends and its slot is free again. */
   upstreamTimeoutMs?: number;
+  /** How long closing a run waits for its requests under way, before it ends them (default 30 s). */
+  closeWaitMs?: number;
   /** Start only if node, the proxy's code and its config are root's and no one else can write them. */
   hardened?: boolean;
 }
@@ -263,6 +266,22 @@ interface Run {
   upstreams: string[] | null;
   open: boolean;
   drained: (() => void) | null;
+  /** Ends each of its requests under way: what closing the run uses once its wait is over. */
+  active: Set<() => void>;
+}
+
+/** What a request that has reserved its worst case settles against. */
+interface Held {
+  worst: number;
+  at: Date;
+  price: Price;
+  model: string;
+}
+
+interface Outcome {
+  usage: Usage | null;
+  status: number;
+  meter: UsageMeter | null;
 }
 
 /** The proxy's own errors: fixed text, never an exception's or a provider's. */
@@ -282,10 +301,13 @@ const ERRORS = {
   runCap: [402, "meter: this run's cap is reached"],
   unreachable: [502, "meter: the provider could not be reached"],
   timeout: [504, "meter: the provider didn't answer in time"],
+  slowBody: [408, "meter: the request's body didn't arrive in time"],
+  runClosed: [409, "meter: its run was closed while it was under way"],
   internal: [500, "meter: internal error"],
 } as const;
 
 function send(res: ServerResponse, status: number, message: string): void {
+  if (res.destroyed) return;
   if (res.headersSent) {
     res.end();
     return;
@@ -393,17 +415,34 @@ export class Meter {
     if (!(Number.isFinite(capUsd) && capUsd > 0)) return { refused: "a run needs a cap above 0" };
     if (this.committed() + capUsd > this.config.dayCapUsd + 1e-12) return { refused: "the day's cap can't hold that run" };
     const token = `meter-${randomBytes(24).toString("hex")}`;
-    this.runs.set(token, { run: capped(run), token, capUsd, spentUsd: 0, reservedUsd: 0, inFlight: 0, requests: 0, upstreams, open: true, drained: null });
+    this.runs.set(token, { run: capped(run), token, capUsd, spentUsd: 0, reservedUsd: 0, inFlight: 0, requests: 0, upstreams, open: true, drained: null, active: new Set() });
     this.ledger({ kind: "open", run: capped(run), usd: capUsd });
     return { token };
   }
 
-  /** Closes a run: no more of its requests start, and it returns once those under way have ended. */
+  /**
+   * Closes a run: no more of its requests start. It waits for those under way, for closeWaitMs at most, then ends any
+   * still going (each keeps its reservation as its cost), and returns once they have settled.
+   */
   async closeRun(token: string): Promise<Run | null> {
     const r = this.runs.get(token);
     if (!r || !r.open) return null;
     r.open = false;
-    if (r.inFlight > 0) await new Promise<void>((resolve) => (r.drained = resolve));
+    if (r.inFlight > 0) {
+      const drained = new Promise<"drained">((resolve) => (r.drained = () => resolve("drained")));
+      const within = async (ms: number): Promise<boolean> => {
+        let timer: NodeJS.Timeout | undefined;
+        const late = new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), ms)));
+        const first = await Promise.race([drained, late]);
+        clearTimeout(timer);
+        return first === "drained";
+      };
+      if (!(await within(this.config.closeWaitMs ?? 30_000))) {
+        for (const end of r.active) end();
+        // Ended, each settles at once; the bound only guards against one that somehow doesn't.
+        await within(5_000);
+      }
+    }
     this.ledger({ kind: "close", run: r.run, usd: r.spentUsd });
     return r;
   }
@@ -441,73 +480,121 @@ export class Meter {
     if (!run || !run.open) return fail(res, "token");
     if (run.upstreams && !run.upstreams.includes(name)) return fail(res, "upstreamDenied");
 
-    const body = await readBody(req, this.config.maxBodyBytes ?? 8 * 1024 * 1024);
-    if (body === null) return fail(res, "tooLarge");
-    let parsed: Record<string, unknown>;
-    try {
-      parsed = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
-    } catch {
-      return fail(res, "badBody");
-    }
-    const model = typeof parsed.model === "string" ? parsed.model : "";
-    if (!upstream.models.includes(model)) return fail(res, "model");
-    const tools = Array.isArray(parsed.tools) ? (parsed.tools as Record<string, unknown>[]) : [];
-    const serverTools =
-      upstream.format === "anthropic"
-        ? tools.some((t) => t && t.type !== undefined && t.type !== "custom") || parsed.mcp_servers !== undefined || parsed.container !== undefined
-        : tools.some((t) => !t || t.type !== "function");
-    if (serverTools) return fail(res, "serverTools");
-    const maxTokens = parsed.max_tokens ?? parsed.max_completion_tokens;
-    if (!isCount(maxTokens) || maxTokens === 0 || maxTokens > 1_000_000) return fail(res, "maxTokens");
-    const price = this.price(model);
-    if (!price) return fail(res, "noPrice");
-
-    // Reserve the worst case, all in one synchronous step: no request can slip between the check and the reservation.
+    // The slot comes before the body is read, and one deadline runs from here to the reply's last byte. So a client
+    // that sends or reads slowly, or a provider that hangs, holds a slot (and keeps its run from closing) no longer.
     if (this.inFlight >= (this.config.maxInFlight ?? 8)) return fail(res, "busy");
-    const at = new Date();
-    const worst = worstCaseUsd(price, upstream.format, body.length, maxTokens, at);
-    this.rollDay();
-    if (!run.open) return fail(res, "token");
-    if (this.spentToday + this.reservedToday + worst > this.config.dayCapUsd + 1e-12) return fail(res, "dayCap");
-    if (run.spentUsd + run.reservedUsd + worst > run.capUsd + 1e-12) return fail(res, "runCap");
-    run.reservedUsd += worst;
-    run.inFlight++;
-    run.requests++;
-    this.reservedToday += worst;
     this.inFlight++;
-
-    let usage: Usage | null = null;
-    let status = 0;
-    let meter: UsageMeter | null = null;
-    try {
-      ({ usage, status, meter } = await this.relay(req, res, upstream, name, body, parsed));
-    } finally {
-      // The reply's own counts, priced; the whole reservation when they can't be read, or none came.
-      const cost = usage ? usageCostUsd(usage, price, at) : worst;
-      run.reservedUsd -= worst;
-      this.reservedToday -= worst;
-      run.spentUsd += cost;
-      this.spentToday += cost;
-      this.monthByUpstream.set(name, (this.monthByUpstream.get(name) ?? 0) + cost);
+    run.inFlight++;
+    const abort = new AbortController();
+    const at: { phase: "body" | "provider" | "reply" } = { phase: "body" };
+    let held: Held | null = null;
+    let outcome: Outcome = { usage: null, status: 0, meter: null };
+    let released = false;
+    // Settles the request (if it reserved) and frees its slot: once, when it ends, however it ends.
+    const release = (): void => {
+      if (released) return;
+      released = true;
+      clearTimeout(deadline);
+      run.active.delete(closing);
+      if (held) this.settle(run, name, upstream, held, outcome);
       run.inFlight--;
       this.inFlight--;
-      this.ledger({ kind: "spend", run: run.run, upstream: name, model: capped(model), usd: cost });
-      this.log(this.requestsPath, { run: run.run, upstream: name, host: capped(new URL(upstream.baseUrl).host), model: capped(model), status, ...(usage ?? {}), usageKnown: usage !== null, costUsd: cost, reservedUsd: worst });
-      if (upstream.recordUsageShape && meter?.raw && this.shapesLeft-- > 0) this.log(this.shapesPath, { upstream: name, model: capped(model), status, usage: numbersIn(meter.raw) });
       if (run.inFlight === 0 && run.drained) run.drained();
+    };
+    let ended = false;
+    // The deadline, or the run's close: the provider call stops, the client gets a fixed answer if nothing was sent
+    // yet (or its connection goes), and the reservation is the request's cost.
+    const end = (why: "deadline" | "closed"): void => {
+      if (ended) return;
+      ended = true;
+      abort.abort();
+      if (at.phase === "reply" || res.headersSent || res.destroyed) {
+        res.destroy();
+      } else {
+        const [status, message] = ERRORS[why === "closed" ? "runClosed" : at.phase === "body" ? "slowBody" : "timeout"];
+        const text = JSON.stringify({ error: { message } });
+        res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text), connection: "close" });
+        res.end(text, () => res.destroy());
+        setTimeout(() => res.destroy(), 1000).unref();
+      }
+      release();
+    };
+    const closing = (): void => end("closed");
+    run.active.add(closing);
+    const deadline = setTimeout(() => end("deadline"), this.config.upstreamTimeoutMs ?? 15 * 60_000);
+    try {
+      let body: Buffer | null;
+      try {
+        body = await readBody(req, this.config.maxBodyBytes ?? 8 * 1024 * 1024);
+      } catch {
+        return; // the client went, or the request was ended
+      }
+      if (ended) return;
+      if (body === null) return fail(res, "tooLarge");
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
+      } catch {
+        return fail(res, "badBody");
+      }
+      const model = typeof parsed.model === "string" ? parsed.model : "";
+      if (!upstream.models.includes(model)) return fail(res, "model");
+      const tools = Array.isArray(parsed.tools) ? (parsed.tools as Record<string, unknown>[]) : [];
+      const serverTools =
+        upstream.format === "anthropic"
+          ? tools.some((t) => t && t.type !== undefined && t.type !== "custom") || parsed.mcp_servers !== undefined || parsed.container !== undefined
+          : tools.some((t) => !t || t.type !== "function");
+      if (serverTools) return fail(res, "serverTools");
+      const maxTokens = parsed.max_tokens ?? parsed.max_completion_tokens;
+      if (!isCount(maxTokens) || maxTokens === 0 || maxTokens > 1_000_000) return fail(res, "maxTokens");
+      const price = this.price(model);
+      if (!price) return fail(res, "noPrice");
+
+      // Reserve the worst case, all in one synchronous step: no request can slip between the check and the reservation.
+      const now = new Date();
+      const worst = worstCaseUsd(price, upstream.format, body.length, maxTokens, now);
+      this.rollDay();
+      if (!run.open) return fail(res, "token");
+      if (this.spentToday + this.reservedToday + worst > this.config.dayCapUsd + 1e-12) return fail(res, "dayCap");
+      if (run.spentUsd + run.reservedUsd + worst > run.capUsd + 1e-12) return fail(res, "runCap");
+      run.reservedUsd += worst;
+      run.requests++;
+      this.reservedToday += worst;
+      held = { worst, at: now, price, model };
+      at.phase = "provider";
+      outcome = await this.relay(req, res, upstream, name, body, parsed, abort, at);
+    } finally {
+      release();
     }
   }
 
+  /** The reply's own counts, priced; the whole reservation when they can't be read, or none came. */
+  private settle(run: Run, name: string, upstream: Upstream, held: Held, outcome: Outcome): void {
+    const { usage, status, meter } = outcome;
+    const cost = usage ? usageCostUsd(usage, held.price, held.at) : held.worst;
+    run.reservedUsd -= held.worst;
+    this.reservedToday -= held.worst;
+    run.spentUsd += cost;
+    this.spentToday += cost;
+    this.monthByUpstream.set(name, (this.monthByUpstream.get(name) ?? 0) + cost);
+    this.ledger({ kind: "spend", run: run.run, upstream: name, model: capped(held.model), usd: cost });
+    this.log(this.requestsPath, { run: run.run, upstream: name, host: capped(new URL(upstream.baseUrl).host), model: capped(held.model), status, ...(usage ?? {}), usageKnown: usage !== null, costUsd: cost, reservedUsd: held.worst });
+    if (upstream.recordUsageShape && meter?.raw && this.shapesLeft-- > 0) this.log(this.shapesPath, { upstream: name, model: capped(held.model), status, usage: numbersIn(meter.raw) });
+  }
+
   /** Forwards the request and streams the reply back, reading its counts; the proxy's own errors are fixed text. */
-  private async relay(req: IncomingMessage, res: ServerResponse, upstream: Upstream, name: string, body: Buffer, parsed: Record<string, unknown>): Promise<{ usage: Usage | null; status: number; meter: UsageMeter | null }> {
+  private async relay(req: IncomingMessage, res: ServerResponse, upstream: Upstream, name: string, body: Buffer, parsed: Record<string, unknown>, abort: AbortController, at: { phase: "body" | "provider" | "reply" }): Promise<Outcome> {
     const headers: Record<string, string> = { "content-type": "application/json", accept: String(req.headers.accept ?? "text/event-stream, application/json") };
     for (const h of ["anthropic-version", "anthropic-beta"]) if (typeof req.headers[h] === "string") headers[h] = req.headers[h] as string;
     const key = this.keys.get(name)!;
     if (upstream.format === "anthropic") headers["x-api-key"] = key;
     else headers.authorization = `Bearer ${key}`;
-    const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), this.config.upstreamTimeoutMs ?? 15 * 60_000);
+    // The client's end: once it has gone, or the request has been ended, a wait for it to read more ends too.
+    const gone = new Promise<void>((resolve) => {
+      if (res.destroyed) resolve();
+      else res.once("close", () => resolve());
+    });
     const clientGone = (): void => abort.abort();
     res.on("close", clientGone);
     try {
@@ -518,24 +605,30 @@ export class Meter {
         fail(res, abort.signal.aborted ? "timeout" : "unreachable");
         return { usage: null, status: abort.signal.aborted ? 504 : 502, meter: null };
       }
+      if (res.destroyed) return { usage: null, status: reply.status, meter: null };
+      at.phase = "reply";
       res.writeHead(reply.status, { "content-type": reply.headers.get("content-type") ?? "application/json" });
       const meter = new UsageMeter(upstream.format, upstream.reasoningApart === true, JSON.stringify(parsed).includes('"ttl":"1h"'));
       let complete = false;
       try {
+        let broke = false;
         if (reply.body) {
           for await (const chunk of reply.body) {
             meter.feed(chunk as Uint8Array);
-            if (!res.write(chunk)) await Promise.race([once(res, "drain"), once(res, "close")]);
+            if (res.destroyed) {
+              broke = true;
+              break;
+            }
+            if (!res.write(chunk)) await Promise.race([once(res, "drain"), gone]);
           }
         }
-        complete = true;
+        complete = !broke;
       } catch {
-        // the stream broke or the time ran out: the reservation stands
+        // the stream broke, or the deadline or the client ended it: the reservation stands
       }
       res.end();
       return { usage: complete && reply.ok ? meter.result() : reply.ok ? null : { input: 0, cacheRead: 0, write5m: 0, write1h: 0, output: 0 }, status: reply.status, meter };
     } finally {
-      clearTimeout(timer);
       res.off("close", clientGone);
     }
   }

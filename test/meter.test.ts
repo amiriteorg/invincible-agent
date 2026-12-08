@@ -18,7 +18,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { request } from "node:http";
+import { createServer, request, type ClientRequest } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { Meter, worstCaseUsd, type MeterConfig, type Upstream } from "../bench/meter/proxy.ts";
@@ -86,6 +87,54 @@ describe("the metering proxy", () => {
     assert.equal(r.status, 200, JSON.stringify(r.json));
     return String(r.json.token);
   };
+  /** A provider whose reply never ends: it streams as fast as its reader takes it. */
+  const endless = async (): Promise<{ url: string; close(): Promise<void> }> => {
+    const server = createServer((req, res) => {
+      req.resume();
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const chunk = `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "x".repeat(64_000) } }] })}\n\n`;
+      const pump = (): void => {
+        while (!res.destroyed && res.write(chunk));
+        if (!res.destroyed) res.once("drain", pump);
+      };
+      pump();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return {
+      url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      close: () =>
+        new Promise<void>((resolve) => {
+          server.closeAllConnections();
+          server.close(() => resolve());
+        }),
+    };
+  };
+  /** A request whose reply its client never reads, past the headers. */
+  const stalledReader = (url: string, headers: Record<string, string>, body: string): Promise<{ status: number; req: ClientRequest }> =>
+    new Promise((resolve, reject) => {
+      const u = new URL(url);
+      const req = request({ host: u.hostname, port: u.port, path: u.pathname, method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body), ...headers } }, (res) => {
+        res.pause();
+        resolve({ status: res.statusCode ?? 0, req });
+      });
+      req.on("error", reject);
+      req.end(body);
+    });
+  /** A request that declares a body and never sends it: its answer's status, or "no answer" within `waitMs`. */
+  const withheldBody = (url: string, headers: Record<string, string>, waitMs: number): Promise<number | "no answer"> =>
+    new Promise((resolve) => {
+      const u = new URL(url);
+      const req = request({ host: u.hostname, port: u.port, path: u.pathname, method: "POST", headers: { "content-type": "application/json", "content-length": 200, ...headers } }, (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      });
+      req.on("error", () => resolve("no answer"));
+      req.flushHeaders();
+      setTimeout(() => {
+        resolve("no answer");
+        req.destroy();
+      }, waitMs);
+    });
 
   before(() => {
     dir = tempDir("meter-");
@@ -333,6 +382,63 @@ describe("the metering proxy", () => {
     assert.ok(Math.abs(Number(closed.json.spentUsd) - want) < 1e-12, `${String(closed.json.spentUsd)} for ${want}`);
   });
 
+  it("N4: takes a request's slot before reading its body: past the in-flight limit, it is refused before its body comes", async () => {
+    const up = await fake("openai", turns(3, { text: "slow", delayMs: 800 }));
+    const m = await startMeter("n4", { deep: deep(up.url) }, { maxInFlight: 1 });
+    const token = await open(m.socket, "slots", 0.5);
+    const first = post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat());
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(await withheldBody(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, 500), 429, "refused at once, its body never read");
+    assert.equal((await first).status, 200);
+  });
+
+  it("N1: a client that stops reading holds its slot no longer than the deadline, and its run still closes", async () => {
+    const stream = await endless();
+    const up = await fake("openai", turns(3));
+    const m = await startMeter("n1", { endless: deep(stream.url), deep: deep(up.url) }, { maxInFlight: 1, upstreamTimeoutMs: 400 });
+    const stalledToken = await open(m.socket, "stalled", 0.5);
+    const token = await open(m.socket, "next", 0.5);
+    const body = chat();
+    const stalled = await stalledReader(`${m.base}/endless/chat/completions`, { authorization: `Bearer ${stalledToken}` }, body);
+    try {
+      assert.equal(stalled.status, 200);
+      await new Promise((r) => setTimeout(r, 900));
+      assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat())).status, 200, "the stalled request's slot came back at its deadline");
+      const closed = await Promise.race([control(m.socket, "DELETE", `/runs/${stalledToken}`), new Promise<null>((r) => setTimeout(() => r(null), 2000))]);
+      assert.ok(closed, "the stalled request's run closed");
+      const want = worstCaseUsd(PRICES["deepseek-flash"]!, "openai", Buffer.byteLength(body), 1000, new Date());
+      assert.ok(Math.abs(Number(closed.json.spentUsd) - want) < 1e-12, `charged its reservation: ${String(closed.json.spentUsd)} for ${want}`);
+    } finally {
+      stalled.req.destroy();
+      await stream.close();
+    }
+  });
+
+  it("N1: a client that withholds its body is answered at the deadline, and its slot comes back", async () => {
+    const up = await fake("openai", turns(3));
+    const m = await startMeter("n1b", { deep: deep(up.url) }, { maxInFlight: 1, upstreamTimeoutMs: 400 });
+    const token = await open(m.socket, "withheld", 0.5);
+    assert.equal(await withheldBody(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, 2000), 408);
+    assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat())).status, 200);
+  });
+
+  it("N1: closing a run waits a bounded time, then ends its requests still under way, charging their reservations", async () => {
+    const up = await fake("openai", turns(2, { text: "late", delayMs: 3000 }));
+    const m = await startMeter("n1c", { deep: deep(up.url) }, { upstreamTimeoutMs: 10_000, closeWaitMs: 300 });
+    const token = await open(m.socket, "closing", 0.5);
+    const body = chat();
+    const call = post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, body);
+    await new Promise((r) => setTimeout(r, 100));
+    const started = Date.now();
+    const closed = await control(m.socket, "DELETE", `/runs/${token}`);
+    assert.ok(Date.now() - started < 1500, `closed in ${Date.now() - started} ms`);
+    const r = await call;
+    assert.equal(r.status, 409);
+    assert.equal(message(r), "meter: its run was closed while it was under way");
+    const want = worstCaseUsd(PRICES["deepseek-flash"]!, "openai", Buffer.byteLength(body), 1000, new Date());
+    assert.ok(Math.abs(Number(closed.json.spentUsd) - want) < 1e-12, `${String(closed.json.spentUsd)} for ${want}`);
+  });
+
   /** The install step (bench/meter/install-ultra.sh) and the unit text it writes, from its own heredocs. */
   const installStep = (): { script: string; unit: string } => {
     const script = readFileSync(join(ROOT, "bench", "meter", "install-ultra.sh"), "utf8");
@@ -341,7 +447,7 @@ describe("the metering proxy", () => {
 
   it("12: runs under systemd as its own user, with its keys by LoadCredential and a sandbox", () => {
     const { script, unit } = installStep();
-    for (const line of ["User=invmeter", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "CapabilityBoundingSet=", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6", "RuntimeDirectoryMode=0700", "StateDirectory=invmeter", "UMask=0077"]) {
+    for (const line of ["User=invmeter", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "CapabilityBoundingSet=", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6", "RuntimeDirectoryMode=0700", "StateDirectory=invmeter", "UMask=0077", "MemoryMax=512M"]) {
       assert.ok(unit.split("\n").includes(line), line);
     }
     assert.match(unit, /^ExecStart=\/opt\/invmeter\/bin\/node \/opt\/invmeter\/app\/bench\/meter\/proxy\.ts --config \/etc\/invmeter\/meter\.json$/m);

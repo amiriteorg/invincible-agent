@@ -18,7 +18,8 @@ it holds the spend caps for every paid run.
   - A run's token is 192 random bits and works only while the run is open. The runner and the agent only ever get
     the token.
   - Ultra is shared, so loopback is no trust boundary: the token is the gate.
-  - A run closes only once its requests under way have ended.
+  - Closing a run waits for its requests under way, for 30 seconds at most (`closeWaitMs`). Then it ends any still
+    going: each is answered 409, or its connection goes, and its reservation is its cost.
 - **One request per kind of provider.** Only a `POST` to `/<upstream>/chat/completions` (OpenAI-style) or to
   `/<upstream>/v1/messages` (Anthropic) is forwarded, with no query, to that upstream's `baseUrl` and nowhere else.
   - The request goes unchanged, except that the run's token is replaced by the key.
@@ -40,8 +41,14 @@ it holds the spend caps for every paid run.
   - **After the reply,** the reservation becomes the provider's own count, priced with cache writes by their lifetime
     (5 minutes at 1.25× input, an hour at 2×). It stays whole when the reply's counts can't be read: a non-number,
     a broken stream, a timeout, the client gone.
-- **Limits.** At most 8 requests are under way at once (429 past that). A reply has 15 minutes, start to end (504).
-  The client's reading speed is respected.
+- **Limits.**
+  - **Slots:** at most 8 requests are under way at once, 429 past that. A request takes its slot before its body is
+    read, so 8 bodies at most are ever in memory, and the unit caps the service at `MemoryMax=512M`.
+  - **One deadline per request,** 15 minutes, start to end: its body coming in, the provider's reply, and that reply's
+    delivery to the client. Past it, the provider call stops and the reservation is the cost. A client still sending
+    gets 408, one waiting for the provider gets 504, and one reading the reply loses its connection. Either way the
+    slot is free again.
+  - The client's reading speed is respected, up to that deadline.
 - **Errors.** The proxy's own errors are fixed text, never an exception's or a provider's. The provider's replies,
   errors included, pass through as sent, since Invincible-agent reads them (a context that's too long, a rate limit).
 - **No key switch.** No other key is ever tried on its own. Using the spare key means changing the config.
