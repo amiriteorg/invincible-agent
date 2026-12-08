@@ -32,6 +32,21 @@
 #     The job is named as compare.sh names its jobs: <label>__invincible-agent__<model>__<tasks>.
 #   - Blocked, headless, install cache: set INVBENCH_BLOCK_BENCHMARK=1, INVBENCH_NONINTERACTIVE=1 and
 #     INVBENCH_INSTALL_CACHE=1 as for any run; they pass through.
+#   - A blocked batch starts its own filter (bench/filter.sh) and takes it down when it ends. So it
+#     refuses to start while the filter is up for another run, such as the TB2 repeats.
+#
+# Stopping a batch early: send SIGTERM to its Harbor process, by PID.
+#   pgrep -af -- '--job-name <label>__invincible-agent__'   # Harbor's is the "harbor run" line
+#   kill -TERM <that PID>
+# Then:
+#   - Harbor cancels the running trials;
+#   - bench/run.sh records what ran (its summary; the token scrubbed from what the run wrote) and takes
+#     down the filter it started;
+#   - this script closes the run on the proxy and writes the proxy's count.
+# Other signals:
+#   - SIGTERM to this script alone waits for bench/run.sh to end, which doesn't get the signal.
+#   - SIGTERM to the batch's whole process group also stops it and closes the run. But bench/run.sh dies
+#     at once: it skips its records, and takes the filter down while Harbor is still cancelling.
 set -euo pipefail
 
 RIG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -177,6 +192,15 @@ run_batch() {
   local job="${label}__invincible-agent__${model//\//-}__${scope}"
   JOB_DIR="$BENCH_ROOT/jobs/$job"
   [[ ! -e $JOB_DIR ]] || die "job $job already exists: pick another --label"
+  if [[ ${INVBENCH_BLOCK_BENCHMARK:-0} == 1 ]]; then
+    # bench/run.sh would replace a running filter (a fresh CA) and take it down at its end, under
+    # whichever run is using it.
+    local filter=invbench-filter
+    [[ ${INVBENCH_BENCHMARK:-terminal-bench-2.0} != swe-bench-verified ]] || filter=invbench-filter-swebv
+    if [[ $(docker inspect -f '{{.State.Running}}' "$filter" 2>/dev/null) == true ]]; then
+      die "the benchmark filter ($filter) is up for another run, such as the TB2 repeats; a blocked batch starts its own, so run it once that run has ended"
+    fi
+  fi
   check_route
 
   # Open the run. Its token stays in this process, and in bench/run.sh's environment.

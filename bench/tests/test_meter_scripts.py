@@ -102,6 +102,7 @@ class Sandbox:
               "network create") exit 0 ;;
               "run --rm") echo "probe: ${FAKE_PROBE_RC:-0}" >&2; exit "${FAKE_PROBE_RC:-0}" ;;
             esac
+            if [ "$1" = inspect ] && [ -n "$FAKE_FILTER_UP" ]; then echo true; exit 0; fi
             case "$1" in ps) exit 0 ;; inspect|image) exit 1 ;; esac
             exit 0
             """)
@@ -355,6 +356,20 @@ class MeterShTest(unittest.TestCase):
             self.assertIn(said, run.stderr)
         self.assertEqual(seen, [])
         self.assertFalse(self.run_capture.exists())
+
+    def test_a_blocked_batch_waits_while_another_run_holds_the_filter(self):
+        # bench/run.sh would replace that run's filter and take it down at the batch's end.
+        control, seen = start_control(self, (200, {"token": TOKEN}))
+        held = self.meter("run", "--cap", "1", "--label", "x", "deepseek/deepseek-flash", "--task", "regex-log",
+                          control=control, INVBENCH_BLOCK_BENCHMARK="1", FAKE_FILTER_UP="1")
+        self.assertEqual(held.returncode, 2)
+        self.assertIn("the benchmark filter (invbench-filter) is up for another run", held.stderr)
+        self.assertEqual(seen, [])
+        self.assertFalse(self.run_capture.exists())
+        free = self.meter("run", "--cap", "1", "--label", "y", "deepseek/deepseek-flash", "--task", "regex-log",
+                          control=control, INVBENCH_BLOCK_BENCHMARK="1")
+        self.assertEqual(free.returncode, 0, free.stderr)
+        self.assertEqual([s[0] for s in seen], ["POST", "DELETE"])
 
     def test_check(self):
         control, _ = start_control(self, (200, {"token": TOKEN}))
