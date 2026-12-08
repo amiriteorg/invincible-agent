@@ -20,10 +20,23 @@ describe("model families", () => {
     assert.equal(familyOf("m", "not a url"), "other");
   });
 
-  it("give every family today's behaviour for now: its family, and no reasoning settings of its own", () => {
-    for (const [model, family] of [["claude-haiku-5-5", "anthropic"], ["gemini-4-neon", "gemini"], ["deepseek-flash", "deepseek"], ["qwen3-coder", "other"]] as const) {
+  it("give each family its normal reasoning settings: Claude effort high; DeepSeek, Gemini and others nothing (the endpoint's default)", () => {
+    assert.deepEqual(profileFor("claude-opus-5-5", "https://api.anthropic.com"), { family: "anthropic", reasoning: { thinking: null, effort: "high", budgetTokens: null } });
+    for (const [model, family] of [["models/gemini-4-neon", "gemini"], ["deepseek-flash", "deepseek"], ["qwen3-coder", "other"]] as const) {
       assert.deepEqual(profileFor(model, "http://127.0.0.1:9"), { family, reasoning: NO_REASONING });
     }
+  });
+
+  it("send the study's models their family's settings, under the run's flags", () => {
+    const base = { provider: "anthropic", "base-url": "https://api.anthropic.com" } as const;
+    assert.deepEqual(resolveConfig({ ...base, model: "claude-opus-5-5" }, {}).reasoning, { thinking: null, effort: "high", budgetTokens: null });
+    assert.deepEqual(resolveConfig({ ...base, model: "claude-opus-5-5", effort: "low" }, {}).reasoning, { thinking: null, effort: "low", budgetTokens: null });
+    // A Claude model that takes no effort setting gets none from its profile, and the run says so.
+    const haiku = resolveConfig({ ...base, model: "claude-haiku-4-5" }, {});
+    assert.deepEqual(haiku.reasoning, NO_REASONING);
+    assert.ok(haiku.warnings.some((w) => /The anthropic profile's reasoning settings don't suit claude-haiku-4-5/.test(w)), haiku.warnings.join("\n"));
+    assert.deepEqual(resolveConfig({ model: "deepseek-flash", provider: "openai", "base-url": "https://api.deepseek.com" }, {}).reasoning, NO_REASONING);
+    assert.deepEqual(resolveConfig({ model: "models/gemini-4-neon", provider: "openai", "base-url": "https://generativelanguage.googleapis.com/v1beta/openai" }, {}).reasoning, NO_REASONING);
   });
 
   /** A family's profile with base reasoning settings, as a measured delta would give it. */

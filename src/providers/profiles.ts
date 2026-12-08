@@ -19,8 +19,15 @@ export interface ModelProfile {
   reasoning: Reasoning;
 }
 
+/**
+ * Each family's normal settings (the cross-model study's, ruled 8 Dec 2026), pinned by test/golden/requests:
+ * - Anthropic: effort high (output_config). Claude's current models think adaptively whatever is sent, and Opus 5.5's
+ *   own default effort is medium, a level below what Anthropic advises for agentic coding.
+ * - DeepSeek: nothing, as measured so far (the 6 Dec run and the repeats).
+ * - Gemini: nothing. Gemini 4 can't stop reasoning, and Neon's default level is high.
+ */
 const PROFILES: Readonly<Record<Family, ModelProfile>> = {
-  anthropic: { family: "anthropic", reasoning: NO_REASONING },
+  anthropic: { family: "anthropic", reasoning: { thinking: null, effort: "high", budgetTokens: null } },
   deepseek: { family: "deepseek", reasoning: NO_REASONING },
   gemini: { family: "gemini", reasoning: NO_REASONING },
   other: { family: "other", reasoning: NO_REASONING },
