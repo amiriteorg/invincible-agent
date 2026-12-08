@@ -1,0 +1,120 @@
+# The metering proxy
+
+Paid eval runs on a shared host go through this proxy. It holds the providers' keys, so the agent never has one, and
+it holds the spend caps for every paid run.
+
+## What it does
+
+- **Keys.**
+  - Under systemd the keys come by `LoadCredential=` from root's own files. The proxy sees them only in
+    `$CREDENTIALS_DIRECTORY`, and its user never holds a copy.
+  - A key must be one line of printable characters, 16 to 512 of them. A key file anyone else can read, or a
+    sign-in token (Invincible-agent's own check), stops the start, and the message never quotes the key.
+- **Runs.**
+  - Root alone opens and closes runs, on a control socket that is mode 0600 inside the service's 0700 runtime folder:
+    - `POST /runs` with `{run, capUsd, upstreams?}`;
+    - `DELETE /runs/<token>`;
+    - `GET /status`.
+  - A run's token is 192 random bits and works only while the run is open. The runner and the agent only ever get
+    the token.
+  - Ultra is shared, so loopback is no trust boundary: the token is the gate.
+  - Closing a run waits for its requests under way, for 30 seconds at most (`closeWaitMs`). Then it ends any still
+    going: each is answered 409, or its connection goes, and its reservation is its cost.
+- **One request per kind of provider.** Only a `POST` to `/<upstream>/chat/completions` (OpenAI-style) or to
+  `/<upstream>/v1/messages` (Anthropic) is forwarded, with no query, to that upstream's `baseUrl` and nowhere else.
+  - The request goes unchanged, except that the run's token is replaced by the key.
+  - Redirects aren't followed.
+  - Every other method or path gets a 404 and goes nowhere.
+- **What may be asked.** Only what Invincible-agent itself sends, so that nothing in a request can raise its price
+  past its worst case.
+  - **The fields:** exactly the top-level fields of IA's own requests (`test/golden/requests`, `BODY_FIELDS`).
+    - OpenAI-style: `model`, `messages`, `stream`, `stream_options`, `tools`, `max_tokens`.
+    - Anthropic: `model`, `max_tokens`, `stream`, `system`, `messages`, `tools`.
+
+    Any other field is refused by name. That covers `speed` (fast mode, twice the price), `n` above 1,
+    `service_tier`, `inference_geo`, `fallbacks`, `context_management` and top-level `cache_control`. IA's optional
+    `temperature`, `thinking`, `reasoning_effort` and `output_config` are refused too, until its golden requests
+    carry them.
+  - **No beta headers** (`anthropic-beta`): each can switch on a feature the worst case doesn't cover. Only
+    `anthropic-version` is passed on.
+  - **Inline content only:** the block and part types IA sends, with images in base64 (Anthropic) or as `data:` URLs
+    (OpenAI-style). An image or document the provider would fetch itself, from a URL or a file, is refused.
+  - The model must be one the upstream lists, exactly.
+  - `max_tokens` must be a whole number; with `max_completion_tokens` as well, the larger counts.
+  - Server-side tools are refused: for Anthropic, a tool with a `type` other than `custom`, `mcp_servers` or
+    `container`; for OpenAI-style providers, a tool that isn't a `function`.
+  - A body over 8 MB is refused.
+- **What comes back.** A reply that reports a speed or service tier other than the standard one (`usage.speed` or
+  `usage.service_tier` for Anthropic, `service_tier` for OpenAI-style) stops its run: no more of its requests go out.
+  - The reply goes no further: the client gets a fixed 502 if nothing had been passed on yet, or loses its connection.
+  - It costs at least twice its own counts (fast mode's price) and at least its reservation.
+- **Caps (HTTP 402).** Every request reserves its worst case before it is forwarded, in one synchronous step, so
+  requests in parallel can't overshoot a cap.
+  - **The worst case:** each byte of the body counts as a prompt token at the dearest input rate (for Anthropic, an
+    hour-long cache write), plus `max_tokens` of output, at the hour's price.
+  - **A run** is refused once its spend and reservations would pass its cap.
+  - **The day (UTC)** is refused once the day's spend and reservations would pass the day's cap. A run opens only if
+    what open runs could still spend leaves room for its cap.
+  - **After the reply,** the reservation becomes the provider's own count, priced with cache writes by their lifetime
+    (5 minutes at 1.25× input, an hour at 2×). It stays whole when the reply's counts can't be read: a non-number,
+    a broken stream, a timeout, the client gone.
+- **Limits.**
+  - **Slots:** at most 8 requests are under way at once, 429 past that. A request takes its slot before its body is
+    read, so 8 bodies at most are ever in memory, and the unit caps the service at `MemoryMax=512M`.
+  - **One deadline per request,** 15 minutes, start to end: its body coming in, the provider's reply, and that reply's
+    delivery to the client. Past it, the provider call stops and the reservation is the cost. A client still sending
+    gets 408, one waiting for the provider gets 504, and one reading the reply loses its connection. Either way the
+    slot is free again.
+  - The client's reading speed is respected, up to that deadline.
+- **Errors.**
+  - The proxy's own errors are fixed text, never an exception's or a provider's.
+  - A provider's error reply goes back capped at its first 16 KB, which hold what Invincible-agent reads there (a
+    context that's too long, a rate limit). The rest is never read.
+  - A provider's error text goes into no record.
+- **No key switch.** No other key is ever tried on its own. Using the spare key means changing the config.
+- **Records** under `stateDir`, mode 600, with every logged field capped:
+  - `ledger.jsonl`: opened runs, each request's cost, closed runs. The day's and the month's spend survive a restart.
+  - `requests.jsonl`: each request's run, upstream, host, model, status, counts, cost and reservation.
+  - `usage-shapes.jsonl`, for upstreams marked `recordUsageShape`: each reply's usage fields, names and numbers only.
+    This is for checking whether Gemini counts thinking inside `completion_tokens`. Until that is checked, Gemini's
+    upstream has `reasoningApart` set, so any `reasoning_tokens` are added to its output: the cautious way for the
+    caps.
+
+  `GET /status` gives the day's spend, the reservations, the requests under way, and each upstream's month to date,
+  which is the figure to read against Gemini's plan credits.
+- **Hardened** (`"hardened": true`): it starts only if node, its three code files and its config, and every folder
+  above them, are root's and writable by no one else.
+
+## Installing it on Ultra
+
+`install-ultra.sh` is the root step, for the operator to read and run (`NODE=… CHECKOUT=… sh install-ultra.sh`).
+- **Node:** `NODE` must be root's all the way up: the file, and every folder above it, root's and writable by no one
+  else. A root-owned file in a folder another user can write (`/tmp`, a home) could be swapped between the check and
+  its use, so it is refused. `NODE` is checked before it is run even once.
+- **The checkout:** `CHECKOUT` must be root's throughout. That covers every folder above it, and every file and folder
+  in it, each root's and writable by no one else. A clone or a `git archive` that root made, say under
+  `/root/invincible-bench/`, passes.
+- **The commit:** from a git checkout, the proxy's files must be as its commit has them. From a `git archive`, which
+  has no `.git`, set `COMMIT` to the full commit it was archived from. Either way, `/opt/invmeter/COMMIT` names what is
+  installed.
+- **Install:** it installs `NODE` and the proxy's code (`proxy.ts`, plus IA's `models.ts` and `credentials.ts`)
+  into `/opt/invmeter`, root's.
+- **User:** it creates `invmeter`.
+- **Config:** it writes `/etc/invmeter/meter.json` (0640 root:invmeter), so invmeter can read the config but can't
+  change it. Root never writes into a folder invmeter owns.
+- **Unit:** it installs `invmeter.service` from the unit's text in the script itself, never from the checkout. It adds
+  a `LoadCredential=` line for each key in `/root/invincible-bench/keys/` that is there.
+- **Sandbox:** the unit runs as `User=invmeter` with `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`,
+  `PrivateTmp`, an empty `CapabilityBoundingSet`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, and write
+  access to its own state folder only.
+
+It starts nothing. `systemctl start invmeter` and `systemctl stop invmeter` do that, with no PID files.
+
+From a task's container, 127.0.0.1 is the container's own loopback. There, the host's address on the task network
+goes in `listen`, and the rig gives the container that address as a hostname (`extra_hosts`).
+
+## Tests
+
+`test/meter.test.ts` runs the proxy against the fake model standing in for the providers. It has a test for each
+finding of the security review, plus what the proxy did before: the key in place of the token, usage counted,
+refusals without an open run, and a whole Invincible-agent run carried through.

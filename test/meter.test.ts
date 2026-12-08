@@ -1,0 +1,654 @@
+/**
+ * The metering proxy (bench/meter), against the fake model standing in for the providers. What its security review
+ * asked for, each with a test:
+ * 1. parallel requests can't overshoot a run's cap or the day's: each reserves its worst case before it is forwarded,
+ *    and a run closes only after its requests have ended;
+ * 2. only one method and path per kind of provider is forwarded;
+ * 3. a key that isn't one line of printable characters is refused, and an error the proxy makes is fixed text;
+ * 4, 6. hardened, it starts only if its code, node and config are root's and others can't write them;
+ * 5. a sign-in token is refused as a key;
+ * 7. the control socket is its own user's only;
+ * 8. only the models an upstream lists, exactly; logged fields are capped;
+ * 9. server-side tools are refused, cache writes are priced by their lifetime, usage shapes recorded where asked;
+ * 10. no switch of keys on its own;
+ * 11. usage it can't read is charged the whole reservation; a body limit, an in-flight limit, an upstream timeout;
+ * 12. the systemd unit: its own user, keys by LoadCredential, the sandbox.
+ * Its re-check (N1-N5), each with a test too:
+ * N1. one deadline bounds a request end to end, a client reading or sending slowly included, and closing a run waits a
+ *     bounded time;
+ * N2. only the top-level fields of IA's own requests, inline content and no beta headers; a reply at a speed or tier
+ *     other than the standard one stops its run;
+ * N3. the install step writes the unit from its own text and takes nothing from a checkout that isn't root's;
+ * N4. a request's slot comes before its body is read; the unit caps the service's memory;
+ * N5. a key systemd hands over with group read (an ACL) is accepted, never one others can read.
+ * Also a provider's error reply goes back capped at 16 KB, and into no record.
+ * And what it did before: the key in place of the token, usage counted, refusals without an open run, a whole IA run.
+ */
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createServer, request, type ClientRequest } from "node:http";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+import { after, before, describe, it } from "node:test";
+import { Meter, worstCaseUsd, type MeterConfig, type Upstream } from "../bench/meter/proxy.ts";
+import type { Price } from "../src/providers/models.ts";
+import { startFakeModel, type FakeModel, type FakeTurn } from "./helpers/fake-model.ts";
+import { ROOT, tempDir } from "./helpers/run.ts";
+
+const KEY = "sk-placeholder-upstream-key";
+const KEY_A = "sk-ant-api03-placeholder-upstream";
+/** Fixed prices (no peak hours), so a test's numbers don't depend on the hour it runs at. */
+const PRICES: Record<string, Price> = {
+  "deepseek-flash": { input: 0.15, output: 0.6, cacheRead: 0.003 },
+  "claude-haiku-5-5": { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 },
+  "claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+  "gemini-4-neon": { input: 3, output: 15, cacheRead: 0.15 },
+};
+
+function control(socketPath: string, method: string, path: string, body?: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
+  return new Promise((resolve, reject) => {
+    const req = request({ socketPath, method, path, headers: { "content-type": "application/json" } }, (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (d: string) => (text += d));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, json: JSON.parse(text || "{}") as Record<string, unknown> }));
+    });
+    req.on("error", reject);
+    req.end(body === undefined ? undefined : JSON.stringify(body));
+  });
+}
+
+const chat = (model = "deepseek-flash", maxTokens = 1000): string =>
+  JSON.stringify({ model, stream: true, max_tokens: maxTokens, stream_options: { include_usage: true }, messages: [{ role: "user", content: "hi" }] });
+const priceOf = (input: number, output: number, p: Price): number => (input * p.input + output * p.output) / 1e6;
+const message = (r: { text: string }): string => (JSON.parse(r.text) as { error: { message: string } }).error.message;
+
+describe("the metering proxy", () => {
+  let dir: ReturnType<typeof tempDir>;
+  const fakes: FakeModel[] = [];
+  const meters: Meter[] = [];
+  const keyFile = (name: string, key: string, mode = 0o600): string => {
+    const p = join(dir.path, name);
+    writeFileSync(p, key);
+    chmodSync(p, mode);
+    return p;
+  };
+  const turns = (n: number, turn: FakeTurn = { text: "hello" }): FakeTurn[] => Array.from({ length: n }, () => turn);
+  const deep = (url: string, key = keyFile(`k${Math.random()}`, KEY)): Upstream => ({ baseUrl: url, format: "openai", keyFile: key, models: ["deepseek-flash"] });
+  const startMeter = async (name: string, upstreams: MeterConfig["upstreams"], more: Partial<MeterConfig> = {}): Promise<{ meter: Meter; base: string; socket: string; config: MeterConfig }> => {
+    const config: MeterConfig = { listen: ["127.0.0.1:0"], control: join(dir.path, `${name}.sock`), stateDir: join(dir.path, `${name}-state`), dayCapUsd: 1, upstreams, prices: PRICES, ...more };
+    const meter = new Meter(config);
+    meters.push(meter);
+    const { addresses } = await meter.start();
+    return { meter, base: `http://${addresses[0]}`, socket: config.control, config };
+  };
+  const fake = async (style: "openai" | "anthropic", script: FakeTurn[]): Promise<FakeModel> => {
+    const f = await startFakeModel(style, script);
+    fakes.push(f);
+    return f;
+  };
+  const post = async (url: string, headers: Record<string, string>, body: string, method = "POST"): Promise<{ status: number; text: string }> => {
+    const r = await fetch(url, { method, headers: { "content-type": "application/json", ...headers }, ...(method === "GET" ? {} : { body }) });
+    return { status: r.status, text: await r.text() };
+  };
+  const open = async (socket: string, run: string, capUsd: number): Promise<string> => {
+    const r = await control(socket, "POST", "/runs", { run, capUsd });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    return String(r.json.token);
+  };
+  /** A provider whose reply never ends: it streams as fast as its reader takes it. */
+  const endless = async (): Promise<{ url: string; close(): Promise<void> }> => {
+    const server = createServer((req, res) => {
+      req.resume();
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const chunk = `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "x".repeat(64_000) } }] })}\n\n`;
+      const pump = (): void => {
+        while (!res.destroyed && res.write(chunk));
+        if (!res.destroyed) res.once("drain", pump);
+      };
+      pump();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return {
+      url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      close: () =>
+        new Promise<void>((resolve) => {
+          server.closeAllConnections();
+          server.close(() => resolve());
+        }),
+    };
+  };
+  /** A request whose reply its client never reads, past the headers. */
+  const stalledReader = (url: string, headers: Record<string, string>, body: string): Promise<{ status: number; req: ClientRequest }> =>
+    new Promise((resolve, reject) => {
+      const u = new URL(url);
+      const req = request({ host: u.hostname, port: u.port, path: u.pathname, method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body), ...headers } }, (res) => {
+        res.pause();
+        resolve({ status: res.statusCode ?? 0, req });
+      });
+      req.on("error", reject);
+      req.end(body);
+    });
+  /** A request that declares a body and never sends it: its answer's status, or "no answer" within `waitMs`. */
+  const withheldBody = (url: string, headers: Record<string, string>, waitMs: number): Promise<number | "no answer"> =>
+    new Promise((resolve) => {
+      const u = new URL(url);
+      const req = request({ host: u.hostname, port: u.port, path: u.pathname, method: "POST", headers: { "content-type": "application/json", "content-length": 200, ...headers } }, (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      });
+      req.on("error", () => resolve("no answer"));
+      req.flushHeaders();
+      setTimeout(() => {
+        resolve("no answer");
+        req.destroy();
+      }, waitMs);
+    });
+
+  before(() => {
+    dir = tempDir("meter-");
+  });
+  after(async () => {
+    for (const m of meters) await m.stop();
+    for (const f of fakes) await f.close();
+    dir.cleanup();
+  });
+
+  it("forwards a run's request with the provider's key in place of the run's token, and counts the provider's usage", async () => {
+    const up = await fake("openai", turns(5));
+    const m = await startMeter("a", { deep: deep(up.url) });
+    const token = await open(m.socket, "trap-1", 0.5);
+    const r = await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat());
+    assert.equal(r.status, 200);
+    assert.match(r.text, /hello/);
+    assert.equal(up.requests.at(-1)!.headers.authorization, `Bearer ${KEY}`);
+    const status = await control(m.socket, "GET", "/status");
+    assert.ok(Math.abs(Number(status.json.spentTodayUsd) - priceOf(1000, 50, PRICES["deepseek-flash"]!)) < 1e-12, JSON.stringify(status.json));
+    const closed = await control(m.socket, "DELETE", `/runs/${token}`);
+    assert.deepEqual([closed.json.run, closed.json.requests], ["trap-1", 1]);
+    for (const f of ["requests.jsonl", "ledger.jsonl"]) {
+      const text = readFileSync(join(m.config.stateDir, f), "utf8");
+      assert.ok(!text.includes(KEY) && !text.includes(token), `${f} holds no key or token`);
+      assert.equal(statSync(join(m.config.stateDir, f)).mode & 0o777, 0o600);
+    }
+  });
+
+  it("refuses a request without an open run's token, and once its run has closed", async () => {
+    const up = await fake("openai", turns(5));
+    const m = await startMeter("b", { deep: deep(up.url) });
+    assert.equal((await post(`${m.base}/deep/chat/completions`, {}, chat())).status, 401);
+    assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: "Bearer meter-not-a-run" }, chat())).status, 401);
+    const token = await open(m.socket, "r", 0.1);
+    await control(m.socket, "DELETE", `/runs/${token}`);
+    assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat())).status, 401);
+    assert.equal(up.requests.length, 0);
+  });
+
+  it("1: holds a run's cap and the day's under parallel requests: each reserves its worst case before it goes", async () => {
+    // Each request costs $0.15 (250,000 output tokens at $0.60/M) and may cost that much: max_tokens 250,000.
+    const up = await fake("openai", turns(40, { text: "x", usage: { input: 10, output: 250_000 }, delayMs: 50 }));
+    const m = await startMeter("p", { deep: deep(up.url) }, { dayCapUsd: 1, maxInFlight: 64 });
+    const tokens = [await open(m.socket, "p1", 0.2), await open(m.socket, "p2", 0.2), await open(m.socket, "p3", 0.2)];
+    const results = await Promise.all(Array.from({ length: 30 }, (_, i) => post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${tokens[i % 3]}` }, chat("deepseek-flash", 250_000))));
+    const ok = results.filter((r) => r.status === 200).length;
+    assert.equal(ok, 3, `one request per run fits its $0.20 cap: ${results.map((r) => r.status).join(",")}`);
+    assert.ok(results.every((r) => r.status === 200 || r.status === 402));
+    const status = await control(m.socket, "GET", "/status");
+    assert.ok(Number(status.json.spentTodayUsd) <= 0.6 + 1e-9, `spent ${String(status.json.spentTodayUsd)}: within three $0.20 caps`);
+    assert.equal(up.requests.length, 3, "only the reserved requests reached the provider");
+  });
+
+  it("1: closes a run only after its requests have ended, and keeps its reservation until then", async () => {
+    const up = await fake("openai", turns(3, { text: "slow", usage: { input: 10, output: 100_000 }, delayMs: 400 }));
+    const m = await startMeter("q", { deep: deep(up.url) }, { dayCapUsd: 0.1 });
+    const token = await open(m.socket, "slow", 0.09);
+    const call = post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat("deepseek-flash", 100_000));
+    await new Promise((r) => setTimeout(r, 100));
+    const started = Date.now();
+    const closing = control(m.socket, "DELETE", `/runs/${token}`);
+    assert.equal((await control(m.socket, "POST", "/runs", { run: "more", capUsd: 0.05 })).status, 402, "the closing run's reservation still holds");
+    const closed = await closing;
+    assert.equal((await call).status, 200);
+    assert.ok(Date.now() - started >= 200, "the close waited for the request");
+    assert.ok(Math.abs(Number(closed.json.spentUsd) - priceOf(10, 100_000, PRICES["deepseek-flash"]!)) < 1e-12, JSON.stringify(closed.json));
+  });
+
+  it("2: forwards only POST to the one path of its kind; any other method, path or query is refused, unforwarded", async () => {
+    const up = await fake("openai", turns(10));
+    const upA = await fake("anthropic", turns(10));
+    const m = await startMeter("r", { deep: deep(up.url), anth: { baseUrl: upA.url, format: "anthropic", keyFile: keyFile("ka", KEY_A), models: ["claude-haiku-5-5"] } });
+    const token = await open(m.socket, "paths", 0.5);
+    const auth = { authorization: `Bearer ${token}` };
+    for (const [method, path] of [["GET", "/deep/v1/files"], ["GET", "/deep/files"], ["POST", "/deep/files"], ["POST", "/deep/chat/completions?x=1"], ["POST", "/deep/../chat/completions"], ["DELETE", "/deep/chat/completions"], ["POST", "/anth/v1/messages/count_tokens"], ["POST", "/anth/v1/files"]] as const) {
+      const r = await post(`${m.base}${path}`, { ...auth, "x-api-key": token }, chat(), method);
+      assert.equal(r.status, 404, `${method} ${path}`);
+    }
+    assert.equal(up.requests.length + upA.requests.length, 0, "nothing reached a provider");
+    assert.equal((await post(`${m.base}/deep/chat/completions`, auth, chat())).status, 200);
+  });
+
+  it("3: refuses a key that isn't one line of printable characters, never quoting it", () => {
+    for (const key of [`${KEY}\nsecond-line`, `${KEY} x`, `${KEY}\u0000`, "short"]) {
+      const config: MeterConfig = { listen: [], control: join(dir.path, "bad.sock"), stateDir: join(dir.path, "bad-state"), dayCapUsd: 1, upstreams: { deep: deep("http://127.0.0.1:9", keyFile(`kb${Math.random()}`, key)) } };
+      assert.throws(() => new Meter(config), (e: unknown) => e instanceof Error && /must hold one key: printable characters on one line/.test(e.message) && !e.message.includes(KEY));
+    }
+  });
+
+  it("3: answers every error of its own with fixed text: no exception's, no provider's", async () => {
+    const m = await startMeter("s", { deep: deep("http://127.0.0.1:9") }, { upstreamTimeoutMs: 2000 });
+    const token = await open(m.socket, "down", 0.5);
+    const r = await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat());
+    assert.equal(r.status, 502);
+    assert.equal(r.text, JSON.stringify({ error: { message: "meter: the provider could not be reached" } }));
+  });
+
+  it("4, 6: hardened, won't start unless its code, node and config are root's and no one else can write them", { skip: process.getuid?.() === 0 ? "running as root" : false }, () => {
+    const configFile = join(dir.path, "hardened.json");
+    const config: MeterConfig = { listen: [], control: join(dir.path, "h.sock"), stateDir: join(dir.path, "h-state"), dayCapUsd: 1, upstreams: { deep: deep("http://127.0.0.1:9") }, hardened: true };
+    writeFileSync(configFile, JSON.stringify(config));
+    assert.throws(() => new Meter(config, { configPath: configFile }), /must be root's and writable by no one else/);
+  });
+
+  it("N5: takes a key systemd hands over with group read (its ACL), but never one others can read", () => {
+    const creds = join(dir.path, "creds");
+    mkdirSync(creds, { recursive: true });
+    const saved = process.env.CREDENTIALS_DIRECTORY;
+    process.env.CREDENTIALS_DIRECTORY = creds;
+    try {
+      const credential = (name: string, mode: number): MeterConfig => {
+        const p = join(creds, name);
+        writeFileSync(p, KEY);
+        chmodSync(p, mode);
+        return { listen: [], control: join(dir.path, `c-${name}.sock`), stateDir: join(dir.path, `c-${name}-state`), dayCapUsd: 1, upstreams: { deep: { baseUrl: "http://127.0.0.1:9", format: "openai", credential: name, models: ["deepseek-flash"] } } };
+      };
+      assert.doesNotThrow(() => new Meter(credential("acl", 0o440)));
+      assert.throws(() => new Meter(credential("world", 0o444)), /can be read by others/);
+      // A key file of its own, outside systemd, is still its owner's alone.
+      assert.throws(() => new Meter({ ...credential("own", 0o400), upstreams: { deep: deep("http://127.0.0.1:9", keyFile("kgroup", KEY, 0o440)) } }), /can be read by others/);
+    } finally {
+      if (saved === undefined) delete process.env.CREDENTIALS_DIRECTORY;
+      else process.env.CREDENTIALS_DIRECTORY = saved;
+    }
+  });
+
+  it("5: refuses to start with a sign-in token for a key", () => {
+    const config: MeterConfig = { listen: [], control: join(dir.path, "t.sock"), stateDir: join(dir.path, "t-state"), dayCapUsd: 1, upstreams: { anth: { baseUrl: "http://127.0.0.1:9", format: "anthropic", keyFile: keyFile("ko", "sk-ant-oat01-placeholder-not-a-token"), models: ["claude-haiku-5-5"] } } };
+    assert.throws(() => new Meter(config), /Claude sign-in token/);
+  });
+
+  it("7: makes its control socket its own user's only (0600)", async () => {
+    const m = await startMeter("u", { deep: deep("http://127.0.0.1:9") });
+    assert.equal(statSync(m.socket).mode & 0o777, 0o600);
+  });
+
+  it("8: asks only for the models an upstream lists, exactly, and caps every field it logs", async () => {
+    const up = await fake("openai", turns(5));
+    const m = await startMeter("v", { deep: deep(up.url) });
+    const token = await open(m.socket, "models", 0.5);
+    const auth = { authorization: `Bearer ${token}` };
+    for (const model of ["deepseek-flash-2", "xdeepseek-flash", "DeepSeek-Flash", "x".repeat(100_000)]) {
+      const r = await post(`${m.base}/deep/chat/completions`, auth, chat(model));
+      assert.equal(r.status, 400, model.slice(0, 20));
+      assert.equal(message(r), "meter: that model isn't one this upstream may use");
+    }
+    assert.equal(up.requests.length, 0);
+    for (const f of ["requests.jsonl", "ledger.jsonl"]) {
+      const p = join(m.config.stateDir, f);
+      if (existsSync(p)) for (const line of readFileSync(p, "utf8").split("\n")) assert.ok(line.length < 2000, `${f}: a line of ${line.length}`);
+    }
+  });
+
+  it("9: refuses server-side tools, unforwarded", async () => {
+    const upA = await fake("anthropic", turns(3));
+    const up = await fake("openai", turns(3));
+    const m = await startMeter("w", { anth: { baseUrl: upA.url, format: "anthropic", keyFile: keyFile("kw", KEY_A), models: ["claude-haiku-5-5"] }, deep: deep(up.url) });
+    const token = await open(m.socket, "tools", 0.5);
+    const search = JSON.stringify({ model: "claude-haiku-5-5", max_tokens: 100, stream: true, tools: [{ type: "web_search_20250305", name: "web_search" }], messages: [{ role: "user", content: "hi" }] });
+    const r = await post(`${m.base}/anth/v1/messages`, { "x-api-key": token, "anthropic-version": "2023-06-01" }, search);
+    assert.equal(r.status, 400);
+    assert.equal(message(r), "meter: server-side tools aren't allowed");
+    const r2 = await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, JSON.stringify({ ...JSON.parse(chat()), tools: [{ type: "web_search" }] }));
+    assert.equal(r2.status, 400);
+    assert.equal(upA.requests.length + up.requests.length, 0);
+  });
+
+  it("9: prices Anthropic's cache writes by their lifetime: five minutes at 1.25x input, an hour at 2x", async () => {
+    const usage = { input_tokens: 1000, cache_read_input_tokens: 0, cache_creation_input_tokens: 3000, cache_creation: { ephemeral_5m_input_tokens: 1000, ephemeral_1h_input_tokens: 2000 }, output_tokens: 1 };
+    const sse = [
+      `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { id: "m", type: "message", role: "assistant", content: [], usage } })}\n\n`,
+      `event: message_delta\ndata: ${JSON.stringify({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 200 } })}\n\n`,
+      `event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`,
+    ].join("");
+    const upA = await fake("anthropic", [{ status: 200, headers: { "content-type": "text/event-stream" }, body: sse }]);
+    const m = await startMeter("x", { anth: { baseUrl: upA.url, format: "anthropic", keyFile: keyFile("kx", KEY_A), models: ["claude-haiku-5-5"] } });
+    const token = await open(m.socket, "ttl", 0.5);
+    const r = await post(`${m.base}/anth/v1/messages`, { "x-api-key": token, "anthropic-version": "2023-06-01" }, JSON.stringify({ model: "claude-haiku-5-5", max_tokens: 300, stream: true, messages: [{ role: "user", content: "hi" }] }));
+    assert.equal(r.status, 200);
+    const closed = await control(m.socket, "DELETE", `/runs/${token}`);
+    const want = (1000 * 1 + 1000 * 1.25 + 2000 * 2 + 200 * 5) / 1e6;
+    assert.ok(Math.abs(Number(closed.json.spentUsd) - want) < 1e-12, `${String(closed.json.spentUsd)} for ${want}`);
+  });
+
+  it("9: records a reply's usage fields, names and numbers only, for an upstream that asks it to", async () => {
+    const up = await fake("openai", turns(2, { text: "secret words", usage: { input: 700, output: 90, reasoning: 30 } }));
+    const m = await startMeter("y", { gem: { baseUrl: up.url, format: "openai", keyFile: keyFile("ky", KEY), models: ["gemini-4-neon"], recordUsageShape: true } });
+    const token = await open(m.socket, "shape", 0.5);
+    assert.equal((await post(`${m.base}/gem/chat/completions`, { authorization: `Bearer ${token}` }, chat("gemini-4-neon"))).status, 200);
+    const shapes = readFileSync(join(m.config.stateDir, "usage-shapes.jsonl"), "utf8");
+    assert.match(shapes, /"prompt_tokens":700/);
+    assert.match(shapes, /"completion_tokens":90/);
+    assert.match(shapes, /"completion_tokens_details\.reasoning_tokens":30/);
+    assert.ok(!shapes.includes("secret words"));
+  });
+
+  it("10: never switches keys by itself: a provider's 401 goes back, and the next request uses the same key", async () => {
+    const up = await fake("openai", [{ status: 401 }, { text: "ok" }]);
+    const spare = keyFile("kspare", "sk-placeholder-spare-key");
+    const m = await startMeter("z", { deep: { ...deep(up.url), spareKeyFile: spare } as Upstream });
+    const token = await open(m.socket, "keys", 0.5);
+    assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat())).status, 401);
+    assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat())).status, 200);
+    assert.deepEqual(up.requests.map((q) => q.headers.authorization), [`Bearer ${KEY}`, `Bearer ${KEY}`]);
+  });
+
+  it("11: charges a reply whose usage it can't read its whole reservation", async () => {
+    const body = JSON.stringify({ id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: "lots", completion_tokens: 5 } });
+    const up = await fake("openai", [{ status: 200, body }]);
+    const m = await startMeter("n", { deep: deep(up.url) });
+    const token = await open(m.socket, "nan", 0.5);
+    const request = JSON.stringify({ model: "deepseek-flash", max_tokens: 2000, messages: [{ role: "user", content: "hi" }] });
+    assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, request)).status, 200);
+    const closed = await control(m.socket, "DELETE", `/runs/${token}`);
+    const want = worstCaseUsd(PRICES["deepseek-flash"]!, "openai", Buffer.byteLength(request), 2000, new Date());
+    assert.ok(Math.abs(Number(closed.json.spentUsd) - want) < 1e-12, `${String(closed.json.spentUsd)} for ${want}`);
+  });
+
+  it("11: refuses a body over 8 MB, and a request past the in-flight limit, with fixed text", async () => {
+    const up = await fake("openai", turns(5, { text: "slow", delayMs: 400 }));
+    const m = await startMeter("o", { deep: deep(up.url) }, { maxInFlight: 1 });
+    const token = await open(m.socket, "limits", 0.5);
+    const auth = { authorization: `Bearer ${token}` };
+    const big = await post(`${m.base}/deep/chat/completions`, auth, JSON.stringify({ model: "deepseek-flash", max_tokens: 10, messages: [{ role: "user", content: "x".repeat(9 * 1024 * 1024) }] }));
+    assert.equal(big.status, 413);
+    const first = post(`${m.base}/deep/chat/completions`, auth, chat());
+    await new Promise((r) => setTimeout(r, 100));
+    const second = await post(`${m.base}/deep/chat/completions`, auth, chat());
+    assert.equal(second.status, 429);
+    assert.equal(message(second), "meter: too many requests at once; try again");
+    assert.equal((await first).status, 200);
+  });
+
+  it("11: gives up on a provider that stops answering, with fixed text, and charges the reservation", async () => {
+    const up = await fake("openai", [{ text: "late", delayMs: 3000 }]);
+    const m = await startMeter("t2", { deep: deep(up.url) }, { upstreamTimeoutMs: 300 });
+    const token = await open(m.socket, "timeout", 0.5);
+    const body = chat();
+    const r = await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, body);
+    assert.equal(r.status, 504);
+    assert.equal(message(r), "meter: the provider didn't answer in time");
+    const closed = await control(m.socket, "DELETE", `/runs/${token}`);
+    const want = worstCaseUsd(PRICES["deepseek-flash"]!, "openai", Buffer.byteLength(body), 1000, new Date());
+    assert.ok(Math.abs(Number(closed.json.spentUsd) - want) < 1e-12, `${String(closed.json.spentUsd)} for ${want}`);
+  });
+
+  it("N4: takes a request's slot before reading its body: past the in-flight limit, it is refused before its body comes", async () => {
+    const up = await fake("openai", turns(3, { text: "slow", delayMs: 800 }));
+    const m = await startMeter("n4", { deep: deep(up.url) }, { maxInFlight: 1 });
+    const token = await open(m.socket, "slots", 0.5);
+    const first = post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat());
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(await withheldBody(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, 500), 429, "refused at once, its body never read");
+    assert.equal((await first).status, 200);
+  });
+
+  it("N1: a client that stops reading holds its slot no longer than the deadline, and its run still closes", async () => {
+    const stream = await endless();
+    const up = await fake("openai", turns(3));
+    const m = await startMeter("n1", { endless: deep(stream.url), deep: deep(up.url) }, { maxInFlight: 1, upstreamTimeoutMs: 400 });
+    const stalledToken = await open(m.socket, "stalled", 0.5);
+    const token = await open(m.socket, "next", 0.5);
+    const body = chat();
+    const stalled = await stalledReader(`${m.base}/endless/chat/completions`, { authorization: `Bearer ${stalledToken}` }, body);
+    try {
+      assert.equal(stalled.status, 200);
+      await new Promise((r) => setTimeout(r, 900));
+      assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat())).status, 200, "the stalled request's slot came back at its deadline");
+      const closed = await Promise.race([control(m.socket, "DELETE", `/runs/${stalledToken}`), new Promise<null>((r) => setTimeout(() => r(null), 2000))]);
+      assert.ok(closed, "the stalled request's run closed");
+      const want = worstCaseUsd(PRICES["deepseek-flash"]!, "openai", Buffer.byteLength(body), 1000, new Date());
+      assert.ok(Math.abs(Number(closed.json.spentUsd) - want) < 1e-12, `charged its reservation: ${String(closed.json.spentUsd)} for ${want}`);
+    } finally {
+      stalled.req.destroy();
+      await stream.close();
+    }
+  });
+
+  it("N1: a client that withholds its body is answered at the deadline, and its slot comes back", async () => {
+    const up = await fake("openai", turns(3));
+    const m = await startMeter("n1b", { deep: deep(up.url) }, { maxInFlight: 1, upstreamTimeoutMs: 400 });
+    const token = await open(m.socket, "withheld", 0.5);
+    assert.equal(await withheldBody(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, 2000), 408);
+    assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat())).status, 200);
+  });
+
+  it("N1: closing a run waits a bounded time, then ends its requests still under way, charging their reservations", async () => {
+    const up = await fake("openai", turns(2, { text: "late", delayMs: 3000 }));
+    const m = await startMeter("n1c", { deep: deep(up.url) }, { upstreamTimeoutMs: 10_000, closeWaitMs: 300 });
+    const token = await open(m.socket, "closing", 0.5);
+    const body = chat();
+    const call = post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, body);
+    await new Promise((r) => setTimeout(r, 100));
+    const started = Date.now();
+    const closed = await control(m.socket, "DELETE", `/runs/${token}`);
+    assert.ok(Date.now() - started < 1500, `closed in ${Date.now() - started} ms`);
+    const r = await call;
+    assert.equal(r.status, 409);
+    assert.equal(message(r), "meter: its run was closed while it was under way");
+    const want = worstCaseUsd(PRICES["deepseek-flash"]!, "openai", Buffer.byteLength(body), 1000, new Date());
+    assert.ok(Math.abs(Number(closed.json.spentUsd) - want) < 1e-12, `${String(closed.json.spentUsd)} for ${want}`);
+  });
+
+  /** IA's own first request for a family (test/golden/requests), the request the proxy must take as it is. */
+  const golden = (family: "anthropic" | "deepseek" | "gemini"): Record<string, unknown> =>
+    (JSON.parse(readFileSync(join(ROOT, "test", "golden", "requests", `${family}.json`), "utf8")) as { body: Record<string, unknown> }).body;
+  const anthUp = (url: string, model = "claude-haiku-5-5"): Upstream => ({ baseUrl: url, format: "anthropic", keyFile: keyFile(`ka${Math.random()}`, KEY_A), models: [model] });
+  /** A request whose reply may be cut off: its status, and its text as far as it came. */
+  const postCut = async (url: string, headers: Record<string, string>, body: string): Promise<{ status: number; text: string; cut: boolean }> => {
+    let r: Response;
+    try {
+      r = await fetch(url, { method: "POST", headers: { "content-type": "application/json", ...headers }, body });
+    } catch {
+      return { status: 0, text: "", cut: true };
+    }
+    try {
+      return { status: r.status, text: await r.text(), cut: false };
+    } catch {
+      return { status: r.status, text: "", cut: true };
+    }
+  };
+
+  it("N2: takes IA's own requests as they are, and its allow lists are exactly their top-level fields", async () => {
+    const { BODY_FIELDS } = (await import("../bench/meter/proxy.ts")) as { BODY_FIELDS?: Record<string, readonly string[]> };
+    assert.ok(BODY_FIELDS, "the proxy has allow lists");
+    assert.deepEqual([...BODY_FIELDS.openai!].sort(), Object.keys(golden("deepseek")).sort());
+    assert.deepEqual([...BODY_FIELDS.openai!].sort(), Object.keys(golden("gemini")).sort());
+    assert.deepEqual([...BODY_FIELDS.anthropic!].sort(), Object.keys(golden("anthropic")).sort());
+    const up = await fake("openai", turns(4));
+    const upA = await fake("anthropic", turns(2));
+    const m = await startMeter("g", { deep: deep(up.url), gem: { ...deep(up.url), models: ["gemini-4-neon"] }, anth: anthUp(upA.url, "claude-sonnet-5-5") }, { dayCapUsd: 10 });
+    const token = await open(m.socket, "golden", 5);
+    for (const [route, family, headers] of [
+      ["deep/chat/completions", "deepseek", { authorization: `Bearer ${token}` }],
+      ["gem/chat/completions", "gemini", { authorization: `Bearer ${token}` }],
+      ["anth/v1/messages", "anthropic", { "x-api-key": token, "anthropic-version": "2023-06-01" }],
+    ] as const) {
+      const r = await post(`${m.base}/${route}`, headers, JSON.stringify(golden(family)));
+      assert.equal(r.status, 200, `${family}: ${r.text.slice(0, 200)}`);
+    }
+  });
+
+  it("N2: refuses every other top-level field, n above 1, speed and beta headers, forwarding none of them", async () => {
+    const up = await fake("openai", turns(3));
+    const upA = await fake("anthropic", turns(3));
+    const m = await startMeter("f", { deep: deep(up.url), anth: anthUp(upA.url) });
+    const token = await open(m.socket, "fields", 0.5);
+    const deepAuth = { authorization: `Bearer ${token}` };
+    const anthAuth = { "x-api-key": token, "anthropic-version": "2023-06-01" };
+    const field = (name: string): string => `meter: the request field "${name}" isn't allowed`;
+    const toDeep: [Record<string, unknown>, string][] = [
+      [{ n: 2 }, "meter: n above 1 isn't allowed"],
+      [{ speed: "fast" }, "meter: speed isn't allowed: only the standard speed is metered"],
+      [{ service_tier: "priority" }, field("service_tier")],
+      [{ max_completion_tokens: 100 }, field("max_completion_tokens")],
+      [{ logprobs: true }, field("logprobs")],
+    ];
+    for (const [extra, want] of toDeep) {
+      const r = await post(`${m.base}/deep/chat/completions`, deepAuth, JSON.stringify({ ...JSON.parse(chat()), ...extra }));
+      assert.deepEqual([r.status, message(r)], [400, want], JSON.stringify(extra));
+    }
+    const toAnth: [Record<string, unknown>, string][] = [
+      [{ speed: "fast" }, "meter: speed isn't allowed: only the standard speed is metered"],
+      [{ inference_geo: "us" }, field("inference_geo")],
+      [{ fallbacks: "default" }, field("fallbacks")],
+      [{ context_management: { edits: [] } }, field("context_management")],
+      [{ cache_control: { type: "ephemeral" } }, field("cache_control")],
+      [{ service_tier: "auto" }, field("service_tier")],
+    ];
+    for (const [extra, want] of toAnth) {
+      const r = await post(`${m.base}/anth/v1/messages`, anthAuth, JSON.stringify({ model: "claude-haiku-5-5", max_tokens: 100, stream: true, messages: [{ role: "user", content: "hi" }], ...extra }));
+      assert.deepEqual([r.status, message(r)], [400, want], JSON.stringify(extra));
+    }
+    const beta = await post(`${m.base}/anth/v1/messages`, { ...anthAuth, "anthropic-beta": "fast-mode-2026-02-01" }, JSON.stringify({ model: "claude-haiku-5-5", max_tokens: 100, stream: true, messages: [{ role: "user", content: "hi" }] }));
+    assert.deepEqual([beta.status, message(beta)], [400, "meter: beta headers aren't allowed"]);
+    assert.equal(up.requests.length + upA.requests.length, 0, "nothing reached a provider");
+  });
+
+  it("N2: refuses content the provider would fetch itself, a URL or a file, and takes it inline", async () => {
+    const up = await fake("openai", turns(3));
+    const upA = await fake("anthropic", turns(3));
+    const m = await startMeter("c", { deep: deep(up.url), anth: anthUp(upA.url) });
+    const token = await open(m.socket, "content", 0.5);
+    const url = "meter: content must be inline (base64), never a URL or a file";
+    const kind = "meter: that kind of content isn't allowed";
+    const toDeep = (parts: unknown[]): string => JSON.stringify({ ...JSON.parse(chat()), messages: [{ role: "user", content: [{ type: "text", text: "see" }, ...parts] }] });
+    for (const [parts, want] of [
+      [[{ type: "image_url", image_url: { url: "https://example.com/a.png" } }], url],
+      [[{ type: "file", file: { file_id: "file-1" } }], kind],
+      [[{ type: "input_audio", input_audio: { data: "AA==", format: "wav" } }], kind],
+    ] as const) {
+      const r = await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, toDeep([...parts]));
+      assert.deepEqual([r.status, message(r)], [400, want], JSON.stringify(parts));
+    }
+    const toAnth = (content: unknown[]): string => JSON.stringify({ model: "claude-haiku-5-5", max_tokens: 100, stream: true, messages: [{ role: "user", content }] });
+    const anthAuth = { "x-api-key": token, "anthropic-version": "2023-06-01" };
+    for (const [content, want] of [
+      [[{ type: "image", source: { type: "url", url: "https://example.com/a.png" } }], url],
+      [[{ type: "image", source: { type: "file", file_id: "file_1" } }], url],
+      [[{ type: "tool_result", tool_use_id: "t1", content: [{ type: "image", source: { type: "url", url: "https://example.com/b.png" } }] }], url],
+      [[{ type: "document", source: { type: "base64", media_type: "application/pdf", data: "JVBERi0=" } }], kind],
+    ] as const) {
+      const r = await post(`${m.base}/anth/v1/messages`, anthAuth, toAnth([...content]));
+      assert.deepEqual([r.status, message(r)], [400, want], JSON.stringify(content));
+    }
+    assert.equal(up.requests.length + upA.requests.length, 0, "nothing reached a provider");
+    const png = "iVBORw0KGgo=";
+    assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, toDeep([{ type: "image_url", image_url: { url: `data:image/png;base64,${png}` } }]))).status, 200);
+    assert.equal((await post(`${m.base}/anth/v1/messages`, anthAuth, toAnth([{ type: "image", source: { type: "base64", media_type: "image/png", data: png } }, { type: "text", text: "see" }]))).status, 200);
+  });
+
+  it("N2: stops a run whose reply comes at a speed or tier other than the standard one, charging at least twice its counts", async () => {
+    const start = (usage: Record<string, unknown>): string => `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { id: "m", type: "message", role: "assistant", content: [], usage } })}\n\n`;
+    const fast = `${start({ input_tokens: 1000, output_tokens: 1, service_tier: "standard", speed: "fast" })}event: message_stop\ndata: {"type":"message_stop"}\n\n`;
+    const upA = await fake("anthropic", [{ status: 200, headers: { "content-type": "text/event-stream" }, body: fast }, { text: "never sent" }]);
+    const tier = `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", service_tier: "priority", choices: [{ index: 0, delta: { content: "hi" } }] })}\n\n`;
+    const up = await fake("openai", [{ status: 200, headers: { "content-type": "text/event-stream" }, body: tier }, { text: "never sent" }]);
+    const m = await startMeter("sp", { anth: anthUp(upA.url), deep: deep(up.url) });
+    const anthAuth = (t: string): Record<string, string> => ({ "x-api-key": t, "anthropic-version": "2023-06-01" });
+    const request = JSON.stringify({ model: "claude-haiku-5-5", max_tokens: 100, stream: true, messages: [{ role: "user", content: "hi" }] });
+    const token = await open(m.socket, "speed", 0.5);
+    const first = await postCut(`${m.base}/anth/v1/messages`, anthAuth(token), request);
+    assert.ok(!first.text.includes("message_start"), "the fast reply isn't passed on");
+    assert.deepEqual([first.status, message(first)], [502, "meter: the provider replied at a speed or tier other than the standard one; this run is stopped"]);
+    const next = await post(`${m.base}/anth/v1/messages`, anthAuth(token), request);
+    assert.deepEqual([next.status, message(next)], [403, "meter: this run is stopped: a reply came at a speed or tier other than the standard one"]);
+    assert.equal(upA.requests.length, 1, "nothing more reached the provider");
+    const closed = await control(m.socket, "DELETE", `/runs/${token}`);
+    const worst = worstCaseUsd(PRICES["claude-haiku-5-5"]!, "anthropic", Buffer.byteLength(request), 100, new Date());
+    const counted = (1000 * 1 + 1 * 5) / 1e6;
+    assert.ok(Math.abs(Number(closed.json.spentUsd) - Math.max(worst, 2 * counted)) < 1e-12, `${String(closed.json.spentUsd)} for ${Math.max(worst, 2 * counted)}`);
+    // OpenAI-style: a tier other than the default, on any chunk.
+    const token2 = await open(m.socket, "tier", 0.5);
+    assert.equal((await postCut(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token2}` }, chat())).status, 502);
+    assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token2}` }, chat())).status, 403);
+    assert.equal(up.requests.length, 1);
+  });
+
+  it("N2: reserves for the larger of max_tokens and max_completion_tokens", async () => {
+    const { maxTokensOf } = (await import("../bench/meter/proxy.ts")) as { maxTokensOf?: (o: Record<string, unknown>) => number | null };
+    assert.ok(maxTokensOf, "the proxy has maxTokensOf");
+    assert.equal(maxTokensOf({ max_tokens: 100, max_completion_tokens: 5000 }), 5000);
+    assert.equal(maxTokensOf({ max_tokens: 7000, max_completion_tokens: 50 }), 7000);
+    assert.equal(maxTokensOf({ max_completion_tokens: 70 }), 70);
+    for (const bad of [{}, { max_tokens: 0 }, { max_tokens: 1.5 }, { max_tokens: 100, max_completion_tokens: "lots" }]) assert.equal(maxTokensOf(bad), null, JSON.stringify(bad));
+  });
+
+  it("passes a provider's error back capped at 16 KB, its start intact, and writes it into no record", async () => {
+    const marker = "provider-error-detail";
+    const big = JSON.stringify({ error: { message: `${marker} ${"y".repeat(100_000)}` } });
+    const up = await fake("openai", [{ status: 500, headers: { "x-should-retry": "false" }, body: big }]);
+    const m = await startMeter("e", { deep: { ...deep(up.url), recordUsageShape: true } });
+    const token = await open(m.socket, "errors", 0.5);
+    const r = await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat());
+    assert.equal(r.status, 500);
+    assert.ok(r.text.startsWith(`{"error":{"message":"${marker}`), "its start, which IA reads, is passed on");
+    assert.ok(Buffer.byteLength(r.text) <= 16 * 1024, `${Buffer.byteLength(r.text)} bytes passed back`);
+    for (const f of ["requests.jsonl", "ledger.jsonl", "usage-shapes.jsonl"]) {
+      const p = join(m.config.stateDir, f);
+      if (existsSync(p)) assert.ok(!readFileSync(p, "utf8").includes(marker), `${f} holds the provider's error`);
+    }
+  });
+
+  /** The install step (bench/meter/install-ultra.sh) and the unit text it writes, from its own heredocs. */
+  const installStep = (): { script: string; unit: string } => {
+    const script = readFileSync(join(ROOT, "bench", "meter", "install-ultra.sh"), "utf8");
+    return { script, unit: [...script.matchAll(/<<'UNIT'\n([\s\S]*?)\nUNIT\n/g)].map((m) => m[1]!).join("\n") };
+  };
+
+  it("12: runs under systemd as its own user, with its keys by LoadCredential and a sandbox", () => {
+    const { script, unit } = installStep();
+    for (const line of ["User=invmeter", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "CapabilityBoundingSet=", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6", "RuntimeDirectoryMode=0700", "StateDirectory=invmeter", "UMask=0077", "MemoryMax=512M"]) {
+      assert.ok(unit.split("\n").includes(line), line);
+    }
+    assert.match(unit, /^ExecStart=\/opt\/invmeter\/bin\/node \/opt\/invmeter\/app\/bench\/meter\/proxy\.ts --config \/etc\/invmeter\/meter\.json$/m);
+    assert.ok(script.includes(`have "$k" && printf 'LoadCredential=%s:%s/%s\\n' "$k" "$KEYS" "$k"`), "a LoadCredential line for each key there is");
+  });
+
+  it("N3: writes the unit from the install step's own text, and installs nothing from a checkout that isn't root's throughout", () => {
+    const { script, unit } = installStep();
+    assert.match(unit, /^\[Service\]$/m, "the unit's text is in the install step");
+    assert.ok(!script.includes("$CHECKOUT/bench/meter/invmeter.service"), "the unit is never read from the checkout");
+    assert.ok(!existsSync(join(ROOT, "bench", "meter", "invmeter.service")), "no second copy of the unit to drift from the first");
+    assert.ok(script.includes(`find "$CHECKOUT" \\( ! -user root -o \\( ! -type l -perm /022 \\) \\) -print -quit`), "every file and folder in the checkout is root's and writable by no one else");
+  });
+
+  it("carries a whole Invincible-agent run, which never sees the provider's key", async () => {
+    const up = await fake("openai", turns(3, { text: "Hello from the model." }));
+    const m = await startMeter("h", { deep: deep(up.url) });
+    const token = await open(m.socket, "ia", 0.5);
+    const run = spawn(process.execPath, [join(ROOT, "src", "cli.ts"), "-p", "Say hello.", "--json", "--model", "deepseek-flash", "--provider", "openai", "--base-url", `${m.base}/deep`, "--api-key-env", "RUN_TOKEN", "--max-budget-usd", "0.5"], {
+      cwd: dir.path,
+      env: { PATH: process.env.PATH ?? "", HOME: dir.path, RUN_TOKEN: token, INVINCIBLE_AGENT_PRICE: "0.15,0.6,0.003" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    run.stdout.setEncoding("utf8");
+    run.stdout.on("data", (d: string) => (out += d));
+    const code = await new Promise<number | null>((resolve) => run.on("close", resolve));
+    assert.equal(code, 0, out.slice(-500));
+    const final = out.split("\n").filter((l) => l.startsWith("{")).map((l) => JSON.parse(l) as { type: string; cost_usd?: number }).find((e) => e.type === "final")!;
+    assert.ok(up.requests.every((q) => q.headers.authorization === `Bearer ${KEY}`));
+    const closed = await control(m.socket, "DELETE", `/runs/${token}`);
+    assert.ok(Math.abs(Number(closed.json.spentUsd) - (final.cost_usd ?? -1)) < 1e-12, `the proxy's count (${String(closed.json.spentUsd)}) is IA's own (${final.cost_usd})`);
+  });
+});
