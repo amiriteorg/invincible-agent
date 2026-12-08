@@ -40,7 +40,7 @@ Model:
 Run:
   -p, --prompt <task>        the task; "-" reads it from stdin
   --cwd <dir>                the working directory (default: the current one)
-  --max-turns <n>            model turns at most (default 200)
+  --max-turns <n>            model turns at most (default 200; under --timeout, a turn a second of it, at least 200)
   --timeout <seconds>        time limit for the run (default: none)
   --max-budget-usd <usd>     spend ceiling: a run stops, exit 1, before a model request whose most cost could take
                              the total past it (in ACP, each session's unless its client sets one); needs the

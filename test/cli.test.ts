@@ -257,6 +257,14 @@ describe("the command line", () => {
     assert.equal(resolveConfig({ model: "m", "base-url": "http://localhost:1" }, { INVINCIBLE_AGENT_BASH_TIMEOUT: "0.4" }).bashTimeoutS, 1, "never below a second");
   });
 
+  it("lets the turn cap follow a time limit, a turn a second of it and at least 200, unless --max-turns sets one", () => {
+    const base = { model: "m", "base-url": "http://localhost:1" };
+    assert.equal(resolveConfig(base, {}).maxTurns, 200, "no time limit");
+    assert.equal(resolveConfig({ ...base, timeout: "1740" }, {}).maxTurns, 1740, "a 29-minute limit");
+    assert.equal(resolveConfig({ ...base, timeout: "90.5" }, {}).maxTurns, 200, "never below 200");
+    assert.equal(resolveConfig({ ...base, timeout: "1740", "max-turns": "50" }, {}).maxTurns, 50, "--max-turns sets its own");
+  });
+
   it("hides every key variable it knows from the shell, unless passed through by name", () => {
     const env = { MY_KEY: "secret-0123456789", ANTHROPIC_API_KEY: "ak-0123456789", OPENAI_API_KEY: "ok-0123456789" };
     const plain = resolveConfig({ model: "m", "base-url": "https://api.deepseek.com", "api-key-env": "MY_KEY" }, env);

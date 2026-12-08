@@ -309,6 +309,20 @@ describe("headless runs", () => {
     }
   });
 
+  it("isn't stopped by its turn count while a time limit has time left: the cap follows the limit", async () => {
+    const work = join(dir.path, "turns-follow-time");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const model = await startFakeModel("openai", [...Array.from({ length: 250 }, () => ({ toolCalls: [{ name: "bash", arguments: { command: "true" } }] })), { text: "Done." }]);
+    try {
+      const run = await runCli(["-p", "Loop.", "--cwd", work, "--json", "--timeout", "300", ...modelArgs(model.url)]);
+      assert.equal(final(run.events).status, "done", run.stderr);
+      assert.equal(model.requests.length, 251, "past 200 turns, with the time limit far off");
+      assert.match(lastToolResult(model.requests[200]!), /turn 200 of 300\b/);
+    } finally {
+      await model.close();
+    }
+  });
+
   it("stops before a model request that could cross the spend ceiling, with exit code 1, and shows the model what it has spent", async () => {
     const work = join(dir.path, "budget");
     await import("node:fs").then((fs) => fs.mkdirSync(work));
