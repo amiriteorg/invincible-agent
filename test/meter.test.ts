@@ -712,7 +712,55 @@ describe("the metering proxy", () => {
     assert.ok(Math.abs(reserved.reservedUsd - anthWorst) < 1e-9, `reserved ${reserved.reservedUsd} for ${anthWorst}`);
   });
 
-  /** The install step (bench/meter/install-ultra.sh) and the unit text it writes, from its own heredocs. */
+  it("lists its open runs on the control socket by name, with their spend, slots and refusals, never a token", async () => {
+    const up = await fake("openai", turns(6, { text: "ok", usage: { input: 10, output: 250_000 } }));
+    const m = await startMeter("runs", { deep: deep(up.url) }, { dayCapUsd: 1 });
+    const empty = await control(m.socket, "GET", "/runs");
+    assert.deepEqual([empty.status, empty.json], [200, { runs: [] }]);
+    const a = await open(m.socket, "batch-a", 0.2);
+    const b = await open(m.socket, "batch-b", 0.2);
+    // Each request may cost $0.15 (250,000 output tokens at $0.60/M): the second on batch-a passes its $0.20 cap.
+    assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${a}` }, chat("deepseek-flash", 250_000))).status, 200);
+    assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${a}` }, chat("deepseek-flash", 250_000))).status, 402);
+    const listed = await control(m.socket, "GET", "/runs");
+    assert.equal(listed.status, 200);
+    const text = JSON.stringify(listed.json);
+    assert.ok(!text.includes(a) && !text.includes(b), "no token in the list");
+    const runs = (listed.json as { runs: Record<string, unknown>[] }).runs;
+    assert.deepEqual(runs.map((r) => r.run), ["batch-a", "batch-b"]);
+    const ra = runs[0]!;
+    assert.deepEqual([ra.capUsd, ra.inFlight, ra.requests, ra.stopped, ra.refused], [0.2, 0, 1, false, { runCap: 1, dayCap: 0 }]);
+    assert.ok(Math.abs(Number(ra.spentUsd) - priceOf(10, 250_000, PRICES["deepseek-flash"]!)) < 1e-12);
+    assert.equal(ra.reservedUsd, 0);
+    // The rig's fake control socket reads this fixture: it has exactly the live list's keys and types.
+    const fixture = JSON.parse(readFileSync(join(ROOT, "bench", "meter", "runs.example.json"), "utf8")) as { runs: Record<string, unknown>[] };
+    const shape = (o: Record<string, unknown>): string[] => Object.entries(o).map(([k, v]) => `${k}:${v && typeof v === "object" ? `{${shape(v as Record<string, unknown>).join(",")}}` : typeof v}`).sort();
+    assert.ok(fixture.runs.length > 0);
+    for (const r of fixture.runs) assert.deepEqual(shape(r), shape(ra), "the fixture has the live shape");
+    // A closed run drops out of the list.
+    await control(m.socket, "DELETE", `/runs/${a}`);
+    assert.deepEqual(((await control(m.socket, "GET", "/runs")).json as { runs: { run: string }[] }).runs.map((r) => r.run), ["batch-b"]);
+  });
+
+  it("counts a run's refusals for the day's cap apart from its own, and shows a run stopped for a reply's speed or tier", async () => {
+    const up = await fake("openai", turns(2));
+    const tier = `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", service_tier: "priority", choices: [{ index: 0, delta: { content: "hi" } }] })}\n\n`;
+    const upT = await fake("openai", [{ status: 200, headers: { "content-type": "text/event-stream" }, body: tier }]);
+    const m = await startMeter("runs2", { deep: deep(up.url), tier: deep(upT.url) }, { dayCapUsd: 0.2 });
+    const listed = async (): Promise<Record<string, Record<string, unknown>>> =>
+      Object.fromEntries(((await control(m.socket, "GET", "/runs")).json as { runs: Record<string, unknown>[] }).runs.map((r) => [String(r.run), r]));
+    // A request past both caps: the day's is checked first, so it counts as the day's.
+    const a = await open(m.socket, "day", 0.1);
+    assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${a}` }, chat("deepseek-flash", 400_000))).status, 402);
+    assert.deepEqual((await listed()).day!.refused, { runCap: 0, dayCap: 1 });
+    // A run whose reply came at another tier is listed as stopped.
+    const t = await open(m.socket, "tier", 0.1);
+    assert.equal((await post(`${m.base}/tier/chat/completions`, { authorization: `Bearer ${t}` }, chat())).status, 502);
+    const after = await listed();
+    assert.deepEqual([after.tier!.stopped, after.day!.stopped], [true, false]);
+  });
+
+  /** The install step (bench/meter/install-ultra.sh) and the unit text it writes, from its own heredocs. */  /** The install step (bench/meter/install-ultra.sh) and the unit text it writes, from its own heredocs. */
   const installStep = (): { script: string; unit: string } => {
     const script = readFileSync(join(ROOT, "bench", "meter", "install-ultra.sh"), "utf8");
     return { script, unit: [...script.matchAll(/<<'UNIT'\n([\s\S]*?)\nUNIT\n/g)].map((m) => m[1]!).join("\n") };
