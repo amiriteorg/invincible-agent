@@ -22,7 +22,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "node --test --test-concurrency=4 \"test/**/*.test.ts\"",
+    "test": "node --test --test-concurrency=4 --test-force-exit --test-timeout=600000 \"test/**/*.test.ts\"",
     "check": "npm run typecheck && npm test",
     "prepare": "npm run build",
     "prepublishOnly": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && npm run build && npm test",

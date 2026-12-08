@@ -26,7 +26,7 @@
  */
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, request, type ClientRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -34,7 +34,7 @@ import { after, before, describe, it } from "node:test";
 import { Meter, worstCaseUsd, type MeterConfig, type Upstream } from "../bench/meter/proxy.ts";
 import type { Price } from "../src/providers/models.ts";
 import { startFakeModel, type FakeModel, type FakeTurn } from "./helpers/fake-model.ts";
-import { ROOT, tempDir } from "./helpers/run.ts";
+import { ROOT, shortTempDir, tempDir } from "./helpers/run.ts";
 
 const KEY = "sk-placeholder-upstream-key";
 const KEY_A = "sk-ant-api03-placeholder-upstream";
@@ -64,10 +64,44 @@ const chat = (model = "deepseek-flash", maxTokens = 1000): string =>
 const priceOf = (input: number, output: number, p: Price): number => (input * p.input + output * p.output) / 1e6;
 const message = (r: { text: string }): string => (JSON.parse(r.text) as { error: { message: string } }).error.message;
 
+describe("the tests' own sockets", () => {
+  it("stay under the 104 bytes macOS allows a socket's path, however long TMPDIR is", () => {
+    const outer = tempDir("sockets-");
+    const long = join(outer.path, "t".repeat(120));
+    mkdirSync(long);
+    const was = process.env.TMPDIR;
+    try {
+      process.env.TMPDIR = long;
+      const d = shortTempDir("meter-");
+      try {
+        assert.ok(join(d.path, "c-a-longish-name.sock").length < 104, d.path);
+      } finally {
+        d.cleanup();
+      }
+      const short = realpathSync(mkdtempSync("/tmp/s-"));
+      process.env.TMPDIR = short;
+      const near = shortTempDir("meter-");
+      try {
+        assert.ok(near.path.startsWith(short), "a short TMPDIR is still the place");
+      } finally {
+        near.cleanup();
+        rmSync(short, { recursive: true, force: true });
+      }
+    } finally {
+      if (was === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = was;
+      outer.cleanup();
+    }
+  });
+});
+
 describe("the metering proxy", () => {
   let dir: ReturnType<typeof tempDir>;
   const fakes: FakeModel[] = [];
   const meters: Meter[] = [];
+  // Servers a test starts itself, closed here too: one left listening by a test that failed early keeps the file from
+  // ever ending.
+  const servers: { close(): Promise<void> }[] = [];
   const keyFile = (name: string, key: string, mode = 0o600): string => {
     const p = join(dir.path, name);
     writeFileSync(p, key);
@@ -110,7 +144,7 @@ describe("the metering proxy", () => {
       pump();
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    return {
+    const handle = {
       url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
       close: () =>
         new Promise<void>((resolve) => {
@@ -118,6 +152,8 @@ describe("the metering proxy", () => {
           server.close(() => resolve());
         }),
     };
+    servers.push(handle);
+    return handle;
   };
   /** A request whose reply its client never reads, past the headers. */
   const stalledReader = (url: string, headers: Record<string, string>, body: string): Promise<{ status: number; req: ClientRequest }> =>
@@ -147,11 +183,13 @@ describe("the metering proxy", () => {
     });
 
   before(() => {
-    dir = tempDir("meter-");
+    // The control sockets are in it: a short path, whatever TMPDIR is.
+    dir = shortTempDir("meter-");
   });
   after(async () => {
     for (const m of meters) await m.stop();
     for (const f of fakes) await f.close();
+    for (const s of servers) await s.close();
     dir.cleanup();
   });
 
