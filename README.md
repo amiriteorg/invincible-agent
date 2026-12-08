@@ -259,6 +259,25 @@ model's price isn't known; `INVINCIBLE_AGENT_PRICE` gives one). Its `_meta["invi
 own usage: the `model` that answered it and when (`at`, ISO UTC), `input_tokens` (not cached), `cache_read_tokens`,
 `cache_write_tokens`, `output_tokens`, `reasoning_tokens` and `cost_usd`, so a cost can be checked against the tokens it
 came from, at that model's price at that hour.
+**Sign-in:** Invincible-agent has no sign-in of its own. It reads its model, endpoint and API key from its
+environment, and `initialize` advertises what to set as `authMethods`:
+- `environment`, an `agent` method. `authenticate` with it signs in to nothing: it checks what the agent needs is set and
+  answers `{}`, or -32000 (Authentication required) naming what is missing in `data.missing`. What it needs: the model,
+  the base URL a model needs, and the key for its endpoint (a server on this machine needs none). Set them, and start
+  the agent again.
+- `env_var` methods, one per kind of endpoint, for clients that ask for variables by name:
+
+| Method | Variables |
+|---|---|
+| `deepseek` | `INVINCIBLE_AGENT_BASE_URL` (`https://api.deepseek.com`), `DEEPSEEK_API_KEY` |
+| `anthropic` | `ANTHROPIC_API_KEY` |
+| `gemini` | `INVINCIBLE_AGENT_BASE_URL` (`https://generativelanguage.googleapis.com/v1beta/openai`), `GEMINI_API_KEY` |
+| `openai-compatible` | `INVINCIBLE_AGENT_BASE_URL`, `INVINCIBLE_AGENT_API_KEY` (the key itself, for any endpoint) |
+
+Each also needs `INVINCIBLE_AGENT_MODEL`. Without it the agent still starts and answers `initialize`. `session/new`,
+`session/load` and `session/resume` then answer -32000 naming `INVINCIBLE_AGENT_MODEL`, or the base URL the model needs,
+and so does `authenticate`. ACP dropped `env_var` methods on 2026-07-27, and its SDKs read one as an `agent` method.
+Sent to `authenticate`, their ids get the same check, naming their own variables too.
 **Models:** `session/new`, `session/load` and `session/resume` answer with a config option `model` (category `model`, a select of the
 models `--models` names, the configured one first; that one alone without `--models`), and `session/set_config_option`
 switches a session to another of them between prompts: the same endpoint and key, the new model's window, output limit
