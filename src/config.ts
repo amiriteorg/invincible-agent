@@ -50,6 +50,8 @@ export interface AgentConfig {
   bashTimeoutS: number;
   /** Ask once, before a headless run that used tools finishes, for a check of the result as the task's checker will make it. */
   finalCheck: boolean;
+  /** Parse a file write, edit or apply_patch changed, and say when it doesn't parse (INVINCIBLE_AGENT_SYNTAX_CHECK). */
+  syntaxCheck: boolean;
   /** Read the project's instruction files (AGENTS.md, CLAUDE.md) into the system prompt (INVINCIBLE_AGENT_INSTRUCTIONS). */
   instructions: boolean;
   /** Mask credentials in what tools return (INVINCIBLE_AGENT_MASK_SECRETS); null: the mode's default, on in ACP, off headless. */
@@ -284,6 +286,8 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
   const images = imagesFor(env, baseUrl, model);
   const finalCheck = env.INVINCIBLE_AGENT_FINAL_CHECK?.trim();
   if (finalCheck && finalCheck !== "on" && finalCheck !== "off") throw new UsageError(`INVINCIBLE_AGENT_FINAL_CHECK must be on or off, not "${finalCheck}".`);
+  const syntaxCheck = env.INVINCIBLE_AGENT_SYNTAX_CHECK?.trim();
+  if (syntaxCheck && syntaxCheck !== "on" && syntaxCheck !== "off") throw new UsageError(`INVINCIBLE_AGENT_SYNTAX_CHECK must be on or off, not "${syntaxCheck}".`);
   const instructions = env.INVINCIBLE_AGENT_INSTRUCTIONS?.trim();
   if (instructions && instructions !== "on" && instructions !== "off") throw new UsageError(`INVINCIBLE_AGENT_INSTRUCTIONS must be on or off, not "${instructions}".`);
   const maskSecrets = env.INVINCIBLE_AGENT_MASK_SECRETS?.trim();
@@ -368,6 +372,7 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     priceSource: info.priceSource,
     bashTimeoutS: Math.max(1, Math.round(seconds("INVINCIBLE_AGENT_BASH_TIMEOUT") ?? 120)),
     finalCheck: finalCheck !== "off",
+    syntaxCheck: syntaxCheck !== "off",
     instructions: instructions !== "off",
     maskSecrets: maskSecrets ? maskSecrets === "on" : null,
     images,

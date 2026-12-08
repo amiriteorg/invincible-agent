@@ -171,6 +171,8 @@ export type AgentEvent =
       tool_errors_by: Record<string, number>;
       /** The last verify, or null when the run never called it. */
       checks: CheckSummary | null;
+      /** Files the run left not parsing (the syntax check after an edit); null when it wasn't checking. */
+      files_not_parsing: string[] | null;
       elapsed_ms: number;
       reasoning: ReasoningRecord;
     }
