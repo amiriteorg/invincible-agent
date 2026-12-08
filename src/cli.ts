@@ -55,8 +55,8 @@ Run:
   --mcp-config <file>        MCP servers for the run, as {"mcpServers": {"<name>": {"command": "…", "args": [],
                              "env": {}} or {"url": "…", "headers": {}}}}; "\${NAME}" in a value takes that
                              environment variable (repeatable)
-  --mode <mode>              acp only: auto (default), accept-edits or ask: which actions ask the client's
-                             permission first (env INVINCIBLE_AGENT_MODE)
+  --mode <mode>              acp only: auto (default), accept-edits, ask or plan (only reading runs): which
+                             actions ask the client's permission first (env INVINCIBLE_AGENT_MODE)
 
   -h, --help                 this help
   -v, --version              the version
