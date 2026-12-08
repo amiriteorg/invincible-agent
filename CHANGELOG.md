@@ -14,6 +14,8 @@
   parse before the call isn't blamed on it. The counter `syntax_errors_after_edit` counts these.
 - `final` gains `files_not_parsing`: the files the run left not parsing. `INVINCIBLE_AGENT_SYNTAX_CHECK=off` turns the
   syntax check after an edit off; `files_not_parsing` is then `null`.
+- ACP gains a `plan` mode: only reading runs, and edits and other commands are refused without a question. The model
+  is told it is planning, and the user switches the mode to have the plan carried out. `--mode plan` starts there.
 
 ## 0.2.0
 

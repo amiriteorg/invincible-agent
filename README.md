@@ -112,7 +112,7 @@ invincible-agent acp --provider openai --base-url https://api.deepseek.com --mod
 | `--thinking on\|off` | `INVINCIBLE_AGENT_THINKING` | The model's thinking. Chat Completions: DeepSeek's `thinking: {type: "enabled"\|"disabled"}`. Messages API: `{type: "adaptive"}` for Claude (`enabled` elsewhere), and to turn it off `{type: "disabled"}` (Claude Sonnet 5.5: `between_tools`). Default: the endpoint's own. |
 | `--effort <level>` | `INVINCIBLE_AGENT_EFFORT` | `low`, `medium`, `high`, `xhigh` or `max`: `output_config.effort` on the Messages API, `reasoning_effort` on Chat Completions (DeepSeek maps them to low, high and max). Default: the endpoint's own. |
 | `--thinking-budget <tokens>` | `INVINCIBLE_AGENT_THINKING_BUDGET` | Messages API: think with this budget (`{type: "enabled", budget_tokens}`, at least 1024, below `max_tokens`), on the Claude models that take one: 4.6 (deprecated there) and the older ones, which think only with a budget. DeepSeek ignores a budget. |
-| `--mode auto\|accept-edits\|ask` | `INVINCIBLE_AGENT_MODE` | ACP only: which actions ask the client's permission (default `auto`: none but destructive commands that reach past the folder; see [ACP](#acp)). |
+| `--mode auto\|accept-edits\|ask\|plan` | `INVINCIBLE_AGENT_MODE` | ACP only: which actions ask the client's permission (default `auto`: none but destructive commands that reach past the folder; `plan`: only reading runs; see [ACP](#acp)). |
 
 Reasoning settings are checked against the model before any call. A Claude model that would refuse one gets a usage
 error saying what to do instead: a thinking budget on Claude 4.7 and later (they take `--effort`), thinking off on a
@@ -317,7 +317,11 @@ and report what it finds, changing nothing. The client is shown the prompt as ty
 written out.
 Modes: `auto` (the default) asks only before a destructive command that reaches past the session's folder (below);
 `accept-edits` asks before commands, except those that only read inside the folder; `ask` asks before edits
-and commands, through `session/request_permission` (Allow, Allow all of that kind for the session, Reject). A command
+and commands, through `session/request_permission` (Allow, Allow all of that kind for the session, Reject).
+`plan` runs only reading: file reads, searches, and commands that only read.
+- **Refused without a question:** edits, other commands, and MCP tools not marked read-only.
+- **What the model is told:** each request starts with a note that it is planning and should reply with a plan.
+- **The approval:** the user switches the mode to have the plan carried out. A command
 only reads when each of its programs is a known reader (`ls`, `cat`, `head`, `grep`, `rg`, `find`, `wc`, `diff`, `jq`
 and the like) with no option that writes or runs something (`find -exec`, `sort -o`, `rg --pre`), and the line has no
 substitution, variable, redirection to a file or background job; every path it names, links followed and from every

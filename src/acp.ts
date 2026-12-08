@@ -8,7 +8,8 @@
  *   the window, and the session's cost so far when the price is known);
  * - session/request_permission before edits and commands when the session's mode asks for it ("ask": both;
  *   "accept-edits": commands, except those that only read inside the session's folder; "auto", the default:
- *   neither), before a destructive command (in auto, only one that reaches past the session's folder: git push
+ *   neither; "plan" refuses, without a question, edits and every command but those that only read, so the agent
+ *   plans until the user switches the mode), before a destructive command (in auto, only one that reaches past the session's folder: git push
  *   --force, rm -r outside it, disks), and before a file tool touches a path outside the folder unless --allow-outside;
  * - the client's file system (fs/read_text_file, fs/write_text_file) when it offers it, so edits go through its
  *   buffers;
@@ -68,7 +69,12 @@ const MODES: SessionModeState["availableModes"] = [
   { id: "auto", name: "Auto", description: "Edits and commands run without asking, but for destructive ones that reach past the folder (git push --force, rm -r outside it, disks)." },
   { id: "accept-edits", name: "Accept edits", description: "Edits, and commands that only read inside the folder, run without asking; other commands ask first." },
   { id: "ask", name: "Ask", description: "Edits and commands ask first." },
+  { id: "plan", name: "Plan", description: "Only reading runs: the agent studies the task and replies with a plan. Edits, and commands that change anything, are refused. Switch to another mode to have it carried out." },
 ];
+
+/** Before each request in plan mode: what the model may do, and how the plan becomes the work. */
+const PLAN_MODE =
+  "[Plan mode: only reading runs. Edits, and commands that change anything, are refused. Study what you need, then reply with a plan: the steps, the files you would change, and how you would check the result. The user switches the mode to have you carry it out.]";
 
 /** An environment variable an env_var method asks a client to set. */
 interface AuthVar {
@@ -191,7 +197,7 @@ export function slashCommand(blocks: readonly ContentBlock[]): { name: string; i
 /** An event marked with its session, for a transcript shared by several. */
 const tagged = (event: AgentEvent, session: string): AgentEvent => Object.assign({ session }, event);
 
-const isMode = (value: unknown): value is PermissionMode => value === "auto" || value === "ask" || value === "accept-edits";
+const isMode = (value: unknown): value is PermissionMode => value === "auto" || value === "ask" || value === "accept-edits" || value === "plan";
 
 interface AcpSession {
   id: string;
@@ -597,6 +603,10 @@ export async function runAcp(config: AgentConfig): Promise<number> {
 
   const gate = (s: AcpSession): PermissionGate => ({
     async ask(kind, request) {
+      // Plan mode: only reading runs, without a question. An edit, or a command that isn't read-only, is refused without
+      // one: the agent plans, and the user switches the mode to have the plan carried out. A path outside the folder is
+      // asked about as in any mode.
+      if (s.mode === "plan" && kind !== "outside") return kind === "command" && request.readOnly === true;
       // A destructive command: auto asks only before one that reaches past the session's folder (a remote's history, a
       // path outside the folder, a disk, the machine), having been given the folder; the other modes ask before every
       // one. Each time: no "allow all" covers them, and with no client to ask, they don't run.
@@ -949,7 +959,8 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       const blocks = command ? [{ type: "text" as const, text: COMMAND_REQUESTS[command.name]!(command.input) }, ...params.prompt.slice(1)] : params.prompt;
       const { text: asked, images } = promptParts(blocks, s.images);
       // After a prompt cut off by the agent stopping, the model is told before the new request.
-      const request = asked && s.interrupted ? `${INTERRUPTED}\n\n${asked}` : asked;
+      const told = asked && s.mode === "plan" ? `${PLAN_MODE}\n\n${asked}` : asked;
+      const request = told && s.interrupted ? `${INTERRUPTED}\n\n${told}` : told;
       if (asked) s.interrupted = false;
       if (!request && !images.length) return reply("end_turn");
       for (const block of params.prompt) remember(s, { sessionUpdate: "user_message_chunk", content: block });
