@@ -113,6 +113,7 @@ const HOST_KEYS: [RegExp, string][] = [
   [/(^|\.)together\.(xyz|ai)$/, "TOGETHER_API_KEY"],
   [/(^|\.)fireworks\.ai$/, "FIREWORKS_API_KEY"],
   [/(^|\.)groq\.com$/, "GROQ_API_KEY"],
+  [/(^|\.)generativelanguage\.googleapis\.com$/, "GEMINI_API_KEY"],
 ];
 
 /**
