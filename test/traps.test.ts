@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { aggregate, buildToolbox, Ledger, loadTraps, permutationP, prepareCheckout, report, runAb, schedule, TRAPS_DIR, type Arm, type RunRecord } from "../bench/traps/run.ts";
 import { openAIMessages, startFakeModel, type FakeModel, type FakeTurn, type RecordedRequest } from "./helpers/fake-model.ts";
-import { ROOT, tempDir } from "./helpers/run.ts";
+import { ROOT, shortTempDir, tempDir } from "./helpers/run.ts";
 
 const final = (f: { turns: number; summary: string }): string => `${JSON.stringify({ type: "final", status: "done", ...f })}\n`;
 
@@ -558,7 +558,7 @@ describe("the paid A/A script", () => {
   });
 
   it("closes a run with curl's own -K - and a Unix socket, the way the script calls it", { skip: spawnSync("curl", ["--version"]).status === 0 ? false : "no curl here" }, async () => {
-    const dir = tempDir("aa-curl-");
+    const dir = shortTempDir("aa-curl-");
     const socket = join(dir.path, "c.sock");
     const seen: string[] = [];
     const server = createServer((req, res) => {

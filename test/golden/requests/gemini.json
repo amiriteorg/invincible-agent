@@ -99,6 +99,14 @@
    },
    {
     "function": {
+     "description": "sha256:c3da5cdb656fa2b0",
+     "name": "verify",
+     "parameters": "sha256:7297cdbb11acabd7"
+    },
+    "type": "function"
+   },
+   {
+    "function": {
      "description": "sha256:7ef059158cab63ec",
      "name": "terminal_start",
      "parameters": "sha256:4fa83a5debe6512a"

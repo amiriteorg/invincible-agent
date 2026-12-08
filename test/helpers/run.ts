@@ -62,6 +62,20 @@ export function tempDir(prefix = "ia-test-"): { path: string; cleanup(): void } 
   return { path, cleanup: () => rmSync(path, { recursive: true, force: true }) };
 }
 
+/**
+ * A temporary folder that can hold Unix sockets. macOS allows a socket's path 104 bytes (Linux 108), and a long TMPDIR
+ * leaves no room: listen fails with EINVAL. The folder is made in TMPDIR when its path leaves 40 bytes for a socket's
+ * name, else in /tmp.
+ */
+export function shortTempDir(prefix = "ia-test-"): { path: string; cleanup(): void } {
+  let path = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  if (path.length > 62) {
+    rmSync(path, { recursive: true, force: true });
+    path = realpathSync(mkdtempSync(join("/tmp", prefix)));
+  }
+  return { path, cleanup: () => rmSync(path, { recursive: true, force: true }) };
+}
+
 /** The common flags for a run against a fake model. */
 export const modelArgs = (url: string, provider: "openai" | "anthropic" = "openai"): string[] => [
   "--provider",

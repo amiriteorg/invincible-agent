@@ -107,17 +107,47 @@ function serverNotes(notes: Record<string, string> | undefined): string {
 }
 
 /**
- * Sent once when a headless run that did something first means to finish. In TB2 runs, every task the agent wrongly
- * thought done had been checked after its last change, by a check the task's own checker would not have accepted: the
- * wording loosened, an output never parsed, one example input, a default changed, data retyped by hand.
+ * The done-gate's request, the first time a headless run that did something means to finish. The task is quoted again
+ * (a long run may have compacted it away), and its checkable requirements go to verify as commands, so each passes by
+ * an exit code rather than by the model's word. In TB2 runs, every task the agent wrongly thought done had been
+ * checked after its last change, by a check the task's own checker would not have accepted: the wording loosened, an
+ * output never parsed, one example input, a default changed, data retyped by hand.
  */
-export const FINAL_CHECK = `Before you finish, check your result the way the task's checker will, one requirement at a time:
+export function gateRequest(task: string): string {
+  return `Before you finish, check your result the way the task's checker will. The task again:
+
+<task>
+${task}
+</task>
+
+List each requirement in it that a command can check: every file or path it names, every output and its format, every command that must succeed, every constraint it states. Give each, with a shell command that exits 0 only if it holds, to the verify tool, all in one call: it runs them and tells you which passed. A check must test the result, not show it: true, exit 0 or an echo alone can't fail, so they count as unchecked. Check one requirement at a time:
 - Exact wording: each name, path, command, value and format the task gives must match it character for character.
 - Outputs read back: open each file you produced and parse it as a program would (a JSON, CSV or Python-literal parser, say), checking it has the types and structure the task names.
 - Fresh inputs: if the checker may run your program on inputs of its own, run it on a few new ones you make, not only on the examples.
 - Defaults kept: don't silence a program's output or change options the task didn't ask you to change; a checker may rely on them.
 - Nothing copied by hand: rebuild or compare by code any data you typed in from earlier output (values, tables, lists).
-Fix whatever doesn't hold and check it again. When everything holds, give your final summary, saying how each requirement was checked.`;
+Fix whatever fails and run verify again. Finish when every check passes; if a requirement can't be met, say which and why in your final summary.`;
+}
+
+/** The gate again, when the model means to finish without having run verify since it was asked. */
+export const GATE_NO_VERIFY =
+  "You haven't run verify since you were asked to. Give it the task's checkable requirements, each with a command that exits 0 only if it holds, before you finish. If nothing in the task can be checked by a command, say so in your final summary.";
+
+/** The gate again, when files changed after the last verify: its checks no longer cover the result. */
+export function gateStale(files: readonly string[]): string {
+  const what = files.length ? `${files.slice(0, 8).join(", ")}${files.length > 8 ? ` and ${files.length - 8} more` : ""}` : "files";
+  return `You changed ${what} after your last verify, so its checks no longer cover the result as it is. Run verify again on the task's requirements before you finish.`;
+}
+
+/** The gate again, when the last verify had checks that failed, or that can't fail. */
+export function gateFailed(failed: readonly string[], unchecked: readonly string[]): string {
+  const quoted = (list: readonly string[]) => list.map((r) => `"${r}"`).join(", ");
+  const parts: string[] = [];
+  if (failed.length) parts.push(`${failed.length} of your checks failed: ${quoted(failed)}.`);
+  if (unchecked.length) parts.push(`${unchecked.length} of your checks checked nothing (a command that can't fail, or one that didn't run): ${quoted(unchecked)}.`);
+  parts.push("Fix what fails, give each requirement a command that fails when it doesn't hold, and run verify again. If a requirement can't be met, say which and why in your final summary.");
+  return parts.join(" ");
+}
 
 export const SUMMARY_SYSTEM =
   "You summarize the work of an AI coding agent so that it can continue with a fresh context. You are precise and factual, and you keep every detail the agent needs to continue: exact names, paths, commands, errors.";

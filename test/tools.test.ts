@@ -245,3 +245,55 @@ describe("plan", () => {
     assert.equal(plans.length, 1);
   });
 });
+
+describe("verify", () => {
+  it("runs each check and reports it passed or failed by its exit code, with a failure's output", async () => {
+    const ctx = context();
+    writeFileSync(join(dir.path, "v.txt"), "hello\n");
+    const r = await call(
+      "verify",
+      {
+        checks: [
+          { requirement: "v.txt holds hello", command: "grep -qx hello v.txt" },
+          { requirement: "v.txt holds bye", command: "grep -qx bye v.txt || { echo 'no bye in v.txt'; exit 3; }" },
+        ],
+      },
+      ctx,
+    );
+    assert.equal(r.isError, false, "the tool worked; the checks are its answer");
+    assert.match(r.content, /^2 checks: 1 passed, 1 failed\./);
+    assert.match(r.content, /^1\. PASS: v\.txt holds hello$/m);
+    assert.match(r.content, /^2\. FAIL \(exit 3\): v\.txt holds bye$/m);
+    assert.match(r.content, /no bye in v\.txt/);
+    assert.deepEqual(ctx.state.lastVerify, { seq: ctx.state.seq, passed: 1, failed: ["v.txt holds bye"], unchecked: [] });
+  });
+
+  it("counts a check that can't fail as unchecked: true, exit 0, or an echo alone", async () => {
+    const ctx = context();
+    const r = await call(
+      "verify",
+      {
+        checks: [
+          { requirement: "a", command: "true" },
+          { requirement: "b", command: " exit 0 ;" },
+          { requirement: "c", command: "echo it works" },
+          { requirement: "d", command: "echo ok && test -d ." },
+        ],
+      },
+      ctx,
+    );
+    assert.match(r.content, /^4 checks: 1 passed, 0 failed, 3 unchecked\./);
+    for (const [n, req] of [[1, "a"], [2, "b"], [3, "c"]]) assert.match(r.content, new RegExp(`^${n}\\. UNCHECKED: ${req} \\(it can't fail`, "m"));
+    assert.match(r.content, /^4\. PASS: d$/m);
+    assert.deepEqual(ctx.state.lastVerify?.unchecked, ["a", "b", "c"]);
+  });
+
+  it("refuses a blocked command as bash does, kills a check at its timeout, and takes no empty list", async () => {
+    const blocked = await call("verify", { checks: [{ requirement: "x", command: "rm -f nothing" }] }, context({ blockRules: [["rm"]] }));
+    assert.match(blocked.content, /^1\. UNCHECKED: x \(refused:/m);
+    const slow = await call("verify", { checks: [{ requirement: "slow", command: "sleep 5", timeout: 1 }] }, context());
+    assert.match(slow.content, /^1\. FAIL \(timed out after 1 s\): slow$/m);
+    const none = await call("verify", { checks: [] }, context());
+    assert.equal(none.isError, true);
+  });
+});

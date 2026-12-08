@@ -29,7 +29,9 @@ over the Agent Client Protocol, like any other agent.
     format or as a unified diff), write and search; `read` shows a model that takes images a PNG, JPEG, GIF or WebP
     (up to 2576 pixels a side and 3.75 MB; up to eight, 12 MB at most, stay in the conversation, and past eight the
     older ones go together, down to the latest four, so the history before them changes once every five images);
-  - a plan it keeps up to date.
+  - a plan it keeps up to date;
+  - `verify`: the task's requirements, each with a command that exits 0 only if it holds, run and reported passed or
+    failed (the done-gate's tool, below).
 
 ## Install
 
@@ -173,15 +175,15 @@ model call.
 | `tool_result` | `turn`, `id`, `name`, `is_error`, `exit_code`? (bash), `content` (what the model was told), `ms` |
 | `usage` | `turn`, `input_tokens` (not cached), `cache_read_tokens`, `cache_write_tokens`, `output_tokens`, `reasoning_tokens`, `cost_usd` (null when the price isn't known) |
 | `retry` | `turn`, `attempt`, `wait_ms`, `kind` (`rate_limit`, `server`, `network`, `stream`, `timeout`), `status`?, `reason` |
-| `notice` | `turn`, `kind`, `message`: compaction, a nudge, half the time limit used (`half_time`), the final check (`final_check`), tool calls read from text, max_tokens lowered, background jobs left running, an MCP server left out (`mcp`), a destructive command run (`destructive`) … |
+| `notice` | `turn`, `kind`, `message`: compaction, a nudge, half the time limit used (`half_time`), each request of the done-gate (`final_check`), tool calls read from text, max_tokens lowered, background jobs left running, an MCP server left out (`mcp`), a destructive command run (`destructive`) … |
 | `plan` | `turn`, `items` (`text`, `status`: `pending`, `in_progress`, `completed`) |
-| `final` | `status` (`done`, `max_turns`, `max_budget`, `timeout`, `cancelled`, `error`, `refusal`), `exit_code`, `summary`, `error`?, `turns`, `usage`, `cost_usd`, `cost_source` (`table`, `env`, `provider` or `unknown`), `counters`, `tool_errors_by` (failed tool calls by tool and kind, most first: `bash:exit`, `bash:timeout`, `bash:shell_syntax`, `bash:command_not_found`, `edit:no_match`, `edit:ambiguous`, `read:not_found`, `apply_patch:no_match`, … and `other` for a failure no kind is given to), `elapsed_ms`, `reasoning` (as in `start`) |
+| `final` | `status` (`done`, `max_turns`, `max_budget`, `timeout`, `cancelled`, `error`, `refusal`), `exit_code`, `summary`, `error`?, `turns`, `usage`, `cost_usd`, `cost_source` (`table`, `env`, `provider` or `unknown`), `counters`, `tool_errors_by` (failed tool calls by tool and kind, most first: `bash:exit`, `bash:timeout`, `bash:shell_syntax`, `bash:command_not_found`, `edit:no_match`, `edit:ambiguous`, `read:not_found`, `apply_patch:no_match`, … and `other` for a failure no kind is given to), `checks` (the last `verify`: `passed`, and the requirements `failed` and `unchecked`; `current` when no file changed after it; `null` without one), `elapsed_ms`, `reasoning` (as in `start`) |
 
 `counters` counts what went wrong and how it was handled: `tool_calls`, `tool_errors`, `tool_crashes`,
 `json_repaired`, `args_as_object`, `text_tool_calls`, `names_repaired`, `editor_translated`, `args_repaired`,
 `unknown_tools`, `bad_json`, `schema_errors`, `truncated_calls`, `retries`, `rate_limited`, `server_errors`,
 `network_errors`, `stream_errors`, `empty_replies`, `garbled_replies`, `length_continuations`, `max_tokens_reduced`,
-`stop_nudges`, `repeated_calls`, `compactions`, `context_overflows`. And the way the model chose to change files, by
+`stop_nudges`, `gate_rounds`, `verify_calls`, `repeated_calls`, `compactions`, `context_overflows`. And the way the model chose to change files, by
 call: `edits_with_edit`, `edits_with_write`, `edits_with_patch` (`apply_patch`, `*** Begin Patch` format),
 `edits_with_diff` (`apply_patch` with a unified diff) and `edits_with_patch_in_bash` (`apply_patch` typed into `bash`).
 And `reasoning_chars_replayed`: the reasoning sent back to a Chat Completions endpoint, in characters, summed over
@@ -210,13 +212,19 @@ that doesn't fit is cut short at a line's end, and those after it are named for 
 them from their own folder. `INVINCIBLE_AGENT_INSTRUCTIONS=off` reads none; with none read or named, the prompt is
 exactly as it was without them.
 
-**The final check:** when a headless run that used tools first means to finish, the model is asked once to check its
-result the way the task's checker will, one requirement at a time: the task's exact wording, its outputs read back as a
-program would parse them, fresh inputs when the checker may bring its own, defaults left alone, nothing retyped by hand.
-The request first names what the agent knows for certain: the absolute paths the task names that don't exist (an output
-never written) and the background jobs still running (a test run left going can spoil the checker's own). The note when
-little budget is left names them too.
-It is skipped with under two minutes or three turns left, and `INVINCIBLE_AGENT_FINAL_CHECK=off` turns it off.
+**The done-gate:** when a headless run that used tools first means to finish, the model is given the task again and
+asked to list its checkable requirements (every file or path it names, every output and its format, every command that
+must succeed, every constraint) and pass each, with a shell command that exits 0 only if it holds, to `verify`.
+`verify` runs each command as `bash` would and reports it passed or failed by its exit code. A command that can't fail
+(`true`, `exit 0`, an `echo` on its own) counts as unchecked. The model is asked to check as the task's checker will:
+the task's exact wording, its outputs read back as a program would parse them, fresh inputs when the checker may bring
+its own, defaults left alone, nothing retyped by hand. The request first names what the agent knows for certain: the
+absolute paths the task names that don't exist (an output never written) and the background jobs still running (a test
+run left going can spoil the checker's own). The note when little budget is left names them too.
+The run may end once a `verify` made after that request, and after the last file change, passed every check. Until then
+the gate asks again, saying what's missing: no `verify` yet, files changed since the last one, or checks that failed or
+checked nothing. After three requests it lets the run end anyway, and `final`'s `checks` says what the last `verify`
+found. It is skipped with under two minutes or three turns left, and `INVINCIBLE_AGENT_FINAL_CHECK=off` turns it off.
 
 **Background processes** started with `run_in_background` outlive a headless run (a server the task asked for must
 still be up when the task is checked); a `notice` of kind `background_jobs` lists them before `final`. A command run in
@@ -259,6 +267,25 @@ model's price isn't known; `INVINCIBLE_AGENT_PRICE` gives one). Its `_meta["invi
 own usage: the `model` that answered it and when (`at`, ISO UTC), `input_tokens` (not cached), `cache_read_tokens`,
 `cache_write_tokens`, `output_tokens`, `reasoning_tokens` and `cost_usd`, so a cost can be checked against the tokens it
 came from, at that model's price at that hour.
+**Sign-in:** Invincible-agent has no sign-in of its own. It reads its model, endpoint and API key from its
+environment, and `initialize` advertises what to set as `authMethods`:
+- `environment`, an `agent` method. `authenticate` with it signs in to nothing: it checks what the agent needs is set and
+  answers `{}`, or -32000 (Authentication required) naming what is missing in `data.missing`. What it needs: the model,
+  the base URL a model needs, and the key for its endpoint (a server on this machine needs none). Set them, and start
+  the agent again.
+- `env_var` methods, one per kind of endpoint, for clients that ask for variables by name:
+
+| Method | Variables |
+|---|---|
+| `deepseek` | `INVINCIBLE_AGENT_BASE_URL` (`https://api.deepseek.com`), `DEEPSEEK_API_KEY` |
+| `anthropic` | `ANTHROPIC_API_KEY` |
+| `gemini` | `INVINCIBLE_AGENT_BASE_URL` (`https://generativelanguage.googleapis.com/v1beta/openai`), `GEMINI_API_KEY` |
+| `openai-compatible` | `INVINCIBLE_AGENT_BASE_URL`, `INVINCIBLE_AGENT_API_KEY` (the key itself, for any endpoint) |
+
+Each also needs `INVINCIBLE_AGENT_MODEL`. Without it the agent still starts and answers `initialize`. `session/new`,
+`session/load` and `session/resume` then answer -32000 naming `INVINCIBLE_AGENT_MODEL`, or the base URL the model needs,
+and so does `authenticate`. ACP dropped `env_var` methods on 2026-07-27, and its SDKs read one as an `agent` method.
+Sent to `authenticate`, their ids get the same check, naming their own variables too.
 **Models:** `session/new`, `session/load` and `session/resume` answer with a config option `model` (category `model`, a select of the
 models `--models` names, the configured one first; that one alone without `--models`), and `session/set_config_option`
 switches a session to another of them between prompts: the same endpoint and key, the new model's window, output limit
