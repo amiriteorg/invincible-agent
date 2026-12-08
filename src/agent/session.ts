@@ -337,7 +337,7 @@ export class AgentSession {
       overflows = 0;
 
       let text = response.text;
-      let rawCalls: { id: string; name: string; arguments: string | Record<string, unknown> }[] = response.toolCalls;
+      let rawCalls: { id: string; name: string; arguments: string | Record<string, unknown>; extra?: Record<string, unknown> }[] = response.toolCalls;
       if (!rawCalls.length && text.trim()) {
         const found = extractTextToolCalls(text, this.options.tools.isTool);
         if (found.calls.length) {
@@ -383,10 +383,11 @@ export class AgentSession {
       const assistant: ChatMessage = {
         role: "assistant",
         content: text,
-        ...(prepared.length ? { toolCalls: prepared.map((p) => ({ id: p.id, name: p.ok ? p.tool.name : safeName(p.name), arguments: p.canonicalArgs })) } : {}),
+        ...(prepared.length ? { toolCalls: prepared.map((p, i) => ({ id: p.id, name: p.ok ? p.tool.name : safeName(p.name), arguments: p.canonicalArgs, ...(rawCalls[i]?.extra ? { extra: rawCalls[i]!.extra } : {}) })) } : {}),
         ...(response.reasoning ? { reasoning: response.reasoning } : {}),
         ...(response.reasoningField ? { reasoningField: response.reasoningField } : {}),
         ...(response.thinking.length ? { thinking: response.thinking } : {}),
+        ...(response.extra ? { extra: response.extra } : {}),
       };
       this.messages.push(assistant);
       if (text.trim()) {

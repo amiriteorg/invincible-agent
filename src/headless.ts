@@ -119,6 +119,7 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     provider: config.provider,
     model: config.model,
     base_url: config.baseUrl,
+    family: config.profile.family,
     cwd: config.cwd,
     max_turns: config.maxTurns,
     timeout_s: config.timeoutS,

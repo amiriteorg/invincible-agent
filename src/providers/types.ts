@@ -5,6 +5,11 @@ export interface ChatToolCall {
   name: string;
   /** JSON text (the canonical form once the call was read). */
   arguments: string;
+  /**
+   * Fields the provider sent with the call beyond its id, name and arguments, sent back with it unchanged: Gemini's
+   * thought signature (`extra_content`), which Gemini 4 requires back. `function` holds those inside the call's function.
+   */
+  extra?: Record<string, unknown>;
 }
 
 /** An Anthropic thinking block, kept exactly as it came so it can be sent back. */
@@ -26,6 +31,8 @@ export type ChatMessage =
       reasoningField?: "reasoning_content" | "reasoning";
       /** Thinking blocks (Anthropic Messages): sent back unchanged. */
       thinking?: ThinkingBlock[];
+      /** Fields the provider sent with the reply beyond its content, reasoning and calls (Chat Completions): sent back unchanged. */
+      extra?: Record<string, unknown>;
     }
   | { role: "tool"; toolCallId: string; name: string; content: string; isError?: boolean; images?: ImageBlock[] };
 
@@ -75,13 +82,15 @@ export interface ModelResponse {
   text: string;
   reasoning: string;
   thinking: ThinkingBlock[];
-  toolCalls: { id: string; name: string; arguments: string | Record<string, unknown> }[];
+  toolCalls: { id: string; name: string; arguments: string | Record<string, unknown>; extra?: Record<string, unknown> }[];
   finishReason: FinishReason;
   /** The provider's own word for how it ended. */
   rawFinishReason: string | null;
   usage: Usage | null;
   /** The provider sent reasoning in the field `reasoning_content` (so it takes it back there). */
   reasoningField?: "reasoning_content" | "reasoning";
+  /** Fields the reply carried beyond its content, reasoning and calls (see ChatMessage's `extra`). */
+  extra?: Record<string, unknown>;
 }
 
 export interface ModelRequest {

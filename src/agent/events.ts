@@ -113,6 +113,8 @@ export type AgentEvent =
       provider: string;
       model: string;
       base_url: string;
+      /** The model's family, whose profile the run uses (anthropic, deepseek, gemini or other). */
+      family?: string;
       cwd: string;
       max_turns: number;
       timeout_s: number | null;
