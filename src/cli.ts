@@ -92,7 +92,8 @@ async function main(argv: string[]): Promise<number> {
     if (values.prompt !== undefined) throw new UsageError("-p doesn't go with acp: in ACP mode the client sends the prompts.");
     if (values.json) process.stderr.write(`${NAME}: --json is ignored in ACP mode (stdout carries the protocol).\n`);
     if (values["mcp-config"]?.length) throw new UsageError("--mcp-config is for headless runs: in ACP mode the client names each session's MCP servers.");
-    const config = resolveConfig(cli);
+    // ACP answers initialize without a model, and names what to set when a session needs it.
+    const config = resolveConfig(cli, process.env, { allowUnset: true });
     const { runAcp } = await import("./acp.ts");
     return runAcp({ ...config, json: false });
   }

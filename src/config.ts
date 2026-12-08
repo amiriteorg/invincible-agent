@@ -63,6 +63,11 @@ export interface AgentConfig {
   mode: PermissionMode;
   /** A note for the person running it (no key found, say). */
   warnings: string[];
+  /**
+   * Settings a session needs that aren't set, by variable (ACP only, with allowUnset): the model, or the base URL the
+   * model needs. While any is, the model and base URL are stand-ins that are never sent. Absent or empty: none.
+   */
+  unset?: string[];
   /** Variables kept out of the shell's environment: the key's own, and every key variable the provider table knows. */
   hiddenEnv: string[];
   /** Variables passed through to the shell even so (--pass-env). */
@@ -178,10 +183,23 @@ function imagesFor(env: NodeJS.ProcessEnv, baseUrl: string, model: string): bool
   return /(^|\.)deepseek\.com$/.test(host) && model === "deepseek-flash";
 }
 
-export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = process.env): AgentConfig {
+export interface ResolveOptions {
+  /**
+   * ACP's: a model or base URL that isn't set goes in `unset` rather than failing, with a stand-in that is never sent,
+   * so the agent can answer initialize and say what to set when a session needs it.
+   */
+  allowUnset?: boolean;
+}
+
+export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = process.env, options: ResolveOptions = {}): AgentConfig {
   const warnings: string[] = [];
-  const model = (values.model ?? env.INVINCIBLE_AGENT_MODEL ?? "").trim();
-  if (!model) throw new UsageError("No model: pass --model <id> or set INVINCIBLE_AGENT_MODEL.");
+  const unset: string[] = [];
+  let model = (values.model ?? env.INVINCIBLE_AGENT_MODEL ?? "").trim();
+  if (!model) {
+    if (!options.allowUnset) throw new UsageError("No model: pass --model <id> or set INVINCIBLE_AGENT_MODEL.");
+    unset.push("INVINCIBLE_AGENT_MODEL");
+    model = "unset";
+  }
   let baseUrl = (values["base-url"] ?? env.INVINCIBLE_AGENT_BASE_URL ?? "").trim();
   const providerRaw = (values.provider ?? env.INVINCIBLE_AGENT_PROVIDER ?? "").trim().toLowerCase();
   let provider: "openai" | "anthropic";
@@ -190,8 +208,14 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
   else provider = /anthropic/i.test(baseUrl) || (/^claude/i.test(model) && !baseUrl) ? "anthropic" : "openai";
   if (!baseUrl) {
     if (provider === "anthropic") baseUrl = "https://api.anthropic.com";
-    else throw new UsageError("No base URL: pass --base-url <url> (an OpenAI-compatible API, e.g. https://api.deepseek.com) or set INVINCIBLE_AGENT_BASE_URL.");
+    else if (!options.allowUnset) throw new UsageError("No base URL: pass --base-url <url> (an OpenAI-compatible API, e.g. https://api.deepseek.com) or set INVINCIBLE_AGENT_BASE_URL.");
+    else {
+      // Without a model, whether it needs a URL isn't known yet: then the model is named alone.
+      if (unset.length === 0) unset.push("INVINCIBLE_AGENT_BASE_URL");
+      baseUrl = "http://127.0.0.1:9";
+    }
   }
+  if (unset.length > 0) warnings.push(`${unset.join(" and ")} isn't set: no session can start until it is.`);
   let host = "";
   try {
     const url = new URL(baseUrl);
@@ -241,7 +265,7 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
 
   const info = modelInfo(model, env);
   const maxBudgetUsd = positiveNumber("--max-budget-usd", values["max-budget-usd"]) ?? null;
-  if (maxBudgetUsd !== null && info.priceSource === "none") {
+  if (maxBudgetUsd !== null && info.priceSource === "none" && unset.length === 0) {
     throw new UsageError("--max-budget-usd needs the model's price, to stop before a request that could cross it: INVINCIBLE_AGENT_PRICE gives one.");
   }
   const temperature = values.temperature !== undefined ? Number(values.temperature) : undefined;
@@ -273,13 +297,16 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     budgetTokens: budgetRaw ? positiveInt("--thinking-budget", budgetRaw)! : null,
   };
   const profile = profileFor(model, baseUrl);
-  let reasoning: Reasoning;
-  try {
-    const found = reasoningFor(givenReasoning, profile, provider, model, host, maxOutputTokens);
-    reasoning = found.reasoning;
-    warnings.push(...found.notes);
-  } catch (error) {
-    throw new UsageError((error as Error).message);
+  let reasoning: Reasoning = givenReasoning;
+  // The flags are checked against the model and its endpoint, so not against a stand-in: once both are set.
+  if (unset.length === 0) {
+    try {
+      const found = reasoningFor(givenReasoning, profile, provider, model, host, maxOutputTokens);
+      reasoning = found.reasoning;
+      warnings.push(...found.notes);
+    } catch (error) {
+      throw new UsageError((error as Error).message);
+    }
   }
 
   const mode = (values.mode ?? env.INVINCIBLE_AGENT_MODE ?? "auto").trim().toLowerCase();
@@ -346,6 +373,7 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     transcript: values.transcript,
     mode,
     warnings,
+    unset,
     hiddenEnv,
     passEnv,
     mcpServers,

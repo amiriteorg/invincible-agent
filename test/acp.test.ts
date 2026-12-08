@@ -1452,4 +1452,28 @@ describe("ACP sign-in", () => {
     const local = await rawAcp({ INVINCIBLE_AGENT_MODEL: "m", INVINCIBLE_AGENT_BASE_URL: "http://localhost:9/v1" }, [init, signIn("environment")]);
     assert.deepEqual(local[1]?.result, {}, "a local server needs no key");
   });
+
+  const newSession = { method: "session/new", params: { cwd: ROOT, mcpServers: [] } };
+
+  it("answers initialize with no model set, as the ACP registry starts it, and names the model when a session needs one", async () => {
+    const replies = await rawAcp({}, [init, newSession, { method: "session/load", params: { sessionId: "none", cwd: ROOT, mcpServers: [] } }, signIn("environment"), signIn("anthropic")]);
+    const methods = (replies[0]?.result as { authMethods: { id: string }[] }).authMethods.map((m) => m.id);
+    assert.ok(methods.includes("environment"), "an agent method, for the registry");
+    const session = errorOf(replies[1]);
+    assert.equal(session?.code, -32000);
+    assert.deepEqual(session?.data?.missing, ["INVINCIBLE_AGENT_MODEL"]);
+    assert.match(session?.message ?? "", /Set INVINCIBLE_AGENT_MODEL there/);
+    assert.deepEqual(errorOf(replies[2])?.data?.missing, ["INVINCIBLE_AGENT_MODEL"], "session/load too");
+    assert.deepEqual(errorOf(replies[3])?.data?.missing, ["INVINCIBLE_AGENT_MODEL"], "authenticate reports it");
+    assert.deepEqual(errorOf(replies[4])?.data?.missing, ["INVINCIBLE_AGENT_MODEL", "ANTHROPIC_API_KEY"]);
+  });
+
+  it("names the base URL when the model needs one and only that is missing", async () => {
+    const replies = await rawAcp({ INVINCIBLE_AGENT_MODEL: "deepseek-flash" }, [init, newSession]);
+    assert.deepEqual(errorOf(replies[1])?.data?.missing, ["INVINCIBLE_AGENT_BASE_URL"]);
+  });
+
+  it("still exits 2 on a setting that is wrong rather than missing", async () => {
+    await assert.rejects(rawAcp({ INVINCIBLE_AGENT_IMAGES: "maybe" }, [init]), /exited \(2\)/);
+  });
 });

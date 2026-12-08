@@ -133,15 +133,20 @@ export const AUTH_METHODS: readonly AuthMethodSpec[] = [
 ];
 
 /**
- * What a sign-in method needs that the agent's environment doesn't give, by variable: an env_var method's own
- * variables, then the key for the agent's endpoint (none for a server on this machine). Empty: ready.
+ * What a sign-in method needs that the agent's environment doesn't give, by variable: a setting it started without
+ * (its model, or the base URL the model needs), an env_var method's own variables, then the key for the agent's
+ * endpoint (none for a server on this machine). Empty: ready.
  */
-export function missingFor(method: AuthMethodSpec, config: Pick<AgentConfig, "apiKey" | "baseUrl">, env: NodeJS.ProcessEnv): string[] {
-  const unset = method.type === "env_var" ? method.vars.map((v) => v.name).filter((name) => !env[name]?.trim()) : [];
-  if (unset.length > 0) return unset;
+export function missingFor(method: AuthMethodSpec, config: Pick<AgentConfig, "apiKey" | "baseUrl" | "unset">, env: NodeJS.ProcessEnv): string[] {
+  const settings = config.unset ?? [];
+  const own = method.type === "env_var" ? method.vars.map((v) => v.name).filter((name) => !env[name]?.trim() && !settings.includes(name)) : [];
+  if (settings.length > 0 || own.length > 0) return [...settings, ...own];
   if (config.apiKey || localEndpoint(config.baseUrl)) return [];
   return [hostKeyVar(config.baseUrl) ?? "INVINCIBLE_AGENT_API_KEY"];
 }
+
+/** Variable names as a sentence names them: "A", "A and B", "A, B and C". */
+const named = (names: readonly string[]): string => (names.length === 1 ? names[0]! : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
 /**
  * The slash commands offered to the client. A prompt that starts with one runs it, the rest of its first text being
@@ -384,6 +389,16 @@ export async function runAcp(config: AgentConfig): Promise<number> {
     }
   }
   let saveFailed = false;
+  /**
+   * No session opens while a setting it needs isn't set (the agent started without a model, say): the client is told
+   * which, in data.missing, as authenticate tells it.
+   */
+  const setUp = (): void => {
+    const unset = config.unset ?? [];
+    if (unset.length > 0) {
+      throw RequestError.authRequired({ missing: unset }, `Invincible-agent isn't set up: it reads its model, endpoint and API key from its environment. Set ${named(unset)} there, and start it again.`);
+    }
+  };
   /** Saves the session for session/load. A failure is said once, on stderr; the session goes on. */
   const persist = (s: AcpSession, running = false): void => {
     if (!store || s.deleted) return;
@@ -744,6 +759,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
     client: AgentContext,
   ): Promise<{ modes: SessionModeState; configOptions: SessionConfigOption[] }> => {
     if (!store) throw RequestError.methodNotFound(method);
+    setUp();
     const cwd = folder(params.cwd);
     const id = params.sessionId;
     const replay = method === "session/load";
@@ -810,12 +826,12 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       if (!method) throw RequestError.invalidParams({ methodId: params.methodId }, "no such sign-in method");
       const missing = missingFor(method, config, process.env);
       if (missing.length > 0) {
-        const names = missing.length === 1 ? missing[0] : `${missing.slice(0, -1).join(", ")} and ${missing.at(-1)}`;
-        throw RequestError.authRequired({ missing }, `Invincible-agent has no sign-in: it reads its model, endpoint and API key from its environment. Set ${names} there, and start it again.`);
+        throw RequestError.authRequired({ missing }, `Invincible-agent has no sign-in: it reads its model, endpoint and API key from its environment. Set ${named(missing)} there, and start it again.`);
       }
       return {};
     })
     .onRequest("session/new", async ({ params, client }) => {
+      setUp();
       const cwd = folder(params.cwd);
       const meta = (params._meta ?? {}) as Record<string, unknown>;
       const asked = meta.mode ?? meta.permissionMode;
