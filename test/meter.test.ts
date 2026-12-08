@@ -476,7 +476,7 @@ describe("the metering proxy", () => {
     assert.deepEqual([...BODY_FIELDS.anthropic!].sort(), Object.keys(golden("anthropic")).sort());
     const up = await fake("openai", turns(4));
     const upA = await fake("anthropic", turns(2));
-    const m = await startMeter("g", { deep: deep(up.url), gem: { ...deep(up.url), models: ["gemini-4-neon"] }, anth: anthUp(upA.url, "claude-sonnet-5-5") }, { dayCapUsd: 10 });
+    const m = await startMeter("g", { deep: deep(up.url), gem: { ...deep(up.url), models: [String(golden("gemini").model)] }, anth: anthUp(upA.url, String(golden("anthropic").model)) }, { dayCapUsd: 10 });
     const token = await open(m.socket, "golden", 5);
     for (const [route, family, headers] of [
       ["deep/chat/completions", "deepseek", { authorization: `Bearer ${token}` }],
