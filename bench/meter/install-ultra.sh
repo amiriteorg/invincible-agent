@@ -3,6 +3,7 @@
 #
 #   NODE=/path/to/node CHECKOUT=/path/to/invincible-agent sh bench/meter/install-ultra.sh
 #   NODE=/path/to/node CHECKOUT=/root/meter-src COMMIT=<the commit archived> sh install-ultra.sh   (from a git archive)
+#   ... TASK_NET_ADDR=172.31.242.1 sh install-ultra.sh   (also for TB2 task containers: after bench/meter.sh net)
 #
 # What it does:
 # - refuses a node binary that isn't root's all the way up (the file and every folder above it root's and writable by
@@ -15,7 +16,8 @@
 # - creates the invmeter system user, which owns nothing but what systemd gives the service at start
 #   (/run/invmeter, /var/lib/invmeter);
 # - writes the config root's (/etc/invmeter/meter.json, 0640 root:invmeter): invmeter reads it and can't change its
-#   caps or upstreams, and root never writes into a folder invmeter owns;
+#   caps or upstreams, and root never writes into a folder invmeter owns. It listens on loopback and, with
+#   TASK_NET_ADDR, on the host's address on the rig's task network too, which TB2 task containers join;
 # - installs invmeter.service from the text below, in this script (never from the checkout), with a LoadCredential
 #   line for each key in /root/invincible-bench/keys/ that is there: systemd hands the keys to the service, so no copy
 #   of them is made;
@@ -26,12 +28,23 @@ set -eu
 NODE=${NODE:?NODE must name a node binary, 22.18 or later, owned by root all the way up}
 CHECKOUT=${CHECKOUT:?CHECKOUT must name an Invincible-agent checkout, or a git archive of one, owned by root throughout}
 COMMIT=${COMMIT:-}
+TASK_NET_ADDR=${TASK_NET_ADDR:-}
 PORT=${PORT:-8787}
 DAY_CAP=${DAY_CAP:-40}
 KEYS=/root/invincible-bench/keys
 OPT=/opt/invmeter
 ETC=/etc/invmeter
 UNIT=/etc/systemd/system/invmeter.service
+
+# Where the proxy listens: loopback, and with TASK_NET_ADDR also the host's address on the rig's task network, which
+# TB2 task containers join (bench/meter.sh net makes it; start invmeter after that, since the bind needs the address).
+LISTEN="\"127.0.0.1:$PORT\""
+if [ -n "$TASK_NET_ADDR" ]; then
+  case "$TASK_NET_ADDR" in *[!0-9.]*) TASK_NET_ADDR="!$TASK_NET_ADDR" ;; esac
+  printf '%s\n' "$TASK_NET_ADDR" | grep -Eqx '(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}' \
+    || { echo "TASK_NET_ADDR must be an IPv4 address (four numbers 0-255, with dots)" >&2; exit 1; }
+  LISTEN="$LISTEN, \"$TASK_NET_ADDR:$PORT\""
+fi
 
 [ "$(id -u)" = 0 ] || { echo "run this as root" >&2; exit 1; }
 
@@ -102,7 +115,7 @@ install -d -o root -g invmeter -m 0750 "$ETC"
 tmp=$(mktemp "$ETC/.meter.json.XXXXXX")
 cat > "$tmp" <<EOF
 {
-  "listen": ["127.0.0.1:$PORT"],
+  "listen": [$LISTEN],
   "control": "/run/invmeter/control.sock",
   "stateDir": "/var/lib/invmeter",
   "dayCapUsd": $DAY_CAP,
@@ -123,7 +136,8 @@ tmp=$(mktemp /etc/systemd/system/.invmeter.service.XXXXXX)
 # Its code, node and config are root's (/opt/invmeter, /etc/invmeter): it checks so at start (hardened).
 [Unit]
 Description=Invincible-agent metering proxy (paid eval runs)
-After=network-online.target
+# After docker too, whose task network may hold one of its listen addresses: ordering only, docker isn't pulled in.
+After=network-online.target docker.service
 Wants=network-online.target
 
 [Service]
@@ -176,6 +190,8 @@ mv -f "$tmp" "$UNIT"
 systemctl daemon-reload
 
 echo "installed at $(cat "$OPT/COMMIT"); upstreams: $(echo "$ups" | grep -o '"[a-z]*": {"baseUrl' | cut -d'"' -f2 | tr '\n' ' ')"
+echo "listening on: $LISTEN"
+[ -z "$TASK_NET_ADDR" ] || echo "$TASK_NET_ADDR must exist before invmeter starts: run bench/meter.sh net first"
 cat <<EOF
 
 To start it in a paid window, and stop it afterwards:

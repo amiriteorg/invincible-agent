@@ -25,7 +25,7 @@
  * And what it did before: the key in place of the token, usage counted, refusals without an open run, a whole IA run.
  */
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, request, type ClientRequest } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -622,6 +622,31 @@ describe("the metering proxy", () => {
     }
     assert.match(unit, /^ExecStart=\/opt\/invmeter\/bin\/node \/opt\/invmeter\/app\/bench\/meter\/proxy\.ts --config \/etc\/invmeter\/meter\.json$/m);
     assert.ok(script.includes(`have "$k" && printf 'LoadCredential=%s:%s/%s\\n' "$k" "$KEYS" "$k"`), "a LoadCredential line for each key there is");
+  });
+
+  it("listens on the task network too when TASK_NET_ADDR names an IPv4 address, and refuses anything else", () => {
+    const { script } = installStep();
+    const block = /^# Where the proxy listens[\s\S]*?\nfi\n/m.exec(script)?.[0];
+    assert.ok(block, "the install step has its listen block");
+    const listen = (addr: string): { status: number | null; out: string; err: string } => {
+      const r = spawnSync("sh", ["-c", `${block}\nprintf '%s' "$LISTEN"`], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", PORT: "8787", TASK_NET_ADDR: addr }, encoding: "utf8" });
+      return { status: r.status, out: r.stdout, err: r.stderr };
+    };
+    assert.deepEqual(listen(""), { status: 0, out: '"127.0.0.1:8787"', err: "" });
+    assert.deepEqual(listen("172.31.242.1"), { status: 0, out: '"127.0.0.1:8787", "172.31.242.1:8787"', err: "" });
+    for (const bad of ["999.1.1.1", "172.31.242", "172.31.242.1.5", "host.example", "172.31.242.1:80", "1.2.3.4; touch x", "1.2.3.4\nevil"]) {
+      const r = listen(bad);
+      assert.equal(r.status, 1, JSON.stringify(bad));
+      assert.match(r.err, /TASK_NET_ADDR must be an IPv4 address/, JSON.stringify(bad));
+    }
+    assert.ok(script.includes('"listen": [$LISTEN],'), "the config takes those addresses");
+  });
+
+  it("orders the unit after docker, whose network the task address is on: ordering only, nothing restarts it", () => {
+    const { unit } = installStep();
+    assert.ok(unit.split("\n").includes("After=network-online.target docker.service"), "after docker");
+    assert.ok(!/^(Wants|Requires|BindsTo)=.*docker/m.test(unit), "docker isn't pulled in");
+    assert.ok(unit.split("\n").includes("Restart=no"), "a bind that fails stays failed");
   });
 
   it("N3: writes the unit from the install step's own text, and installs nothing from a checkout that isn't root's throughout", () => {

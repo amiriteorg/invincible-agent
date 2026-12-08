@@ -110,8 +110,21 @@ it holds the spend caps for every paid run.
 
 It starts nothing. `systemctl start invmeter` and `systemctl stop invmeter` do that, with no PID files.
 
-From a task's container, 127.0.0.1 is the container's own loopback. There, the host's address on the task network
-goes in `listen`, and the rig gives the container that address as a hostname (`extra_hosts`).
+**For TB2 task containers.** From a container, 127.0.0.1 is the container's own loopback.
+- **The task network:** the rig's `bench/meter.sh net` makes `invbench-meter-net`, 172.31.242.0/24. Its gateway,
+  172.31.242.1, is the host's address on it.
+- **The listen address:** `TASK_NET_ADDR=172.31.242.1` makes the proxy listen there as well as on loopback. Only a plain
+  IPv4 address is taken.
+- **The unit:** it orders itself after `docker.service`. That is ordering only: docker isn't pulled in, and a bind that
+  fails stays failed.
+- **Hostnames:** the rig maps the providers' real hostnames to that address in each container (`extra_hosts`), so
+  Invincible-agent's host-based choices hold. It posts to `http://api.anthropic.com:8787/anthropic/v1/messages`, for
+  example.
+- **The operator's order:**
+  1. `bench/meter.sh net`
+  2. this install with `TASK_NET_ADDR=172.31.242.1`
+  3. `systemctl start invmeter` (the bind needs the address)
+  4. `bench/meter.sh check`
 
 ## Tests
 
