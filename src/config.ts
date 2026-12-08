@@ -308,6 +308,10 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
   }
 
   const seconds = (name: string): number | undefined => positiveNumber(name, env[name]);
+  const timeoutS = positiveNumber("--timeout", values.timeout) ?? null;
+  // Under a time limit the turn cap follows it, a turn a second and at least 200, so turns don't end a run that has
+  // time left (one in TB2 reached 200 turns at 55% of its time). Without one, 200 guards against a runaway.
+  const maxTurns = positiveInt("--max-turns", values["max-turns"]) ?? (timeoutS ? Math.max(200, Math.ceil(timeoutS)) : 200);
   const retry: RetryPolicy = {
     maxAttempts: positiveInt("INVINCIBLE_AGENT_RETRY_ATTEMPTS", env.INVINCIBLE_AGENT_RETRY_ATTEMPTS) ?? DEFAULT_RETRY.maxAttempts,
     baseDelayMs: (seconds("INVINCIBLE_AGENT_RETRY_BASE") ?? DEFAULT_RETRY.baseDelayMs / 1000) * 1000,
@@ -323,8 +327,8 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     apiKeyEnv,
     apiKey,
     cwd,
-    maxTurns: positiveInt("--max-turns", values["max-turns"]) ?? 200,
-    timeoutS: positiveNumber("--timeout", values.timeout) ?? null,
+    maxTurns,
+    timeoutS,
     maxBudgetUsd,
     allowOutside: values["allow-outside"] === true,
     contextWindow: givenWindow ?? info.contextWindow,
