@@ -69,6 +69,12 @@ it holds the spend caps for every paid run.
     weeks, and its spend for each UTC day stays within it. A request counts on the UTC day it is reserved on, when it
     settles too. One that would pass today's remaining is refused (402, "this run's spend for today (UTC) is at its
     day cap"), and the run goes on the next day. Without `dayCapUsd`, a run is held as before.
+    - **Reopened, after a restart say:** a run opened with `dayCapUsd` starts its day from what the ledger shows its
+      name spent today. That counts as the restored day counts: today's spend lines, and today's reservations with no
+      spend line, at their worst.
+    - **So it stays within its day cap** across a restart, and the day's check counts only what it has left today.
+    - **A day already spent in full** opens, and refuses until 00:00 UTC.
+    - **Another run name starts from nothing.**
   - **The day (UTC)** is refused once the day's spend and reservations would pass the day's cap. A run opens only if
     what open runs could still spend today leaves room for its cap: all of what is left of each run's cap, or, for a
     run with a day cap, no more than is left of that today. So a $20 run with a $2 day cap opens under a $2 day cap.

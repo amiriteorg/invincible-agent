@@ -340,8 +340,45 @@ describe("headless runs", () => {
       const c = counters(run.events);
       assert.equal(c.syntax_errors_after_edit, 1);
       assert.equal(c.tool_errors, 0, "an edit that leaves a file not parsing is still made: not a tool error");
+      assert.deepEqual(final(run.events).files_not_parsing, [], "fixed: none left");
     } finally {
       await model.close();
+    }
+  });
+
+  it("lists in final the files a run left not parsing; INVINCIBLE_AGENT_SYNTAX_CHECK=off checks none, and says null", async () => {
+    const work = join(dir.path, "syntax-left");
+    await import("node:fs").then((fs) => fs.mkdirSync(work));
+    const on = await startFakeModel("openai", [
+      { toolCalls: [{ name: "write", arguments: { path: "conf.json", content: '{"a": 1,}\n' } }] },
+      (req) => {
+        assert.match(lastToolResult(req), /Syntax check: conf\.json doesn't parse \(JSON\)/);
+        return { toolCalls: [{ name: "bash", arguments: { command: "cat conf.json" } }] };
+      },
+      { text: "Done." },
+    ]);
+    const off = await startFakeModel("openai", [
+      { toolCalls: [{ name: "write", arguments: { path: "conf2.json", content: '{"a": 1,}\n' } }] },
+      (req) => {
+        assert.doesNotMatch(lastToolResult(req), /Syntax check/);
+        return { toolCalls: [{ name: "bash", arguments: { command: "cat conf2.json" } }] };
+      },
+      { text: "Done." },
+    ]);
+    try {
+      const checked = await runCli(["-p", "Write the config.", "--cwd", work, "--json", ...modelArgs(on.url)]);
+      expectExit(checked, 0, on);
+      assert.deepEqual(final(checked.events).files_not_parsing, ["conf.json"]);
+      const unchecked = await runCli(["-p", "Write the config.", "--cwd", work, "--json", ...modelArgs(off.url)], { env: testEnv({ INVINCIBLE_AGENT_SYNTAX_CHECK: "off" }) });
+      expectExit(unchecked, 0, off);
+      assert.equal(final(unchecked.events).files_not_parsing, null, "not checked: not known");
+      assert.equal(counters(unchecked.events).syntax_errors_after_edit, 0);
+      const bad = await runCli(["-p", "x", "--cwd", work, ...modelArgs(off.url)], { env: testEnv({ INVINCIBLE_AGENT_SYNTAX_CHECK: "maybe" }) });
+      assert.equal(bad.code, 2);
+      assert.match(bad.stderr, /INVINCIBLE_AGENT_SYNTAX_CHECK must be on or off, not "maybe"/);
+    } finally {
+      await on.close();
+      await off.close();
     }
   });
 

@@ -54,6 +54,8 @@ export interface SessionOptions {
   maxNudges?: number;
   /** Before a run that used tools finishes, ask once for a check of the result as the task's checker would make it. */
   finalCheck?: boolean;
+  /** false: files the edit tools change aren't parsed after (INVINCIBLE_AGENT_SYNTAX_CHECK=off). */
+  syntaxCheck?: boolean;
   /** The model takes images: the read tool shows it image files. */
   images?: boolean;
   /** The date the prompt gives (for reproducible tests). */
@@ -113,6 +115,8 @@ export interface RunResult {
   toolErrorsBy: Record<string, number>;
   /** The last verify (the done-gate's tool), or null when the run never called it. */
   checks: CheckSummary | null;
+  /** Files the run left not parsing (said so by an edit's result, and not parsing since); null when not checked. */
+  filesNotParsing: string[] | null;
   elapsedMs: number;
 }
 
@@ -482,6 +486,7 @@ export class AgentSession {
       counters: this.counters,
       toolErrorsBy: Object.fromEntries(Object.entries(this.errorKinds).sort(([a, x], [b, y]) => y - x || a.localeCompare(b))),
       checks: this.checkSummary(),
+      filesNotParsing: this.options.syntaxCheck === false ? null : [...this.state.syntaxBroken].sort(),
       elapsedMs: Date.now() - started,
     };
   }
@@ -789,6 +794,7 @@ export class AgentSession {
         ...(this.options.blockRules?.length ? { blockRules: this.options.blockRules } : {}),
         ...(this.options.maskSecrets ? { masksSecrets: true } : {}),
         ...(this.options.findSecrets ? { findSecrets: this.options.findSecrets } : {}),
+        ...(this.options.syntaxCheck === false ? { syntaxCheck: false } : {}),
         onNotice: (kind, message) => this.notice(kind, message),
         onPlan: (items) => this.options.sink.emit({ type: "plan", turn: this.turn, items }),
       };

@@ -823,6 +823,66 @@ describe("the metering proxy", () => {
     assert.equal(Number((await control(m.socket, "GET", "/status")).json.committedUsd), 2);
   });
 
+  /** A ledger line as the proxy writes it, on a given UTC day. */
+  const ledgerLine = (day: string, e: Record<string, unknown>): string =>
+    `${JSON.stringify({ t: `${day}T12:00:00.000Z`, day, month: day.slice(0, 7), upstream: "deep", model: "deepseek-flash", ...e })}\n`;
+  /** What a proxy left in its ledger before it stopped: the state folder startMeter(name) will use. */
+  const leftBehind = (name: string, lines: string[]): void => {
+    const state = join(dir.path, `${name}-state`);
+    mkdirSync(state, { recursive: true });
+    writeFileSync(join(state, "ledger.jsonl"), lines.join(""));
+  };
+
+  it("starts a reopened run's day from what the ledger shows its name spent that day: after a restart it opens, within its day cap", async () => {
+    // Each request may cost, and costs, about $0.50 (833,333 output tokens at $0.60/M).
+    const up = await fake("openai", turns(4, { text: "x", usage: { input: 10, output: 833_333 } }));
+    const clock = new Date("2026-12-09T15:00:00Z");
+    leftBehind("seed-a", [
+      ledgerLine("2026-12-08", { kind: "reserve", id: "y1", run: "review", usd: 1.5 }),
+      ledgerLine("2026-12-08", { kind: "spend", id: "y1", run: "review", usd: 1.5 }),
+      ledgerLine("2026-12-09", { kind: "reserve", id: "a1", run: "review", usd: 0.6 }),
+      ledgerLine("2026-12-09", { kind: "spend", id: "a1", run: "review", usd: 0.5 }),
+      // Under way when the proxy stopped: counted at its worst.
+      ledgerLine("2026-12-09", { kind: "reserve", id: "a2", run: "review", usd: 0.3 }),
+    ]);
+    const m = await startMeter("seed-a", { deep: deep(up.url) }, { dayCapUsd: 2, now: () => clock });
+    const opened = await control(m.socket, "POST", "/runs", { run: "review", capUsd: 17.7, dayCapUsd: 2 });
+    assert.equal(opened.status, 200, JSON.stringify(opened.json));
+    const committed = Number((await control(m.socket, "GET", "/status")).json.committedUsd);
+    assert.ok(Math.abs(committed - 2) < 1e-9, `$0.80 spent today and $1.20 it could still reserve, not $2: ${committed}`);
+    const token = String(opened.json.token);
+    const send = () => post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat("deepseek-flash", 833_333));
+    assert.deepEqual([(await send()).status, (await send()).status, (await send()).status], [200, 200, 402], "$1.20 left today: two of $0.50, not three");
+  });
+
+  it("opens a run whose day the ledger shows spent in full, and refuses its requests until the next UTC day", async () => {
+    const up = await fake("openai", dollarish());
+    let clock = new Date("2026-12-09T15:00:00Z");
+    leftBehind("seed-b", [ledgerLine("2026-12-09", { kind: "reserve", id: "b1", run: "review", usd: 2 }), ledgerLine("2026-12-09", { kind: "spend", id: "b1", run: "review", usd: 2 })]);
+    const m = await startMeter("seed-b", { deep: deep(up.url) }, { dayCapUsd: 2, now: () => clock });
+    const opened = await control(m.socket, "POST", "/runs", { run: "review", capUsd: 18, dayCapUsd: 2 });
+    assert.equal(opened.status, 200, JSON.stringify(opened.json));
+    const send = () => post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${String(opened.json.token)}` }, chat("deepseek-flash", 1_000_000));
+    assert.equal((await send()).status, 402);
+    clock = new Date("2026-12-10T00:00:01Z");
+    assert.equal((await send()).status, 200, "the next UTC day it goes on");
+  });
+
+  it("starts the day from the ledger for that run's name only: another name inherits nothing", async () => {
+    const up = await fake("openai", dollarish());
+    const clock = new Date("2026-12-09T15:00:00Z");
+    leftBehind("seed-c", [ledgerLine("2026-12-09", { kind: "reserve", id: "c1", run: "review", usd: 2 }), ledgerLine("2026-12-09", { kind: "spend", id: "c1", run: "review", usd: 2 })]);
+    const m = await startMeter("seed-c", { deep: deep(up.url) }, { dayCapUsd: 10, now: () => clock });
+    const other = String((await control(m.socket, "POST", "/runs", { run: "other", capUsd: 5, dayCapUsd: 2 })).json.token);
+    const send = (token: string) => post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat("deepseek-flash", 1_000_000));
+    assert.deepEqual([(await send(other)).status, (await send(other)).status, (await send(other)).status, (await send(other)).status], [200, 200, 200, 402], "its own $2 day, from nothing");
+    const review = await control(m.socket, "POST", "/runs", { run: "review", capUsd: 18, dayCapUsd: 2 });
+    assert.equal(review.status, 200, JSON.stringify(review.json));
+    const refused = await send(String(review.json.token));
+    assert.equal(refused.status, 402, "review's day is spent, though the instance has room");
+    assert.match(message(refused), /this run's spend for today \(UTC\) is at its day cap/);
+  });
+
   it("lists its open runs on the control socket by name, with their spend, slots and refusals, never a token", async () => {
     const up = await fake("openai", turns(6, { text: "ok", usage: { input: 10, output: 250_000 } }));
     const m = await startMeter("runs", { deep: deep(up.url) }, { dayCapUsd: 1 });

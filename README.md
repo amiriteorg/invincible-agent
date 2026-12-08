@@ -119,7 +119,8 @@ error saying what to do instead: a thinking budget on Claude 4.7 and later (they
 model that always thinks (Claude Opus 5.5, Fable), or an effort level the model doesn't have. Models the agent doesn't
 know, newer Claude ones included, get the settings as given.
 
-Tuning, by environment only: `INVINCIBLE_AGENT_FINAL_CHECK=off` (see below), `INVINCIBLE_AGENT_INSTRUCTIONS=off` (no
+Tuning, by environment only: `INVINCIBLE_AGENT_FINAL_CHECK=off` (see below), `INVINCIBLE_AGENT_SYNTAX_CHECK=off` (no
+syntax check after an edit, see below), `INVINCIBLE_AGENT_INSTRUCTIONS=off` (no
 project instruction files, see below), `INVINCIBLE_AGENT_IMAGES=on|off|auto`
 (whether `read` shows the model images, and, in ACP, the images attached to a prompt; `auto`, the default, is on for Claude's models on Anthropic's API and for
 DeepSeek's `deepseek-flash`, which took images in tool results when probed, and off otherwise, since a model that
@@ -193,7 +194,7 @@ model call.
 | `retry` | `turn`, `attempt`, `wait_ms`, `kind` (`rate_limit`, `server`, `network`, `stream`, `timeout`), `status`?, `reason` |
 | `notice` | `turn`, `kind`, `message`: compaction, a nudge, half the time limit used (`half_time`), each request of the done-gate (`final_check`), tool calls read from text, max_tokens lowered, background jobs left running, an MCP server left out (`mcp`), a destructive command run (`destructive`) … |
 | `plan` | `turn`, `items` (`text`, `status`: `pending`, `in_progress`, `completed`) |
-| `final` | `status` (`done`, `max_turns`, `max_budget`, `timeout`, `cancelled`, `error`, `refusal`), `exit_code`, `summary`, `error`?, `turns`, `usage`, `cost_usd`, `cost_source` (`table`, `env`, `provider` or `unknown`), `counters`, `tool_errors_by` (failed tool calls by tool and kind, most first: `bash:exit`, `bash:timeout`, `bash:shell_syntax`, `bash:command_not_found`, `bash:secret` (a commit or push refused for a credential), `edit:no_match`, `edit:ambiguous`, `read:not_found`, `apply_patch:no_match`, … and `other` for a failure no kind is given to), `checks` (the last `verify`: `passed`, and the requirements `failed` and `unchecked`; `current` when no file changed after it; `null` without one), `elapsed_ms`, `reasoning` (as in `start`) |
+| `final` | `status` (`done`, `max_turns`, `max_budget`, `timeout`, `cancelled`, `error`, `refusal`), `exit_code`, `summary`, `error`?, `turns`, `usage`, `cost_usd`, `cost_source` (`table`, `env`, `provider` or `unknown`), `counters`, `tool_errors_by` (failed tool calls by tool and kind, most first: `bash:exit`, `bash:timeout`, `bash:shell_syntax`, `bash:command_not_found`, `bash:secret` (a commit or push refused for a credential), `edit:no_match`, `edit:ambiguous`, `read:not_found`, `apply_patch:no_match`, … and `other` for a failure no kind is given to), `checks` (the last `verify`: `passed`, and the requirements `failed` and `unchecked`; `current` when no file changed after it; `null` without one), `files_not_parsing` (the files the run left not parsing, as the syntax check after an edit last found them; `null` with `INVINCIBLE_AGENT_SYNTAX_CHECK=off`), `elapsed_ms`, `reasoning` (as in `start`) |
 
 `counters` counts what went wrong and how it was handled: `tool_calls`, `tool_errors`, `tool_crashes`,
 `json_repaired`, `args_as_object`, `text_tool_calls`, `names_repaired`, `editor_translated`, `args_repaired`,
@@ -441,6 +442,9 @@ What it does about the ways open models fail, each counted in `counters`:
   - **What isn't blamed on the call:** a file that didn't parse before it, such as a template, JSX in a `.js` file or
     another dialect.
   - **What isn't checked:** a new `.js` file, `tsconfig.json`-style files with comments, and other languages.
+  - **At the end:** `final`'s `files_not_parsing` lists the files the run left not parsing.
+  - **Turning it off:** `INVINCIBLE_AGENT_SYNTAX_CHECK=off`. Then nothing is parsed, and `files_not_parsing` is
+    `null`.
 - **No early stop:** a model that stops with plan steps open, or with changed files it never ran anything to check,
   is asked to finish or say why it can't (twice at most, and only after more work).
 - **Budget:** every tool result ends with the turns and time left.

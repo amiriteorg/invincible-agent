@@ -107,6 +107,7 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     defaultTimeoutS: config.bashTimeoutS,
     ...(config.timeoutS ? { timeLimitS: config.timeoutS } : {}),
     finalCheck: config.finalCheck,
+    syntaxCheck: config.syntaxCheck,
     images: config.images,
     ...(mcp.connections.length ? { serverInstructions } : {}),
     instructions,
@@ -157,6 +158,7 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
       counters: newCounters(),
       toolErrorsBy: {},
       checks: null,
+      filesNotParsing: null,
       elapsedMs: 0,
     };
   } finally {
@@ -190,6 +192,7 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     counters: result.counters,
     tool_errors_by: result.toolErrorsBy,
     checks: result.checks,
+    files_not_parsing: result.filesNotParsing,
     elapsed_ms: result.elapsedMs,
     reasoning: reasoningRecord(config.reasoning),
   });

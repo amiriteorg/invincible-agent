@@ -149,6 +149,16 @@ describe("the syntax check after an edit", () => {
     assert.equal(r.syntaxErrors, 2);
   });
 
+  it("checks nothing when the run turns it off (INVINCIBLE_AGENT_SYNTAX_CHECK=off)", async () => {
+    const ctx: ToolContext = { ...context(), syntaxCheck: false };
+    file("off.py", "x = 1\n");
+    const r = await call("edit", { path: "off.py", old_string: "x = 1", new_string: "x = (1" }, ctx);
+    assert.equal(r.isError, false);
+    assert.doesNotMatch(r.content, SAID);
+    assert.equal(r.syntaxErrors, undefined);
+    assert.equal(ctx.state.syntaxBroken.size, 0, "nothing kept to say later");
+  });
+
   it("says nothing of files it has no parser for, or when the parser isn't installed", async () => {
     const ctx = context();
     const ts = await call("write", { path: "a.ts", content: "const x: = 1;\n" }, ctx);

@@ -731,6 +731,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       priceSource: settings.priceSource,
       interactive: true,
       defaultTimeoutS: config.bashTimeoutS,
+      syntaxCheck: config.syntaxCheck,
       images: settings.images,
       serverInstructions,
       ...(config.instructions ? { instructions: findInstructions(cwd) } : {}),

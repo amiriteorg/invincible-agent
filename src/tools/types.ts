@@ -98,6 +98,8 @@ export interface ToolContext {
   masksSecrets?: boolean;
   /** Names the credentials in a text, by kind, never by value: for the check before a commit or a push. */
   findSecrets?: (text: string) => string[];
+  /** false: files the edit tools change aren't parsed after (INVINCIBLE_AGENT_SYNTAX_CHECK=off). */
+  syntaxCheck?: boolean;
   /** A line for the run's record (a `notice` event; a thought in ACP): a destructive command run, say. */
   onNotice?(kind: string, message: string): void;
   /** The plan changed (ACP shows it). */
