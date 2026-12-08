@@ -6,7 +6,7 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { readMcpConfigs, type McpServerConfig } from "./mcp/config.ts";
 import { modelInfo, type Price } from "./providers/models.ts";
-import { profileFor, type ModelProfile } from "./providers/profiles.ts";
+import { profileFor, withProfile, type ModelProfile } from "./providers/profiles.ts";
 import { subscriptionCredential } from "./providers/credentials.ts";
 
 export { subscriptionCredential };
@@ -35,12 +35,15 @@ export interface AgentConfig {
   allowOutside: boolean;
   contextWindow: number;
   maxOutputTokens: number;
-  /** What --context-window and --max-output-tokens gave, which hold for every model; null where the model's own apply. */
-  given: { contextWindow: number | null; maxOutputTokens: number | null };
+  /**
+   * What --context-window and --max-output-tokens gave, which hold for every model (null where the model's own apply),
+   * and what the reasoning flags gave, over each model's profile.
+   */
+  given: { contextWindow: number | null; maxOutputTokens: number | null; reasoning: Reasoning };
   /** The models an ACP client may switch the session to (--models), the configured one first. */
   models: string[];
   temperature: number | undefined;
-  /** Thinking, effort and a thinking budget: what's unset isn't sent. */
+  /** Thinking, effort and a thinking budget: the flags' over the profile's (reasoningFor). What's unset isn't sent. */
   reasoning: Reasoning;
   price: Price | null;
   priceSource: "table" | "env" | "none";
@@ -240,13 +243,17 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
   const effort = (values.effort ?? env.INVINCIBLE_AGENT_EFFORT ?? "").trim().toLowerCase();
   if (effort && !(EFFORTS as readonly string[]).includes(effort)) throw new UsageError(`--effort must be one of ${EFFORTS.join(", ")}, not "${effort}".`);
   const budgetRaw = (values["thinking-budget"] ?? env.INVINCIBLE_AGENT_THINKING_BUDGET ?? "").trim();
-  const reasoning: Reasoning = {
+  const givenReasoning: Reasoning = {
     thinking: thinking ? (thinking as "on" | "off") : null,
     effort: effort ? (effort as Effort) : null,
     budgetTokens: budgetRaw ? positiveInt("--thinking-budget", budgetRaw)! : null,
   };
+  const profile = profileFor(model, baseUrl);
+  let reasoning: Reasoning;
   try {
-    warnings.push(...checkReasoning(reasoning, provider, model, host, maxOutputTokens));
+    const found = reasoningFor(givenReasoning, profile, provider, model, host, maxOutputTokens);
+    reasoning = found.reasoning;
+    warnings.push(...found.notes);
   } catch (error) {
     throw new UsageError((error as Error).message);
   }
@@ -288,7 +295,7 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     provider,
     model,
     baseUrl,
-    profile: profileFor(model, baseUrl),
+    profile,
     apiKeyEnv,
     apiKey,
     cwd,
@@ -298,7 +305,7 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     allowOutside: values["allow-outside"] === true,
     contextWindow: givenWindow ?? info.contextWindow,
     maxOutputTokens,
-    given: { contextWindow: givenWindow, maxOutputTokens: givenMaxOutput },
+    given: { contextWindow: givenWindow, maxOutputTokens: givenMaxOutput, reasoning: givenReasoning },
     models,
     temperature,
     reasoning,
@@ -328,6 +335,25 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
 }
 
 /**
+ * A run's reasoning settings: the flags' over the model's profile (withProfile), checked for the model. Where the
+ * profile's settings don't suit it (an effort the model lacks), the flags' alone, with a note saying so; flags that
+ * don't suit it throw, as before, saying why.
+ */
+export function reasoningFor(given: Reasoning, profile: ModelProfile, provider: "openai" | "anthropic", model: string, host: string, maxOutputTokens: number): { reasoning: Reasoning; notes: string[] } {
+  const merged = withProfile(given, profile);
+  const same = merged.thinking === given.thinking && merged.effort === given.effort && merged.budgetTokens === given.budgetTokens;
+  if (!same) {
+    try {
+      return { reasoning: merged, notes: checkReasoning(merged, provider, model, host, maxOutputTokens) };
+    } catch {
+      const notes = checkReasoning(given, provider, model, host, maxOutputTokens);
+      return { reasoning: given, notes: [`The ${profile.family} profile's reasoning settings don't suit ${model}: they aren't sent.`, ...notes] };
+    }
+  }
+  return { reasoning: given, notes: checkReasoning(given, provider, model, host, maxOutputTokens) };
+}
+
+/**
  * The configuration for another of the --models, on the same endpoint (an ACP client switching a session's model): its
  * window, output limit, price and whether it takes images, as known for it, unless given for all. Its reasoning
  * settings must suit it as they suited the first; otherwise this throws, saying why.
@@ -336,11 +362,13 @@ export function configForModel(config: AgentConfig, model: string, env: NodeJS.P
   if (model === config.model) return config;
   const info = modelInfo(model, env);
   const maxOutputTokens = config.given.maxOutputTokens ?? info.maxOutputTokens;
-  checkReasoning(config.reasoning, config.provider, model, new URL(config.baseUrl).hostname, maxOutputTokens);
+  const profile = profileFor(model, config.baseUrl);
+  const { reasoning } = reasoningFor(config.given.reasoning, profile, config.provider, model, new URL(config.baseUrl).hostname, maxOutputTokens);
   return {
     ...config,
     model,
-    profile: profileFor(model, config.baseUrl),
+    profile,
+    reasoning,
     contextWindow: config.given.contextWindow ?? info.contextWindow,
     maxOutputTokens,
     price: info.price,

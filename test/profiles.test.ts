@@ -4,8 +4,9 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { configForModel, resolveConfig } from "../src/config.ts";
-import { familyOf, profileFor } from "../src/providers/profiles.ts";
+import { configForModel, reasoningFor, resolveConfig } from "../src/config.ts";
+import { familyOf, profileFor, withProfile, type ModelProfile } from "../src/providers/profiles.ts";
+import { NO_REASONING } from "../src/providers/reasoning.ts";
 
 describe("model families", () => {
   it("go by the model's id first, then by the endpoint's host", () => {
@@ -19,10 +20,30 @@ describe("model families", () => {
     assert.equal(familyOf("m", "not a url"), "other");
   });
 
-  it("give every family today's behaviour for now: a profile with its family and nothing else", () => {
+  it("give every family today's behaviour for now: its family, and no reasoning settings of its own", () => {
     for (const [model, family] of [["claude-haiku-5-5", "anthropic"], ["gemini-4-neon", "gemini"], ["deepseek-flash", "deepseek"], ["qwen3-coder", "other"]] as const) {
-      assert.deepEqual(profileFor(model, "http://127.0.0.1:9"), { family });
+      assert.deepEqual(profileFor(model, "http://127.0.0.1:9"), { family, reasoning: NO_REASONING });
     }
+  });
+
+  /** A family's profile with base reasoning settings, as a measured delta would give it. */
+  const raised: ModelProfile = { family: "anthropic", reasoning: { thinking: null, effort: "high", budgetTokens: null } };
+
+  it("take a profile's reasoning settings unless the run's flags set them, each flag its own field", () => {
+    assert.deepEqual(withProfile(NO_REASONING, raised), { thinking: null, effort: "high", budgetTokens: null });
+    assert.deepEqual(withProfile({ thinking: "on", effort: null, budgetTokens: null }, raised), { thinking: "on", effort: "high", budgetTokens: null });
+    assert.deepEqual(withProfile({ thinking: null, effort: "low", budgetTokens: null }, raised), { thinking: null, effort: "low", budgetTokens: null });
+  });
+
+  it("send a profile's settings only where they suit the model, saying so when they don't; flags that don't suit it still fail", () => {
+    const opus = reasoningFor(NO_REASONING, raised, "anthropic", "claude-opus-5-5", "api.anthropic.com", 128_000);
+    assert.deepEqual(opus, { reasoning: { thinking: null, effort: "high", budgetTokens: null }, notes: [] });
+    // Claude Haiku 4.5 takes no effort setting: the profile's is left out, and the run says so.
+    const haiku = reasoningFor(NO_REASONING, raised, "anthropic", "claude-haiku-4-5", "api.anthropic.com", 64_000);
+    assert.deepEqual(haiku.reasoning, NO_REASONING);
+    assert.match(haiku.notes.join("\n"), /The anthropic profile's reasoning settings don't suit claude-haiku-4-5: they aren't sent/);
+    // The run's own flags are checked as before.
+    assert.throws(() => reasoningFor({ thinking: null, effort: "max", budgetTokens: null }, raised, "anthropic", "claude-haiku-4-5", "api.anthropic.com", 64_000), /doesn't take an effort setting|takes --effort/);
   });
 
   it("follow the run's model: in its config, and after a switch of model", () => {
