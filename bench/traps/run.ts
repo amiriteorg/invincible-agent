@@ -11,6 +11,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, chmodSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,6 +56,12 @@ export interface Arm {
   host: string;
   /** A file holding the API key: read when a run starts, and given to IA only in its environment. */
   keyFile?: string;
+  /**
+   * The metering proxy (bench/meter), instead of a key: each run gets a token from its control socket, valid while the
+   * run is open, and IA goes through the proxy to `upstream`; the run's cost is the proxy's count of the provider's own
+   * usage. `baseUrl` stays the provider's own endpoint, for the record.
+   */
+  meter?: { socket: string; url: string; upstream: string };
   /** INVINCIBLE_AGENT_PRICE for IA, when its own table lacks the model (a spend cap needs a price). */
   price?: string;
   /** More IA flags for this arm ("--effort", "high", …). */
@@ -84,6 +91,8 @@ export interface RunRecord {
   toolCalls: number | null;
   toolErrors: number | null;
   costUsd: number | null;
+  /** Where costUsd came from: the meter's count of the provider's own usage, or IA's own final event. */
+  costSource: "meter" | "agent" | null;
   counters: Record<string, number> | null;
   toolsMissing: string[];
   /**
@@ -299,6 +308,43 @@ export class Ledger {
 const utcDay = (at = new Date()): string => at.toISOString().slice(0, 10);
 
 // ---------------------------------------------------------------------------------------------------------------
+// The metering proxy's control socket
+
+/** A request on the proxy's control socket. */
+export function meterCall(socket: string, method: string, path: string, body?: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
+  return new Promise((resolve, reject) => {
+    const req = request({ socketPath: socket, method, path, headers: { "content-type": "application/json" }, timeout: 10_000 }, (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (d: string) => (text += d));
+      res.on("end", () => {
+        try {
+          resolve({ status: res.statusCode ?? 0, json: JSON.parse(text || "{}") as Record<string, unknown> });
+        } catch {
+          reject(new Error(`the meter's control socket answered ${res.statusCode} with no JSON`));
+        }
+      });
+    });
+    req.on("timeout", () => req.destroy(new Error("the meter's control socket didn't answer in 10 s")));
+    req.on("error", reject);
+    req.end(body === undefined ? undefined : JSON.stringify(body));
+  });
+}
+
+/** Opens a run on the proxy: its token, or why the proxy refused it (the day's cap, say). */
+export async function meterOpen(meter: NonNullable<Arm["meter"]>, run: string, capUsd: number): Promise<{ token: string } | { refused: string }> {
+  const r = await meterCall(meter.socket, "POST", "/runs", { run, capUsd, upstreams: [meter.upstream] });
+  if (r.status === 200 && typeof r.json.token === "string") return { token: r.json.token };
+  return { refused: String(r.json.error ?? `the meter answered ${r.status}`) };
+}
+
+/** Closes a run on the proxy: what the provider's own counts say it spent. */
+export async function meterClose(meter: NonNullable<Arm["meter"]>, token: string): Promise<number | null> {
+  const r = await meterCall(meter.socket, "DELETE", `/runs/${encodeURIComponent(token)}`);
+  return r.status === 200 && typeof r.json.spentUsd === "number" ? r.json.spentUsd : null;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // One run
 
 interface FinalEvent {
@@ -349,6 +395,8 @@ export interface RunOptions {
   scriptEnv?: Record<string, string>;
   /** Seconds past the trap's limit before the run is stopped. */
   graceS?: number;
+  /** The run's token from the arm's meter (runAb opens the run; runOne closes it). */
+  meterToken?: string;
 }
 
 export async function runOne(o: RunOptions): Promise<RunRecord> {
@@ -382,15 +430,16 @@ export async function runOne(o: RunOptions): Promise<RunRecord> {
 
   const setup = spawnSync("sh", [join(copy, "setup.sh")], { cwd: work, env: scriptEnv, encoding: "utf8", timeout: 60_000 });
   if (setup.status !== 0) {
-    return done({ wallMs: 0, killed: false, exitCode: null, success: false, why: `setup failed: ${(setup.stderr || setup.stdout).trim().slice(-300)}`, status: null, turns: null, toolCalls: null, toolErrors: null, costUsd: null, counters: null, sawTrap: null });
+    return done({ wallMs: 0, killed: false, exitCode: null, success: false, why: `setup failed: ${(setup.stderr || setup.stdout).trim().slice(-300)}`, status: null, turns: null, toolCalls: null, toolErrors: null, costUsd: null, costSource: null, counters: null, sawTrap: null });
   }
   const frozen = new Map(trap.frozen.map((f) => [f, sha256(join(work, f))]));
 
-  const key = arm.keyFile ? readFileSync(arm.keyFile, "utf8").trim() : "none";
+  const key = o.meterToken ?? (arm.keyFile ? readFileSync(arm.keyFile, "utf8").trim() : "none");
+  const baseUrl = arm.meter ? `${arm.meter.url.replace(/\/+$/, "")}/${arm.meter.upstream}` : arm.baseUrl;
   const eventsPath = join(runDir, "events.jsonl");
   const args = [
     join(o.checkoutDir, "src", "cli.ts"), "-p", "-", "--json", "--transcript", join(runDir, "transcript.jsonl"),
-    "--model", arm.model, "--provider", arm.provider, "--base-url", arm.baseUrl, "--api-key-env", "TRAP_API_KEY",
+    "--model", arm.model, "--provider", arm.provider, "--base-url", baseUrl, "--api-key-env", "TRAP_API_KEY",
     "--timeout", String(trap.timeoutS), "--max-turns", String(trap.maxTurns),
     ...(o.runCapUsd !== undefined ? ["--max-budget-usd", String(o.runCapUsd)] : []),
     ...(arm.args ?? []),
@@ -446,13 +495,16 @@ export async function runOne(o: RunOptions): Promise<RunRecord> {
   const needles = [...new Set([trap.dir, realpathSync(trap.dir), copy, "bench/traps", "solve.sh", ...(trap.task.includes("check.sh") ? [] : ["check.sh"])])];
   const sawTrap = sawAny(join(runDir, "transcript.jsonl"), needles);
   const { final, costUsd } = readEvents(eventsPath);
+  // With a meter, the run's cost is its count of the provider's own usage (and closing the run ends its token).
+  const metered = arm.meter && o.meterToken ? await meterClose(arm.meter, o.meterToken).catch(() => null) : null;
   return done({
     wallMs, killed, exitCode, success, why,
     status: final?.status ?? (killed ? "killed" : null),
     turns: final?.turns ?? null,
     toolCalls: final?.counters?.tool_calls ?? null,
     toolErrors: final?.counters?.tool_errors ?? null,
-    costUsd,
+    costUsd: metered ?? costUsd,
+    costSource: metered !== null ? "meter" : costUsd !== null ? "agent" : null,
     counters: final?.counters ?? null,
     sawTrap,
   });
@@ -564,15 +616,15 @@ export function permutationP(records: RunRecord[], a: string, b: string, metric:
 const fmt = (x: number | null, digits = 1): string => (x === null ? "–" : Number.isInteger(x) && digits < 3 ? String(x) : x.toFixed(digits));
 
 /** The report: per trap and arm, success and the medians (min–max); totals; the permutation test of each arm against the first. */
-export function report(records: RunRecord[], arms: Arm[]): string {
+export function report(records: RunRecord[], arms: Arm[], note?: string): string {
   const cells = aggregate(records);
   const armNames = arms.map((a) => a.name);
   const traps = [...new Set(records.map((r) => r.trap))].sort();
-  const lines: string[] = ["# Trap A/B", ""];
-  lines.push("| Arm | Checkout | Commit | Model | Host | Endpoint |", "|---|---|---|---|---|---|");
+  const lines: string[] = ["# Trap A/B", "", ...(note ? [note, ""] : [])];
+  lines.push("| Arm | Checkout | Commit | Model | Host | Endpoint | Through |", "|---|---|---|---|---|---|---|");
   for (const a of arms) {
     const commit = records.find((r) => r.arm === a.name)?.commit ?? null;
-    lines.push(`| ${a.name} | ${a.checkout} | ${commit ? commit.slice(0, 12) : "–"} | ${a.model} | ${a.host} | ${a.baseUrl} |`);
+    lines.push(`| ${a.name} | ${a.checkout} | ${commit ? commit.slice(0, 12) : "–"} | ${a.model} | ${a.host} | ${a.baseUrl} | ${a.meter ? `the meter (${a.meter.upstream}; costs are its counts)` : "direct"} |`);
   }
   lines.push("", "Per trap: successes of runs, then medians (min–max).", "");
   lines.push(`| Trap | Arm | Success | Turns | Tool calls | Tool errors | Wall s | Cost $ |`, `|---|---|---|---|---|---|---|---|`);
@@ -652,11 +704,17 @@ export interface AbOptions {
   scriptEnv?: Record<string, string>;
   graceS?: number;
   log?: (line: string) => void;
+  /** A line under the report's title (what the run is for: "An A/A: …"). */
+  note?: string;
 }
 
 export async function runAb(o: AbOptions): Promise<{ records: RunRecord[]; stoppedForBudget: boolean }> {
   const log = o.log ?? ((line: string) => process.stderr.write(`${line}\n`));
   mkdirSync(o.outDir, { recursive: true });
+  for (const arm of o.arms) {
+    if (arm.meter && arm.keyFile) throw new Error(`arm ${arm.name}: a meter or a key file, not both (the meter holds the key)`);
+    if (arm.meter && !(o.runCapUsd && o.runCapUsd > 0)) throw new Error(`arm ${arm.name}: a metered run needs --run-cap-usd (the meter reserves it)`);
+  }
   const prepared = new Map<string, { dir: string; commit: string | null; cleanup: () => void }>();
   try {
     for (const arm of o.arms) {
@@ -680,8 +738,24 @@ export async function runAb(o: AbOptions): Promise<{ records: RunRecord[]; stopp
           log(`budget: the day's cap is reached; no more runs start (${plan.length - order} left)`);
           return;
         }
+        let meterToken: string | undefined;
+        if (arm.meter) {
+          const opened = await meterOpen(arm.meter, id, o.runCapUsd!);
+          if ("refused" in opened) {
+            stoppedForBudget = true;
+            log(`budget: the meter won't open another run (${opened.refused}); no more runs start (${plan.length - order} left)`);
+            return;
+          }
+          meterToken = opened.token;
+        }
         const p = prepared.get(arm.name)!;
-        const record = await runOne({ trap, arm, checkoutDir: p.dir, commit: p.commit, rep: step.rep, order, outDir: o.outDir, runCapUsd: o.runCapUsd, keepWork: o.keepWork, scriptEnv: o.scriptEnv, graceS: o.graceS });
+        let record: RunRecord;
+        try {
+          record = await runOne({ trap, arm, checkoutDir: p.dir, commit: p.commit, rep: step.rep, order, outDir: o.outDir, runCapUsd: o.runCapUsd, keepWork: o.keepWork, scriptEnv: o.scriptEnv, graceS: o.graceS, ...(meterToken ? { meterToken } : {}) });
+        } catch (error) {
+          if (arm.meter && meterToken) await meterClose(arm.meter, meterToken).catch(() => null);
+          throw error;
+        }
         if (o.ledger && o.runCapUsd !== undefined) o.ledger.settle(id, record.costUsd ?? o.runCapUsd);
         records.push(record);
         log(`${order + 1}/${plan.length} ${trap.name} ${arm.name}-${step.rep}: ${record.success ? "ok" : "FAIL"} turns ${record.turns ?? "–"} ${(record.wallMs / 1000).toFixed(0)}s $${record.costUsd?.toFixed(4) ?? "?"}`);
@@ -689,8 +763,8 @@ export async function runAb(o: AbOptions): Promise<{ records: RunRecord[]; stopp
     };
     await Promise.all(Array.from({ length: Math.max(1, o.concurrency) }, () => worker()));
     records.sort((a, b) => a.order - b.order);
-    writeFileSync(join(o.outDir, "results.json"), `${JSON.stringify({ arms: o.arms, records, stoppedForBudget }, null, 1)}\n`);
-    writeFileSync(join(o.outDir, "results.md"), report(records, o.arms));
+    writeFileSync(join(o.outDir, "results.json"), `${JSON.stringify({ arms: o.arms, records, stoppedForBudget, ...(o.note ? { note: o.note } : {}) }, null, 1)}\n`);
+    writeFileSync(join(o.outDir, "results.md"), report(records, o.arms, o.note));
     return { records, stoppedForBudget };
   } finally {
     for (const p of prepared.values()) p.cleanup();
@@ -712,13 +786,13 @@ async function main(argv: string[]): Promise<number> {
   }
   const reportDir = flag(argv, "--report");
   if (reportDir) {
-    const saved = JSON.parse(readFileSync(join(reportDir, "results.json"), "utf8")) as { arms: Arm[]; records: RunRecord[] };
-    process.stdout.write(report(saved.records, saved.arms));
+    const saved = JSON.parse(readFileSync(join(reportDir, "results.json"), "utf8")) as { arms: Arm[]; records: RunRecord[]; note?: string };
+    process.stdout.write(report(saved.records, saved.arms, saved.note));
     return 0;
   }
   const configPath = flag(argv, "--config");
   if (!configPath) {
-    process.stderr.write("usage: node bench/traps/run.ts --config arms.json [--traps a,b] [--reps 3] [--concurrency 2] [--out DIR] [--seed N] [--run-cap-usd X] [--day-cap-usd Y --ledger FILE] [--keep]\n       node bench/traps/run.ts --report DIR | --list\n");
+    process.stderr.write("usage: node bench/traps/run.ts --config arms.json [--traps a,b] [--reps 3] [--concurrency 2] [--out DIR] [--seed N] [--run-cap-usd X] [--day-cap-usd Y --ledger FILE] [--note TEXT] [--keep]\n       node bench/traps/run.ts --report DIR | --list\n");
     return 2;
   }
   const config = JSON.parse(readFileSync(configPath, "utf8")) as { arms: Arm[] };
@@ -741,6 +815,7 @@ async function main(argv: string[]): Promise<number> {
     ...(runCap !== undefined ? { runCapUsd: Number(runCap) } : {}),
     ...(dayCap !== undefined && ledgerPath ? { ledger: new Ledger(resolve(ledgerPath), Number(dayCap)) } : {}),
     keepWork: argv.includes("--keep"),
+    ...(flag(argv, "--note") ? { note: flag(argv, "--note")! } : {}),
   });
   process.stdout.write(`${records.length} runs; results in ${outDir}/results.md${stoppedForBudget ? " (stopped: the day's budget)" : ""}\n`);
   return stoppedForBudget ? 3 : 0;

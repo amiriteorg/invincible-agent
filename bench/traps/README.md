@@ -83,12 +83,24 @@ node bench/traps/run.ts --config arms.json --reps 3 --concurrency 2 --out /tmp/a
 - With `--day-cap-usd` and `--ledger`, each run reserves its cap against the UTC day's total before it starts and
   settles at its cost after. When the cap would be crossed, no more runs start and the runner exits 3.
 - One runner uses a ledger at a time: its reservations aren't locked against another process.
-- For paid runs on shared hosts, the metering proxy in `docs/cross-model.md` replaces both the key file and the
-  ledger.
+- For paid runs on shared hosts, the metering proxy (`bench/meter`) replaces both the key file and the ledger. An arm
+  with `"meter": {"socket": "/run/invmeter/control.sock", "url": "http://127.0.0.1:8787", "upstream": "deepseek"}`
+  and no `keyFile` works like this:
+  - before each run, the runner opens that run on the proxy's control socket, reserving `--run-cap-usd` against the
+    proxy's day cap, and gets a token;
+  - IA gets the token as its key and the proxy's URL plus the upstream as its base URL. `baseUrl` stays the
+    provider's own, for the record;
+  - after the run, the runner closes it, and the run's cost is the proxy's count of the provider's own usage
+    (`costSource: "meter"`);
+  - when the proxy won't open a run (its day cap), no more runs start, and the runner exits 3.
 
 **Output.** Each run's folder holds `events.jsonl`, `transcript.jsonl`, `stderr.txt`, `command.json` and
-`run.json`. The out folder holds `results.json` and `results.md`. `node bench/traps/run.ts --report DIR` rebuilds the
-report from `results.json`.
+`run.json`. The out folder holds `results.json` and `results.md`. `--note TEXT` puts a line under the report's title.
+`node bench/traps/run.ts --report DIR` rebuilds the report from `results.json`.
+
+**The first paid run,** `paid/deepseek-aa.sh`, is for the operator to read and run as the runner's user, once the proxy is
+started. It is DeepSeek Flash against itself through the proxy, 13 traps × 3 runs per arm, and the noise floor every
+later A/B is read against. It prints the proxy's day spend before and after.
 
 ## Reading the report
 

@@ -7,6 +7,8 @@
 import assert from "node:assert/strict";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { aggregate, buildToolbox, Ledger, loadTraps, permutationP, prepareCheckout, report, runAb, schedule, TRAPS_DIR, type Arm, type RunRecord } from "../bench/traps/run.ts";
@@ -14,6 +16,70 @@ import { openAIMessages, startFakeModel, type FakeModel, type FakeTurn, type Rec
 import { ROOT, tempDir } from "./helpers/run.ts";
 
 const final = (f: { turns: number; summary: string }): string => `${JSON.stringify({ type: "final", status: "done", ...f })}\n`;
+
+/**
+ * A stand-in for the metering proxy (bench/meter): tokens on a control socket, and a pass-through to the fake model
+ * that takes only an open run's token and sends a provider key in its place.
+ */
+async function fakeMeter(dir: string, upstreamUrl: string, opts: { refuseAfter?: number; spentUsd?: number } = {}) {
+  const runs = new Map<string, { run: string; open: boolean; requests: number }>();
+  const seen = { tokens: [] as string[], opened: 0, closed: 0 };
+  const socket = join(dir, `m${Math.random().toString(36).slice(2, 8)}.sock`);
+  const control = createServer((req, res) => {
+    let body = "";
+    req.setEncoding("utf8");
+    req.on("data", (d: string) => (body += d));
+    req.on("end", () => {
+      const send = (status: number, o: unknown): void => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(o));
+      };
+      if (req.method === "POST" && req.url === "/runs") {
+        if (seen.opened >= (opts.refuseAfter ?? Infinity)) return send(402, { error: "the day's cap can't hold another run" });
+        const token = `meter-test-${++seen.opened}-${Math.random().toString(36).slice(2)}`;
+        runs.set(token, { run: String((JSON.parse(body) as { run?: unknown }).run), open: true, requests: 0 });
+        return send(200, { token });
+      }
+      const t = decodeURIComponent((req.url ?? "").slice("/runs/".length));
+      const r = runs.get(t);
+      if (req.method === "DELETE" && r?.open) {
+        r.open = false;
+        seen.closed++;
+        return send(200, { run: r.run, spentUsd: opts.spentUsd ?? 0.0123, requests: r.requests });
+      }
+      send(404, { error: "no open run" });
+    });
+  });
+  await new Promise<void>((resolve) => control.listen(socket, resolve));
+  const data = createServer(async (req, res) => {
+    const token = String(req.headers.authorization ?? "").replace(/^Bearer /i, "");
+    seen.tokens.push(token);
+    const r = runs.get(token);
+    if (!r?.open) {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end("{}");
+      return;
+    }
+    r.requests++;
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const up = await fetch(`${upstreamUrl}${(req.url ?? "/").replace(/^\/[^/]+/, "")}`, { method: req.method ?? "POST", headers: { "content-type": "application/json", authorization: "Bearer real-provider-key" }, body: Buffer.concat(chunks) });
+    res.writeHead(up.status, { "content-type": up.headers.get("content-type") ?? "text/event-stream" });
+    if (up.body) for await (const c of up.body) res.write(c);
+    res.end();
+  });
+  await new Promise<void>((resolve) => data.listen(0, "127.0.0.1", resolve));
+  return {
+    socket,
+    url: `http://127.0.0.1:${(data.address() as AddressInfo).port}`,
+    seen,
+    tokens: () => [...runs.keys()],
+    close: async (): Promise<void> => {
+      data.closeAllConnections();
+      await Promise.all([new Promise((r) => control.close(r)), new Promise((r) => data.close(r))]);
+    },
+  };
+}
 
 describe("the traps", () => {
   const traps = loadTraps();
@@ -104,7 +170,7 @@ describe("the trap runner's parts", () => {
   const rec = (trap: string, arm: string, rep: number, turns: number, success = true): RunRecord => ({
     trap, arm, rep, order: 0, model: "m", host: "h", baseUrl: "u", checkout: "c", commit: null, startedAt: "", wallMs: turns * 1000,
     killed: false, exitCode: 0, success, why: success ? "" : "wrong", status: "done", turns, toolCalls: turns - 1, toolErrors: 0,
-    costUsd: turns / 1000, counters: null, toolsMissing: [], sawTrap: null,
+    costUsd: turns / 1000, costSource: "agent", counters: null, toolsMissing: [], sawTrap: null,
   });
   const arm = (name: string): Arm => ({ name, checkout: "c", model: "m", provider: "openai", baseUrl: "u", host: "h" });
 
@@ -259,6 +325,51 @@ describe("the trap runner, end to end", () => {
     assert.equal(r.success, true, r.why);
     assert.ok(r.sawTrap, "the run is marked: it saw the trap");
     assert.match(readFileSync(join(out, "results.md"), "utf8"), /saw the trap's own files: 1 of 1/);
+  });
+
+  it("runs an arm through the meter: a token per run in place of a key, and the run's cost the meter's count", async () => {
+    const fake = await fakeModel(writes(types));
+    const meter = await fakeMeter(dir.path, fake.url);
+    try {
+      const arms: Arm[] = [{ name: "A", checkout: ROOT, model: "deepseek-flash", provider: "openai", baseUrl: "https://api.deepseek.com", host: "deepseek", meter: { socket: meter.socket, url: meter.url, upstream: "deepseek" } }];
+      const out = join(dir.path, "out-meter");
+      const { records, stoppedForBudget } = await runAb({ arms, traps: inspector(), reps: 2, concurrency: 1, outDir: out, seed: 1, runCapUsd: 0.5, log: () => {} });
+      assert.equal(stoppedForBudget, false);
+      assert.equal(records.length, 2);
+      for (const r of records) {
+        assert.equal(r.success, true, r.why);
+        assert.equal(r.costUsd, 0.0123);
+        assert.equal(r.costSource, "meter");
+      }
+      assert.deepEqual([meter.seen.opened, meter.seen.closed], [2, 2], "each run opened and closed its own");
+      assert.ok(meter.seen.tokens.every((t) => meter.tokens().includes(t)), "IA used its run's token");
+      assert.ok(fake.requests.every((q) => q.headers.authorization === "Bearer real-provider-key"), "the provider got the meter's key");
+      for (const f of files(out)) for (const t of meter.tokens()) assert.ok(!readFileSync(f, "utf8").includes(t), `${f} holds a run's token`);
+      assert.match(readFileSync(join(out, "results.md"), "utf8"), /\| A \| .* \| https:\/\/api\.deepseek\.com \| the meter \(deepseek; costs are its counts\) \|/);
+    } finally {
+      await meter.close();
+    }
+  });
+
+  it("starts no more runs once the meter won't open one", async () => {
+    const fake = await fakeModel(writes(types));
+    const meter = await fakeMeter(dir.path, fake.url, { refuseAfter: 1 });
+    try {
+      const arms: Arm[] = [{ name: "A", checkout: ROOT, model: "deepseek-flash", provider: "openai", baseUrl: "https://api.deepseek.com", host: "deepseek", meter: { socket: meter.socket, url: meter.url, upstream: "deepseek" } }];
+      const { records, stoppedForBudget } = await runAb({ arms, traps: inspector(), reps: 3, concurrency: 1, outDir: join(dir.path, "out-meter-stop"), seed: 1, runCapUsd: 0.5, log: () => {} });
+      assert.equal(stoppedForBudget, true);
+      assert.equal(records.length, 1);
+      assert.equal(meter.seen.closed, 1);
+    } finally {
+      await meter.close();
+    }
+  });
+
+  it("refuses a metered arm with a key file too, or with no run cap to reserve", async () => {
+    const meter = { socket: join(dir.path, "none.sock"), url: "http://127.0.0.1:9", upstream: "deepseek" };
+    const arm: Arm = { name: "A", checkout: ROOT, model: "deepseek-flash", provider: "openai", baseUrl: "https://api.deepseek.com", host: "deepseek", meter };
+    await assert.rejects(runAb({ arms: [{ ...arm, keyFile: "/k" }], traps: inspector(), reps: 1, concurrency: 1, outDir: join(dir.path, "out-x1"), seed: 1, runCapUsd: 0.5, log: () => {} }), /a meter or a key file, not both/);
+    await assert.rejects(runAb({ arms: [arm], traps: inspector(), reps: 1, concurrency: 1, outDir: join(dir.path, "out-x2"), seed: 1, log: () => {} }), /needs --run-cap-usd/);
   });
 
   it("runs an arm from a git ref as a worktree sharing node_modules, removed afterwards", () => {
