@@ -3,7 +3,7 @@
  * client, with a scripted model behind it.
  */
 import assert from "node:assert/strict";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -345,6 +345,77 @@ describe("ACP", () => {
         assert.equal(execFileSync("git", ["rev-list", "--all", "--count"], { cwd: work, encoding: "utf8" }).trim(), "0", "nothing committed");
         if (model.errors.length) throw model.errors[0];
       });
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("in plan mode, only reading runs: edits and commands that change things are refused without a question, until the user switches the mode", async () => {
+    const work = join(dir.path, "plan-mode");
+    mkdirSync(work);
+    writeFileSync(join(work, "notes.md"), "the notes\n");
+    const lastUser = (req: RecordedRequest): string =>
+      String(
+        openAIMessages(req)
+          .filter((m) => m.role === "user")
+          .at(-1)!.content,
+      );
+    const model = await startFakeModel("openai", [
+      (req) => {
+        assert.match(lastUser(req), /^\[Plan mode: only reading runs\.[^\]]*\]\n\nPlan the change\.$/, "the model is told, before the request");
+        return {
+          toolCalls: [
+            { name: "read", arguments: { path: "notes.md" } },
+            { name: "bash", arguments: { command: "ls" } },
+            { name: "write", arguments: { path: "plan.txt", content: "x\n" } },
+            { name: "bash", arguments: { command: "touch made.txt" } },
+          ],
+        };
+      },
+      (req) => {
+        const [read, ls, write, touch] = toolResults(req);
+        assert.match(read!, /the notes/, "a file read runs");
+        assert.match(ls!, /notes\.md/, "a command that only reads runs");
+        assert.match(write!, /declined/);
+        assert.match(touch!, /declined/);
+        return { text: "PLAN: write plan.txt with x." };
+      },
+      (req) => {
+        assert.equal(lastUser(req), "Go ahead.", "out of plan mode: no note");
+        return { toolCalls: [{ name: "write", arguments: { path: "plan.txt", content: "x\n" } }] };
+      },
+      { text: "Done." },
+    ]);
+    try {
+      await withAgent(model, {}, async (agent, h) => {
+        const { sessionId, modes } = await agent.request("session/new", { cwd: work, mcpServers: [], _meta: { mode: "plan" } });
+        assert.equal(modes?.currentModeId, "plan");
+        assert.ok(modes?.availableModes.some((m) => m.id === "plan" && m.name === "Plan"), "offered as a mode");
+        const planned = await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Plan the change." }] });
+        assert.equal(planned.stopReason, "end_turn", h.stderr());
+        assert.equal(h.permissions.length, 0, "refused without a question");
+        assert.ok(!existsSync(join(work, "plan.txt")) && !existsSync(join(work, "made.txt")), "nothing changed");
+        await agent.request("session/set_mode", { sessionId, modeId: "auto" });
+        const done = await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Go ahead." }] });
+        assert.equal(done.stopReason, "end_turn", h.stderr());
+        assert.equal(readFileSync(join(work, "plan.txt"), "utf8"), "x\n", "the user switched the mode: the plan is carried out");
+        if (model.errors.length) throw model.errors[0];
+      });
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("starts its sessions in plan mode with --mode plan, and refuses a mode it doesn't know", async () => {
+    const model = await startFakeModel("openai", []);
+    try {
+      await withAgent(model, { args: ["--mode", "plan"] }, async (agent) => {
+        const { modes } = await agent.request("session/new", { cwd: dir.path, mcpServers: [] });
+        assert.equal(modes?.currentModeId, "plan");
+      });
+      const bad = spawnSync(process.execPath, [CLI, "acp", "--mode", "sideways", ...modelArgs(model.url)], { cwd: ROOT, env: testEnv(), encoding: "utf8", input: "" });
+      assert.equal(bad.status, 2);
+      assert.match(bad.stderr, /--mode must be auto, ask, accept-edits or plan, not "sideways"/);
     } finally {
       await model.close();
     }

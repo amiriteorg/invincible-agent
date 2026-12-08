@@ -16,7 +16,8 @@ import { sessionsDir } from "./sessions.ts";
 
 export class UsageError extends Error {}
 
-export type PermissionMode = "auto" | "ask" | "accept-edits";
+/** "plan": only reading runs; the agent plans until the user switches the mode (ACP). */
+export type PermissionMode = "auto" | "ask" | "accept-edits" | "plan";
 
 export interface AgentConfig {
   provider: "openai" | "anthropic";
@@ -314,7 +315,7 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
   }
 
   const mode = (values.mode ?? env.INVINCIBLE_AGENT_MODE ?? "auto").trim().toLowerCase();
-  if (mode !== "auto" && mode !== "ask" && mode !== "accept-edits") throw new UsageError(`--mode must be auto, ask or accept-edits, not "${mode}".`);
+  if (mode !== "auto" && mode !== "ask" && mode !== "accept-edits" && mode !== "plan") throw new UsageError(`--mode must be auto, ask, accept-edits or plan, not "${mode}".`);
 
   const passEnv = values["pass-env"]?.length
     ? values["pass-env"].map((n) => n.trim())
