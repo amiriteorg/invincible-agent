@@ -37,13 +37,14 @@ function imageAt(abs: string, size: number): ImageInfo | null {
 function readImage(ctx: ToolContext, path: ResolvedPath, size: number, info: ImageInfo): ToolResult {
   const what = `a ${info.width}×${info.height} ${IMAGE_LABEL[info.mediaType]} image`;
   if (!ctx.images) {
-    return fail(`${path.display} is ${what} (${formatInt(size)} bytes), and this model isn't shown images: look at it with a command (file, identify, or python3 with PIL), or analyse it in code.`);
+    return fail(`${path.display} is ${what} (${formatInt(size)} bytes), and this model isn't shown images: look at it with a command (file, identify, or python3 with PIL), or analyse it in code.`, { errorKind: "image_unsupported" });
   }
   if (size > MAX_IMAGE_BYTES || info.width > MAX_IMAGE_SIDE || info.height > MAX_IMAGE_SIDE) {
     const why = size > MAX_IMAGE_BYTES ? `of ${formatInt(size)} bytes, too large to show` : `too large to show (more than ${MAX_IMAGE_SIDE} pixels a side)`;
     const side = MAX_IMAGE_SIDE;
     return fail(
       `${path.display} is ${what} ${why}: make a smaller copy, at most ${side} pixels a side (python3 with PIL: Image.thumbnail((${side}, ${side})); ffmpeg -i in -vf scale=${side}:${side}:force_original_aspect_ratio=decrease out.png; convert in -resize ${side}x${side} out.png), and read that.`,
+      { errorKind: "image_too_large" },
     );
   }
   const data = readFileSync(path.abs).toString("base64");
@@ -91,7 +92,7 @@ function listFolder(path: ResolvedPath): ToolResult {
       .map((e) => (e.isDirectory() ? `${e.name}/` : e.name))
       .sort();
   } catch (error) {
-    return fail(`${path.display} is a folder that can't be listed: ${(error as Error).message}`);
+    return fail(`${path.display} is a folder that can't be listed: ${(error as Error).message}`, { errorKind: "unreadable" });
   }
   const shown = entries.slice(0, LIST_ENTRIES);
   const more = entries.length > LIST_ENTRIES ? `\n(${formatInt(entries.length - LIST_ENTRIES)} more not shown: use glob or bash to narrow it down.)` : "";
@@ -198,21 +199,21 @@ export const readTool: Tool = {
     const raw = String(args.path);
     const path = resolvePath(ctx.root, raw);
     const denied = await checkAccess(ctx, path, false);
-    if (denied) return fail(denied);
-    if (!existsSync(path.abs) && !ctx.files.viaClient) return fail(notFound(ctx, raw, path));
+    if (denied) return fail(denied, { errorKind: "path_denied" });
+    if (!existsSync(path.abs) && !ctx.files.viaClient) return fail(notFound(ctx, raw, path), { errorKind: "not_found" });
     if (isDirectory(path.abs)) return listFolder(path);
     if (existsSync(path.abs)) {
       const size = statSync(path.abs).size;
       const image = size ? imageAt(path.abs, size) : null;
       if (image) return readImage(ctx, path, size, image);
-      if (looksBinary(path.abs)) return fail(`${path.display} is a binary file (${formatInt(size)} bytes): look at it with a command (file, xxd, od, strings).`);
-      if (size > MAX_TEXT_BYTES) return fail(`${path.display} is ${formatInt(size)} bytes, too large to read whole: use bash (head, tail, sed -n, grep) to look at the part you need.`);
+      if (looksBinary(path.abs)) return fail(`${path.display} is a binary file (${formatInt(size)} bytes): look at it with a command (file, xxd, od, strings).`, { errorKind: "binary" });
+      if (size > MAX_TEXT_BYTES) return fail(`${path.display} is ${formatInt(size)} bytes, too large to read whole: use bash (head, tail, sed -n, grep) to look at the part you need.`, { errorKind: "too_large" });
     }
     let text: string;
     try {
       text = await ctx.files.readText(path.abs);
     } catch (error) {
-      return existsSync(path.abs) ? fail(`${path.display} can't be read: ${(error as Error).message}`) : fail(notFound(ctx, raw, path));
+      return existsSync(path.abs) ? fail(`${path.display} can't be read: ${(error as Error).message}`, { errorKind: "unreadable" }) : fail(notFound(ctx, raw, path), { errorKind: "not_found" });
     }
     if (text === "") return ok(`${path.display} is empty.`, { locations: [{ path: path.abs }] });
     const lines = text.split("\n");
@@ -220,7 +221,7 @@ export const readTool: Tool = {
     const total = lines.length;
     const from = typeof args.offset === "number" ? args.offset : 1;
     const limit = typeof args.limit === "number" ? args.limit : READ_LINES;
-    if (from > total) return fail(`${path.display} has ${plural(total, "line")}: there is nothing from line ${from}.`);
+    if (from > total) return fail(`${path.display} has ${plural(total, "line")}: there is nothing from line ${from}.`, { errorKind: "range" });
     const shown: string[] = [];
     let chars = 0;
     for (let i = from - 1; i < Math.min(total, from - 1 + limit); i++) {
@@ -267,12 +268,12 @@ export const writeTool: Tool = {
   title: (args) => `Write ${String(args.path ?? "")}`,
   async run(args, ctx) {
     const masked = writesMaskedSecret(String(args.content));
-    if (masked) return fail(masked);
+    if (masked) return fail(masked, { errorKind: "masked_secret" });
     const raw = String(args.path);
     const path = resolvePath(ctx.root, raw);
     const denied = await checkAccess(ctx, path, true);
-    if (denied) return fail(denied);
-    if (isDirectory(path.abs)) return fail(`${path.display} is a folder, not a file.`);
+    if (denied) return fail(denied, { errorKind: "path_denied" });
+    if (isDirectory(path.abs)) return fail(`${path.display} is a folder, not a file.`, { errorKind: "is_folder" });
     let content = String(args.content);
     let note = "";
     const unnumbered = withoutReadNumbers(content);
@@ -284,12 +285,12 @@ export const writeTool: Tool = {
     if (before === content) return ok(`${path.display} already has exactly this content: nothing changed.`);
     const diff = { path: path.abs, oldText: before, newText: content };
     if (!(await ctx.permissions.ask("edit", { toolCallId: ctx.callId, title: `Write ${path.display}`, toolKind: "edit", rawInput: { path: path.abs }, diff }))) {
-      return fail("The user declined this change. Don't make it again; choose another approach or explain what you need.");
+      return fail("The user declined this change. Don't make it again; choose another approach or explain what you need.", { errorKind: "declined" });
     }
     try {
       await ctx.files.writeText(path.abs, content);
     } catch (error) {
-      return fail(`${path.display} could not be written: ${(error as Error).message}`);
+      return fail(`${path.display} could not be written: ${(error as Error).message}`, { errorKind: "write_failed" });
     }
     noteEdit(ctx, path.display);
     const lines = content === "" ? 0 : content.split("\n").length - (content.endsWith("\n") ? 1 : 0);
@@ -362,31 +363,31 @@ export const editTool: Tool = {
     const oldString = String(args.old_string);
     const newString = String(args.new_string);
     const masked = writesMaskedSecret(oldString, newString);
-    if (masked) return fail(masked);
+    if (masked) return fail(masked, { errorKind: "masked_secret" });
     const raw = String(args.path);
     const path = resolvePath(ctx.root, raw);
     const denied = await checkAccess(ctx, path, true);
-    if (denied) return fail(denied);
-    if (isDirectory(path.abs)) return fail(`${path.display} is a folder, not a file.`);
+    if (denied) return fail(denied, { errorKind: "path_denied" });
+    if (isDirectory(path.abs)) return fail(`${path.display} is a folder, not a file.`, { errorKind: "is_folder" });
     const before = await readExisting(ctx, path);
     if (before === null) {
       if (oldString === "") {
         // An edit with nothing to replace in a file that doesn't exist: make it.
         return writeTool.run({ path: raw, content: newString }, ctx);
       }
-      return fail(`${notFound(ctx, raw, path)} To create a file, use write.`);
+      return fail(`${notFound(ctx, raw, path)} To create a file, use write.`, { errorKind: "not_found" });
     }
-    if (!ctx.files.viaClient && looksBinary(path.abs)) return fail(`${path.display} is a binary file: change it with a command.`);
+    if (!ctx.files.viaClient && looksBinary(path.abs)) return fail(`${path.display} is a binary file: change it with a command.`, { errorKind: "binary" });
     const applied = applyEdit(before, oldString, newString, args.replace_all === true);
-    if (!applied.ok) return fail(`${path.display}: ${applied.error}`);
+    if (!applied.ok) return fail(`${path.display}: ${applied.error}`, { errorKind: applied.kind });
     const diff = { path: path.abs, oldText: before, newText: applied.text };
     if (!(await ctx.permissions.ask("edit", { toolCallId: ctx.callId, title: `Edit ${path.display}`, toolKind: "edit", rawInput: { path: path.abs }, diff }))) {
-      return fail("The user declined this change. Don't make it again; choose another approach or explain what you need.");
+      return fail("The user declined this change. Don't make it again; choose another approach or explain what you need.", { errorKind: "declined" });
     }
     try {
       await ctx.files.writeText(path.abs, applied.text);
     } catch (error) {
-      return fail(`${path.display} could not be written: ${(error as Error).message}`);
+      return fail(`${path.display} could not be written: ${(error as Error).message}`, { errorKind: "write_failed" });
     }
     noteEdit(ctx, path.display);
     const at = applied.lines;

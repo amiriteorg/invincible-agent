@@ -107,6 +107,8 @@ export interface RunResult {
   costUsd: number | null;
   costSource: string;
   counters: Counters;
+  /** Failed tool calls by tool and kind ("bash:exit", "edit:no_match" …), most first. */
+  toolErrorsBy: Record<string, number>;
   elapsedMs: number;
 }
 
@@ -260,6 +262,8 @@ export class AgentSession {
   }
 
   private timedOut = false;
+  /** Failed tool calls this run, by tool and kind. */
+  private errorKinds: Record<string, number> = {};
 
   private async loop(request: string, options: RunOptions, signal: AbortSignal): Promise<RunResult> {
     const started = options.startedAt ?? Date.now();
@@ -267,6 +271,7 @@ export class AgentSession {
     const { maxTurns } = this.options;
     const maxNudges = this.options.maxNudges ?? 2;
     this.counters = newCounters();
+    this.errorKinds = {};
     this.usage = emptyUsage();
     this.cost = 0;
     this.costUnknown = false;
@@ -462,6 +467,7 @@ export class AgentSession {
       costUsd: this.costUnknown ? null : this.cost,
       costSource: this.costUnknown ? "unknown" : this.costFromProvider ? "provider" : this.options.priceSource === "none" ? "unknown" : this.options.priceSource,
       counters: this.counters,
+      toolErrorsBy: Object.fromEntries(Object.entries(this.errorKinds).sort(([a, x], [b, y]) => y - x || a.localeCompare(b))),
       elapsedMs: Date.now() - started,
     };
   }
@@ -748,7 +754,11 @@ export class AgentSession {
   private report(p: PreparedCall, { result, started }: { result: ToolResult; started: number }): Outcome {
     const c = this.counters;
     const name = p.ok ? p.tool.name : p.name || "unknown";
-    if (result.isError) c.tool_errors++;
+    if (result.isError) {
+      c.tool_errors++;
+      const kind = `${name}:${result.errorKind ?? "other"}`;
+      this.errorKinds[kind] = (this.errorKinds[kind] ?? 0) + 1;
+    }
     // Credentials masked before anything sees them, the cut below included (it could leave half of one).
     const mask = this.options.maskSecrets;
     if (mask) {

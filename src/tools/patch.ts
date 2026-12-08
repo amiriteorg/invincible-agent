@@ -38,12 +38,12 @@ function described(p: Planned): string {
 /** Applies a patch, its paths relative to `base` (the working directory, or the folder a command cd'd to). */
 export async function applyPatch(text: string, ctx: ToolContext, base = ctx.root): Promise<ToolResult> {
   const masked = writesMaskedSecret(text);
-  if (masked) return fail(masked);
+  if (masked) return fail(masked, { errorKind: "masked_secret" });
   let parsed;
   try {
     parsed = parsePatch(text);
   } catch (error) {
-    if (error instanceof PatchError) return fail(error.message);
+    if (error instanceof PatchError) return fail(error.message, { errorKind: "patch_format" });
     throw error;
   }
   const unchanged = " Nothing was changed.";
@@ -54,33 +54,33 @@ export async function applyPatch(text: string, ctx: ToolContext, base = ctx.root
   for (const op of parsed.ops) {
     const path = at(op.path);
     const denied = await checkAccess(ctx, path, true);
-    if (denied) return fail(`${denied}${unchanged}`);
-    if (named.has(path.abs)) return fail(`${path.display} is named twice in the patch: give all its changes under one "*** Update File:".${unchanged}`);
+    if (denied) return fail(`${denied}${unchanged}`, { errorKind: "path_denied" });
+    if (named.has(path.abs)) return fail(`${path.display} is named twice in the patch: give all its changes under one "*** Update File:".${unchanged}`, { errorKind: "patch_format" });
     named.add(path.abs);
-    if (isDirectory(path.abs)) return fail(`${path.display} is a folder, not a file.${unchanged}`);
+    if (isDirectory(path.abs)) return fail(`${path.display} is a folder, not a file.${unchanged}`, { errorKind: "is_folder" });
     const before = await readExisting(ctx, path);
     if (op.type === "add") {
-      if (before !== null) return fail(`${path.display} already exists: change it with "*** Update File: ${op.path}".${unchanged}`);
+      if (before !== null) return fail(`${path.display} already exists: change it with "*** Update File: ${op.path}".${unchanged}`, { errorKind: "exists" });
       planned.push({ verb: "Add", path, to: null, before: null, after: op.lines.length ? `${op.lines.join("\n")}\n` : "", lines: [1], how: [] });
       continue;
     }
     if (before === null) {
       const how = op.type === "delete" ? "It can't be deleted." : `To make it, use "*** Add File: ${op.path}".`;
-      return fail(`${notFound(ctx, op.path, path)} ${how}${unchanged}`);
+      return fail(`${notFound(ctx, op.path, path)} ${how}${unchanged}`, { errorKind: "not_found" });
     }
     if (op.type === "delete") {
       planned.push({ verb: "Delete", path, to: null, before, after: null, lines: [], how: [] });
       continue;
     }
     const applied = applyHunks(before, op.hunks, path.display);
-    if (!applied.ok) return fail(applied.error);
+    if (!applied.ok) return fail(applied.error, { errorKind: "no_match" });
     let to: ResolvedPath | null = null;
     if (op.moveTo) {
       to = at(op.moveTo);
       const deniedTo = await checkAccess(ctx, to, true);
-      if (deniedTo) return fail(`${deniedTo}${unchanged}`);
+      if (deniedTo) return fail(`${deniedTo}${unchanged}`, { errorKind: "path_denied" });
       if (to.abs === path.abs) to = null;
-      else if (named.has(to.abs) || (await readExisting(ctx, to)) !== null) return fail(`${to.display} already exists: the patch would move ${path.display} over it.${unchanged}`);
+      else if (named.has(to.abs) || (await readExisting(ctx, to)) !== null) return fail(`${to.display} already exists: the patch would move ${path.display} over it.${unchanged}`, { errorKind: "exists" });
       else named.add(to.abs);
     }
     planned.push({ verb: to ? "Move" : "Update", path, to, before, after: applied.text, lines: applied.lines, how: applied.how });
@@ -91,7 +91,7 @@ export async function applyPatch(text: string, ctx: ToolContext, base = ctx.root
   for (const [i, p] of planned.entries()) {
     const title = p.verb === "Move" ? `Move ${p.path.display} to ${p.to!.display}` : `${p.verb} ${p.path.display}`;
     if (!(await ctx.permissions.ask("edit", { toolCallId: ctx.callId, title, toolKind: "edit", rawInput: { path: diffs[i]!.path }, diff: diffs[i]! }))) {
-      return fail(`The user declined: ${title}.${unchanged} Don't make it again; choose another approach or explain what you need.`);
+      return fail(`The user declined: ${title}.${unchanged} Don't make it again; choose another approach or explain what you need.`, { errorKind: "declined" });
     }
   }
 
@@ -101,7 +101,7 @@ export async function applyPatch(text: string, ctx: ToolContext, base = ctx.root
       if (p.after !== null) await ctx.files.writeText((p.to ?? p.path).abs, p.after);
       if (p.verb === "Delete" || p.verb === "Move") unlinkSync(p.path.abs);
     } catch (error) {
-      return fail(`${p.path.display} could not be written: ${(error as Error).message}.${done.length ? ` Already done: ${done.join("; ")}.` : unchanged}`);
+      return fail(`${p.path.display} could not be written: ${(error as Error).message}.${done.length ? ` Already done: ${done.join("; ")}.` : unchanged}`, { errorKind: "write_failed" });
     }
     noteEdit(ctx, (p.to ?? p.path).display);
     if (p.to) noteEdit(ctx, p.path.display);
