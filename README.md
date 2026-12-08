@@ -158,6 +158,24 @@ terminal's command, a line typed into a terminal), which could write it through 
 `INVINCIBLE_AGENT_MASK_SECRETS=on|off` sets it; by default it is on in ACP and off in headless runs, where a task may
 need to see a key it is given.
 
+**Commits and pushes:** before `bash` runs a command that commits or pushes, what it could send out is searched for
+the same two kinds of credential, masked or not. That covers `git commit` and `git push`, inside `sh -c '…'` or `eval`
+too, in the folder the command line moves to with `cd` or `git -C`.
+- **What could go out:**
+  - for a commit, the changes since HEAD, staged or not, and the files git would add (not those it ignores);
+  - for a push, only the commits it sends that no remote-tracking branch has.
+
+  Only added lines count: a credential being taken out isn't going out.
+- **What the check itself runs:** its own git calls run none of the programs the repository's config or attributes
+  name. That covers filters (git-lfs's included, so a file is read as it is), diff drivers and textconv, an external
+  diff, fsmonitor, hooks and signature checks. Submodules are left out.
+- **What happens:**
+  - **A headless run refuses** such a command. The model is told the file, the line, the commit and the kind, never
+    the value, and how to take it out. `tool_errors_by` counts it as `bash:secret`.
+  - **ACP asks each time,** in every mode, with no "allow all".
+- **Not seen:** a commit or push made by a script, an alias, a terminal's command, or in a repository the same command
+  line creates. It guards against mistakes, and is not a sandbox.
+
 ## The contract
 
 Benchmarks and Invincible Wrangler rely on this; it changes only by adding.
@@ -178,7 +196,7 @@ model call.
 | `retry` | `turn`, `attempt`, `wait_ms`, `kind` (`rate_limit`, `server`, `network`, `stream`, `timeout`), `status`?, `reason` |
 | `notice` | `turn`, `kind`, `message`: compaction, a nudge, half the time limit used (`half_time`), each request of the done-gate (`final_check`), tool calls read from text, max_tokens lowered, background jobs left running, an MCP server left out (`mcp`), a destructive command run (`destructive`) … |
 | `plan` | `turn`, `items` (`text`, `status`: `pending`, `in_progress`, `completed`) |
-| `final` | `status` (`done`, `max_turns`, `max_budget`, `timeout`, `cancelled`, `error`, `refusal`), `exit_code`, `summary`, `error`?, `turns`, `usage`, `cost_usd`, `cost_source` (`table`, `env`, `provider` or `unknown`), `counters`, `tool_errors_by` (failed tool calls by tool and kind, most first: `bash:exit`, `bash:timeout`, `bash:shell_syntax`, `bash:command_not_found`, `edit:no_match`, `edit:ambiguous`, `read:not_found`, `apply_patch:no_match`, … and `other` for a failure no kind is given to), `checks` (the last `verify`: `passed`, and the requirements `failed` and `unchecked`; `current` when no file changed after it; `null` without one), `files_not_parsing` (the files the run left not parsing, as the syntax check after an edit last found them; `null` with `INVINCIBLE_AGENT_SYNTAX_CHECK=off`), `elapsed_ms`, `reasoning` (as in `start`) |
+| `final` | `status` (`done`, `max_turns`, `max_budget`, `timeout`, `cancelled`, `error`, `refusal`), `exit_code`, `summary`, `error`?, `turns`, `usage`, `cost_usd`, `cost_source` (`table`, `env`, `provider` or `unknown`), `counters`, `tool_errors_by` (failed tool calls by tool and kind, most first: `bash:exit`, `bash:timeout`, `bash:shell_syntax`, `bash:command_not_found`, `bash:secret` (a commit or push refused for a credential), `edit:no_match`, `edit:ambiguous`, `read:not_found`, `apply_patch:no_match`, … and `other` for a failure no kind is given to), `checks` (the last `verify`: `passed`, and the requirements `failed` and `unchecked`; `current` when no file changed after it; `null` without one), `files_not_parsing` (the files the run left not parsing, as the syntax check after an edit last found them; `null` with `INVINCIBLE_AGENT_SYNTAX_CHECK=off`), `elapsed_ms`, `reasoning` (as in `start`) |
 
 `counters` counts what went wrong and how it was handled: `tool_calls`, `tool_errors`, `tool_crashes`,
 `json_repaired`, `args_as_object`, `text_tool_calls`, `names_repaired`, `editor_translated`, `args_repaired`,
@@ -441,6 +459,11 @@ What it does about the ways open models fail, each counted in `counters`:
   40,000 for other tools); the whole output is then kept in a file in the session's scratch folder, which the message
   names and the file tools read without asking. Near the window, old outputs are dropped, then the model summarizes the
   older turns (the task, the plan, decisions, files, the last errors).
+  - **How the summary is asked for:** at the end of the conversation itself, as the request before sent it (with the
+    old outputs still in it), so the endpoint's cache of that prefix serves most of the request.
+  - **When it can't be:** the conversation no longer fits, the spend ceiling is too close, or the model calls a tool
+    or fails there. Then a separate request summarizes the older turns, each cut to fit.
+  - **An earlier summary** is never cut.
 - **The shell:** each command runs in its own process group with its output in a file, so a timeout kills everything
   it started while the shell's state (directory, variables, functions, aliases) carries on; no command can wait on
   input, a pager or an editor; a command that floods its output is stopped before it fills the disk. A command that

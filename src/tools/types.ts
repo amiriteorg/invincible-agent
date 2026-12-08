@@ -51,7 +51,8 @@ export interface FileAccess {
   writeText(abs: string, content: string): Promise<void>;
 }
 
-export type Permission = "edit" | "command" | "outside";
+/** `secret`: a command that would commit or push what looks like a credential (asked about each time, or refused). */
+export type Permission = "edit" | "command" | "outside" | "secret";
 
 /** Asks whether an action may go ahead (ACP's session/request_permission); headless runs allow everything. */
 export interface PermissionGate {
@@ -95,6 +96,8 @@ export interface ToolContext {
   blockRules?: readonly (readonly string[])[];
   /** Secrets are masked in what tools return: the model may hold "[secret masked: …]" in place of a value. */
   masksSecrets?: boolean;
+  /** Names the credentials in a text, by kind, never by value: for the check before a commit or a push. */
+  findSecrets?: (text: string) => string[];
   /** false: files the edit tools change aren't parsed after (INVINCIBLE_AGENT_SYNTAX_CHECK=off). */
   syntaxCheck?: boolean;
   /** A line for the run's record (a `notice` event; a thought in ACP): a destructive command run, say. */

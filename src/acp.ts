@@ -47,7 +47,7 @@ import { configForModel, hostKeyVar, localEndpoint, type AgentConfig, type Permi
 import { Transcript, type AgentEvent, type EventSink } from "./agent/events.ts";
 import { AgentSession } from "./agent/session.ts";
 import { findInstructions } from "./agent/instructions.ts";
-import { knownSecrets, secretMasker } from "./util/secrets.ts";
+import { knownSecrets, secretFinder, secretMasker } from "./util/secrets.ts";
 import { initRequest, reviewRequest } from "./agent/prompt.ts";
 import { createProvider } from "./providers/index.ts";
 import { defaultTools } from "./tools/index.ts";
@@ -609,10 +609,12 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       if (s.mode === "plan" && kind !== "outside") return kind === "command" && request.readOnly === true;
       // A destructive command: auto asks only before one that reaches past the session's folder (a remote's history, a
       // path outside the folder, a disk, the machine), having been given the folder; the other modes ask before every
-      // one. Each time: no "allow all" covers them, and with no client to ask, they don't run.
-      const destructive = kind === "command" ? request.destructive : undefined;
+      // one. Each time: no "allow all" covers them, and with no client to ask, they don't run. A commit or a push that
+      // would send out what looks like a credential (secret) is asked about the same way, in every mode.
+      const destructive = kind === "command" || kind === "secret" ? request.destructive : undefined;
       const danger = destructive && (s.mode !== "auto" || destructive.beyond) ? destructive : undefined;
-      if (danger === undefined) {
+      const eachTime = danger !== undefined || kind === "secret";
+      if (!eachTime) {
         if (kind === "outside") {
           if (config.allowOutside) return true;
         } else if (s.mode === "auto" || (s.mode === "accept-edits" && (kind === "edit" || request.readOnly === true))) return true;
@@ -637,14 +639,14 @@ export async function runAcp(config: AgentConfig): Promise<number> {
             },
             options: [
               { optionId: "allow_once", name: "Allow", kind: "allow_once" },
-              ...(danger ? [] : [{ optionId: "allow_always", name: always, kind: "allow_always" as const }]),
+              ...(eachTime ? [] : [{ optionId: "allow_always", name: always, kind: "allow_always" as const }]),
               { optionId: "reject_once", name: "Reject", kind: "reject_once" },
             ],
           },
           s.controller ? { cancellationSignal: s.controller.signal } : {},
         );
         if (response.outcome.outcome !== "selected") return false;
-        if (response.outcome.optionId === "allow_always" && !danger) {
+        if (response.outcome.optionId === "allow_always" && !eachTime) {
           s.alwaysAllow.add(kind);
           return true;
         }
@@ -746,6 +748,8 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       ...(config.blockRules.length ? { blockRules: config.blockRules } : {}),
       // On by default here (INVINCIBLE_AGENT_MASK_SECRETS=off doesn't mask).
       ...(config.maskSecrets !== false ? { maskSecrets: secretMasker(knownSecrets(config.apiKey, config.hiddenEnv)) } : {}),
+      // Whether masked or not: a commit or push that would send out a credential is asked about.
+      findSecrets: secretFinder(knownSecrets(config.apiKey, config.hiddenEnv)),
       sink: bridge(s),
       // Kept as each tool call starts and ends, so an agent stopped mid-prompt loses no finished work.
       onCheckpoint: () => persist(s, true),

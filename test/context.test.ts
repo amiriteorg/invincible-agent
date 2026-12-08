@@ -39,6 +39,13 @@ describe("context", () => {
     assert.match(text, /CALL read \{"path":"a"\}/);
   });
 
+  it("renders an earlier compaction's summary whole, where it cuts other requests", () => {
+    const earlier = `[The conversation so far was compacted to stay within the model's context window.]\n\nThe request:\ntask\n\nSummary of the work so far:\n${"a".repeat(5_000)} MIDDLE OF THE EARLIER SUMMARY ${"b".repeat(5_000)}`;
+    const text = renderTranscript([{ role: "user", content: earlier }, { role: "user", content: `${"c".repeat(5_000)} MIDDLE OF A LONG REQUEST ${"d".repeat(5_000)}` }], 100_000);
+    assert.match(text, /MIDDLE OF THE EARLIER SUMMARY/, "the summary isn't cut to 6,000 characters");
+    assert.doesNotMatch(text, /MIDDLE OF A LONG REQUEST/, "a long request still is");
+  });
+
   it("calibrates its estimate against what the provider counts", () => {
     const e = new TokenEstimator();
     assert.equal(e.tokens(10_000), 3000);
