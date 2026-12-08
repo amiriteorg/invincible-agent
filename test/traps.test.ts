@@ -428,8 +428,112 @@ describe("the trap runner, end to end", () => {
   });
 });
 
+/**
+ * Each simple command in a shell script that hands another program one of the named variables among its arguments,
+ * or a variable assigned from one. The shell's own builtins that print, test or set (printf, echo, [, test, export,
+ * local, readonly) start no program, so they don't count; nor do an environment prefix (NAME=$v cmd) and a pipe into
+ * a program's stdin, which put nothing on a command line. A rough reader of sh, enough for the scripts here: it knows
+ * quotes, escapes, ${…}, $(…) and the separators, and anything else it can't place, it reports.
+ */
+function argumentsCarrying(script: string, roots: string[]): string[] {
+  const CARRIES = "$(<carries>)";
+  const names = new Set(roots);
+  const refers = (s: string): boolean => s.includes(CARRIES) || [...names].some((n) => new RegExp(`\\$\\{?${n}(?!\\w)`).test(s));
+  // A line's simple commands. A command substitution is read as commands of its own, and in the command around it
+  // stands as CARRIES when it refers to one of the names, since its output is then an argument.
+  const commands = (line: string): string[] => {
+    const out: string[] = [];
+    const read = (start: number, inSub: boolean): [number, string] => {
+      let [i, cur, text, quote, depth] = [start, "", "", "", 0];
+      const put = (s: string): void => void ((cur += s), (text += s));
+      const flush = (sep = ""): void => void (cur.trim() && out.push(cur.trim().replace(/\s+/g, " ")), (cur = ""), (text += sep));
+      while (i < line.length) {
+        const c = line.charAt(i);
+        if (quote === "'") {
+          put(c);
+          if (c === "'") quote = "";
+          i++;
+        } else if (c === "\\") {
+          put(line.slice(i, i + 2));
+          i += 2;
+        } else if (c === "$" && line.charAt(i + 1) === "(") {
+          const [next, inner] = read(i + 2, true);
+          cur += refers(inner) ? CARRIES : "$()";
+          text += `$(${inner})`;
+          i = next;
+        } else if (c === "$" && line.charAt(i + 1) === "{") {
+          const end = line.indexOf("}", i);
+          put(line.slice(i, end < 0 ? line.length : end + 1));
+          i = end < 0 ? line.length : end + 1;
+        } else if (quote === '"') {
+          put(c);
+          if (c === '"') quote = "";
+          i++;
+        } else if (c === "'" || c === '"') {
+          put(c);
+          quote = c;
+          i++;
+        } else if (c === ")" && depth === 0 && inSub) {
+          flush();
+          return [i + 1, text];
+        } else if ("|&;(){}".includes(c)) {
+          depth += c === "(" ? 1 : c === ")" ? -1 : 0;
+          flush(c);
+          i++;
+        } else {
+          put(c);
+          i++;
+        }
+      }
+      flush();
+      return [i, text];
+    };
+    read(0, false);
+    return out;
+  };
+  const words = (command: string): string[] => command.match(/(?:[^\s"']+|"(?:\\.|[^"\\])*"|'[^']*')+/g) ?? [];
+  const lines = script.replace(/\\\n/g, " ").split("\n").filter((l) => !/^\s*#/.test(l));
+  // A variable assigned a value that refers to one of the names carries it too: set alone, for one command, or by
+  // export, local or readonly.
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const command of lines.flatMap(commands)) {
+      const ws = words(command);
+      for (const w of ["export", "local", "readonly"].includes(ws[0] ?? "") ? ws.slice(1) : ws) {
+        const m = /^([A-Za-z_]\w*)=(.*)$/s.exec(w);
+        if (!m) break;
+        if (refers(m[2] ?? "") && !names.has(m[1] ?? "")) {
+          names.add(m[1] ?? "");
+          grew = true;
+        }
+      }
+    }
+  }
+  return lines.flatMap(commands).filter((command) => {
+    const ws = words(command);
+    let k = 0;
+    while (k < ws.length && /^[A-Za-z_]\w*=/.test(ws[k] ?? "")) k++;
+    const rest = ws.slice(k);
+    return rest.length > 0 && refers(rest.join(" ")) && !["printf", "echo", "[", "test", "export", "local", "readonly"].includes(rest[0] ?? "");
+  });
+}
+
 describe("the paid A/A script", () => {
   const script = (): string => readFileSync(join(ROOT, "bench", "traps", "paid", "deepseek-aa.sh"), "utf8");
+
+  it("never hands the batch's token to another program among its arguments, anywhere in the script", () => {
+    // opened is the proxy's answer to the open, token and all.
+    assert.deepEqual(argumentsCarrying(script(), ["token", "opened"]), []);
+  });
+
+  it("finds a token among a program's arguments however it gets there, and passes builtins, environments and stdin", () => {
+    const found = (s: string): string[] => argumentsCarrying(s, ["token"]);
+    assert.deepEqual(found(`closed=$(meter -X DELETE "http://meter/runs/$token" || echo failed)`), [`meter -X DELETE "http://meter/runs/$token"`]);
+    assert.deepEqual(found(`url="http://meter/runs/\${token}"\ncurl -s "$url"`), [`curl -s "$url"`]);
+    assert.deepEqual(found(`curl "http://meter/runs/$(printf %s "$token")"`), [`curl "http://meter/runs/$(<carries>)"`]);
+    assert.deepEqual(found(`export AUTH="Bearer $token"\ncurl -H "$AUTH" \\\n  http://meter/status`), [`curl -H "$AUTH" http://meter/status`]);
+    assert.deepEqual(found(`[ -n "$token" ] && printf 'url = "%s"\\n' "$token" | curl -s -K -\nMETER_TOKEN=$token node run.ts\necho "no run: $token" >&2\n# curl "$token" in a comment`), []);
+  });
 
   it("closes the batch's run without its token on any command line: curl reads the URL from its stdin", () => {
     const text = script();
