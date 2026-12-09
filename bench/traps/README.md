@@ -113,8 +113,11 @@ node bench/traps/run.ts --config arms.json --reps 3 --concurrency 2 --out /tmp/a
 **The first paid run,** `paid/deepseek-aa.sh`, is for the operator to read and run as root, once the proxy is started
 (`systemctl start invmeter`).
 - It opens the batch's run on the proxy, capped at `BATCH_CAP` (default $5).
-- It runs the runner as `invbuild` with only the token. That is DeepSeek Flash against itself, 13 traps × 3 runs per
+- It runs the runner as `invbuild` with only the token. That is DeepSeek Flash against itself, every trap × 3 runs per
   arm: the noise floor every later A/B is read against.
+- **With `BEFORE` and `AFTER`,** two full commit hashes, it runs an A/B of those commits instead: the arms `before`
+  and `after`, each a worktree of `CHECKOUT`'s repository, which must hold both commits (fetch them there first). A
+  short or missing hash is refused before anything else runs. Read the A/B against the A/A floor.
 - It closes the run, also on an early exit, and prints the proxy's count for the batch and the day's spend before and
   after.
 - Root writes only into a fresh folder of its own (the arms file), and changes no file's owner. The results folder

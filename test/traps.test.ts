@@ -613,6 +613,39 @@ describe("the paid A/A script", () => {
     assert.deepEqual(found(`[ -n "$token" ] && printf 'url = "%s"\\n' "$token" | curl -s -K -\nMETER_TOKEN=$token node run.ts\necho "no run: $token" >&2\n# curl "$token" in a comment`), []);
   });
 
+  it("runs an A/A of its checkout, or with BEFORE and AFTER (full hashes, both) an A/B of those two commits", () => {
+    const text = script();
+    const part = (name: string): string => {
+      const found = new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?\\n\\}$`, "m").exec(text)?.[0];
+      assert.ok(found, `the script has ${name}`);
+      return found;
+    };
+    const check = /^# BEFORE and AFTER:[\s\S]*?^fi$/m.exec(text)?.[0];
+    assert.ok(check, "the script checks BEFORE and AFTER");
+    const arms = (env: Record<string, string>): SpawnSyncReturns<string> =>
+      spawnSync("sh", ["-c", `set -eu\nCHECKOUT=/srv/ia METER=http://127.0.0.1:8787\n${check}\n${part("arm")}\n${part("arms_json")}\narms_json`], {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...env },
+      });
+    const before = "4fabe1c22bfd98c29e3422a304b905d21ad44698";
+    const after = "118056771320371aff5da18e9aebdfe0e2e87732";
+    const aa = arms({});
+    assert.equal(aa.status, 0, aa.stderr);
+    assert.deepEqual((JSON.parse(aa.stdout) as { arms: Arm[] }).arms.map((a) => [a.name, a.checkout]), [["A", "/srv/ia"], ["B", "/srv/ia"]]);
+    const ab = arms({ BEFORE: before, AFTER: after });
+    assert.equal(ab.status, 0, ab.stderr);
+    const parsed = (JSON.parse(ab.stdout) as { arms: Arm[] }).arms;
+    assert.deepEqual(parsed.map((a) => [a.name, a.checkout]), [["before", `git:${before}`], ["after", `git:${after}`]]);
+    for (const a of parsed) assert.deepEqual(a.meter, { url: "http://127.0.0.1:8787", upstream: "deepseek", tokenEnv: "METER_TOKEN" });
+    const bads: Record<string, string>[] = [{ BEFORE: before }, { AFTER: after }, { BEFORE: before.slice(0, 7), AFTER: after }, { BEFORE: before, AFTER: `${after.slice(0, 39)}"` }];
+    for (const env of bads) {
+      const bad = arms(env);
+      assert.notEqual(bad.status, 0, JSON.stringify(env));
+      assert.match(bad.stderr, /BEFORE and AFTER take full 40-character commit hashes, both of them/);
+      assert.equal(bad.stdout, "", "no arms file");
+    }
+  });
+
   it("closes the batch's run without its token on any command line: curl reads the URL from its stdin", () => {
     const text = script();
     const close = /^close_run\(\) \{.*\}$/m.exec(text)?.[0];
