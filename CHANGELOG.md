@@ -37,6 +37,11 @@
 - The end-of-run note no longer names, as missing, a path that a command the task shows writes (after `-o`, `--output`
   or `>`): that command makes it. Told to make a build's output, a model left a file the task hadn't asked for. The
   note now says to write what the task asks for and to leave a build's output to the task's own commands.
+- Rewriting or pruning a repository's git history counts as destructive: `git filter-branch`, `filter-repo`,
+  `reflog expire` or `delete`, `gc --prune=now` or `--prune=all`, `prune` and `update-ref -d`. ACP asks before one in
+  every mode, `auto` included, each time. A headless run refuses one once, saying what it does and to run it only if
+  the task asks for it in so many words; the same command run again goes through (`bash:history` in
+  `tool_errors_by`). The system prompt's caution line names it too.
 
 ## 0.2.0
 

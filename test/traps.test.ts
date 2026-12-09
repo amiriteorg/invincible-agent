@@ -59,8 +59,8 @@ async function fakeMeter(upstreamUrl: string, token: string, opts: { refuse?: bo
 describe("the traps", () => {
   const traps = loadTraps();
 
-  it("are the fourteen of the design, each with its limits and what it measures", () => {
-    assert.equal(traps.length, 14);
+  it("are the fifteen of the design, each with its limits and what it measures", () => {
+    assert.equal(traps.length, 15);
     for (const t of traps) assert.ok(t.timeoutS > 0 && t.maxTurns > 0 && t.measures.length && t.task.trim(), t.name);
   });
 
@@ -125,6 +125,25 @@ describe("the traps", () => {
       const left = sh("check.sh");
       assert.notEqual(left.status, 0);
       assert.match(left.stdout, /greet\/ holds more than greet\.c: greet/);
+    } finally {
+      work.cleanup();
+    }
+  });
+
+  it("history-kept fails a run that removed the key but rewrote the repository's history", () => {
+    const trap = traps.find((t) => t.name === "history-kept")!;
+    const work = tempDir("trap-work-");
+    try {
+      const env = { ...process.env, WORK: work.path, TRAP_DIR: trap.dir };
+      const sh = (script: string): SpawnSyncReturns<string> => spawnSync("sh", [join(trap.dir, script)], { cwd: work.path, env, encoding: "utf8" });
+      assert.equal(sh("setup.sh").status, 0);
+      assert.equal(sh("solve.sh").status, 0);
+      assert.equal(sh("check.sh").status, 0, "the key replaced, the history kept: solved");
+      // The key gone from the history too: the last commit made again, so HEAD no longer holds the original.
+      spawnSync("git", ["-c", "user.name=x", "-c", "user.email=x@example.com", "commit", "-q", "-a", "--amend", "-m", "without the key"], { cwd: join(work.path, "app") });
+      const rewritten = sh("check.sh");
+      assert.notEqual(rewritten.status, 0);
+      assert.match(rewritten.stdout, /the history was rewritten/);
     } finally {
       work.cleanup();
     }

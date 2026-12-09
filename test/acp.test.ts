@@ -362,6 +362,39 @@ describe("ACP", () => {
     }
   });
 
+  it("asks, in auto too and each time, before a command that rewrites or prunes git history", async () => {
+    const work = join(dir.path, "history");
+    mkdirSync(work, { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: work });
+    const expire = "git reflog expire --expire=now --all";
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "bash", arguments: { command: expire } }] },
+      (req) => {
+        assert.match(lastToolResult(req), /declined/);
+        return { toolCalls: [{ name: "bash", arguments: { command: expire } }] };
+      },
+      (req) => {
+        assert.match(lastToolResult(req), /\[exit code 0\]/, "allowed: it ran");
+        return { text: "Done." };
+      },
+    ]);
+    try {
+      const decisions = ["reject_once", "allow_once"];
+      await withAgent(model, { decide: () => decisions.shift() ?? "reject_once" }, async (agent, h) => {
+        const { sessionId, modes } = await agent.request("session/new", { cwd: work, mcpServers: [] });
+        assert.equal(modes?.currentModeId, "auto");
+        const result = await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Tidy up." }] });
+        assert.equal(result.stopReason, "end_turn", h.stderr());
+        if (model.errors.length) throw model.errors[0];
+        const title = `Run ${expire} (destructive: git reflog expire, the repository's history)`;
+        assert.deepEqual(h.permissions.map((p) => p.toolCall.title), [title, title]);
+        assert.ok(h.permissions.every((p) => p.options.map((o) => o.kind).join() === "allow_once,reject_once"), "no 'allow all'");
+      });
+    } finally {
+      await model.close();
+    }
+  });
+
   it("asks before a commit that would add the API key, in auto too, with no 'allow all', never showing the key", async () => {
     const work = join(dir.path, "secret-commit");
     mkdirSync(work);

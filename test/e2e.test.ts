@@ -347,6 +347,38 @@ describe("headless runs", () => {
     }
   });
 
+  it("refuses, once, a command that rewrites or prunes git history; the same command again runs", async () => {
+    const work = join(dir.path, "history");
+    mkdirSync(work);
+    execFileSync("git", ["init", "-q"], { cwd: work });
+    const expire = "git reflog expire --expire=now --all";
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "bash", arguments: { command: expire } }] },
+      (r) => {
+        const said = lastToolResult(r);
+        assert.match(said, /^Refused, this once: git reflog expire rewrites or prunes the repository's git history/);
+        assert.match(said, /only if the task asks for it in so many words: if it does, run the same command again/);
+        return { toolCalls: [{ name: "bash", arguments: { command: expire } }] };
+      },
+      (r) => {
+        assert.match(lastToolResult(r), /\[exit code 0\]/, "the same command again: it ran");
+        return { toolCalls: [{ name: "bash", arguments: { command: "git gc --prune=now" } }] };
+      },
+      (r) => {
+        assert.match(lastToolResult(r), /^Refused, this once: git gc --prune=now/, "another such command: its own first time");
+        return { text: "Left the history as it is." };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "Tidy the repository.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
+      assert.equal(model.requests.length, 4);
+      assert.equal((final(run.events).tool_errors_by as Record<string, number>)["bash:history"], 2);
+    } finally {
+      await model.close();
+    }
+  });
+
   it("says in final which tools failed and how, by tool and kind", async () => {
     const work = join(dir.path, "error-kinds");
     await import("node:fs").then((fs) => fs.mkdirSync(work));

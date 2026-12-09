@@ -794,6 +794,7 @@ export class AgentSession {
         shell: this.options.shell,
         files: this.options.files,
         permissions: this.options.permissions,
+        interactive: this.options.interactive,
         state: this.state,
         signal,
         callId: p.id,
