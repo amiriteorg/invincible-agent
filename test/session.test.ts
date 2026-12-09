@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { REQUEST_KEPT_CHARS } from "../src/agent/context.ts";
 import { newCounters } from "../src/agent/events.ts";
-import { systemPrompt } from "../src/agent/prompt.ts";
+import { gateFailed, gateRequest, systemPrompt } from "../src/agent/prompt.ts";
 import { AgentSession, type SessionSnapshot } from "../src/agent/session.ts";
 import { missingPaths, namedPaths } from "../src/agent/task-paths.ts";
 import { cgroupCpuLimit } from "../src/util/cpus.ts";
@@ -288,6 +288,18 @@ describe("the end of a run", () => {
 });
 
 describe("the done-gate", () => {
+  it("asks the model to keep a limit the task states, and says so again when a check fails", () => {
+    const ask = gateRequest("Write a.c, under 100 bytes, that prints hi.");
+    assert.match(
+      ask,
+      /\n- Limits kept: a limit the task states \(a size, a count, a time, a name to match\) holds whatever else\. If your reading of another part of the task breaks one, that reading is the likelier mistake: find one that meets both, and don't trade the limit away\.\n/,
+    );
+    assert.match(
+      gateFailed(["a.c is under 100 bytes"], []),
+      /^1 of your checks failed: "a\.c is under 100 bytes"\. Fix what fails, give each requirement a command that fails when it doesn't hold, and run verify again\. A limit the task states holds whatever else: change the result until its check passes, rather than trade it for another reading of the task\. If a requirement can't be met, say which and why in your final summary\.$/,
+    );
+  });
+
   // One command, then a summary, and a summary again whatever it is asked: a model that never runs verify.
   const work = () =>
     stub((r) => {

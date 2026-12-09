@@ -238,8 +238,9 @@ asked to list its checkable requirements (every file or path it names, every out
 must succeed, every constraint) and pass each, with a shell command that exits 0 only if it holds, to `verify`.
 `verify` runs each command as `bash` would and reports it passed or failed by its exit code. A command that can't fail
 (`true`, `exit 0`, an `echo` on its own) counts as unchecked. The model is asked to check as the task's checker will:
-the task's exact wording, its outputs read back as a program would parse them, fresh inputs when the checker may bring
-its own, defaults left alone, nothing retyped by hand. The request first names what the agent knows for certain: the
+the task's exact wording, the limits it states kept (a size, a count, a time: not traded for another reading of the
+task), its outputs read back as a program would parse them, fresh inputs when the checker may bring its own, defaults
+left alone, nothing retyped by hand. The request first names what the agent knows for certain: the
 absolute paths the task names that don't exist (an output never written) and the background jobs still running (a test
 run left going can spoil the checker's own). Not a path that a command the task shows writes (after `-o`, `--output`
 or `>`): that command makes it, and the note says to leave a build's output to the task's own commands. The note when

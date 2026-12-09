@@ -7,6 +7,9 @@
   once a `verify` made after that request, and after the last file change, passes every check (it asks three times at
   most). A check that can't fail (`true`, `exit 0`, an `echo` on its own) counts as unchecked. `final` gains `checks`,
   and the counters `gate_rounds` and `verify_calls`.
+- The done-gate's checklist keeps a limit the task states (a size, a count, a time, a name to match): if a reading of
+  another part of the task breaks one, that reading is the likelier mistake, and the limit isn't traded away. When a
+  check fails, the gate says so again: change the result until the check passes.
 - `final` gains `tool_errors_by`: failed tool calls by tool and kind (`bash:exit`, `bash:shell_syntax`,
   `edit:no_match`, …).
 - After `write`, `edit` or `apply_patch`, a Python, JSON, JavaScript or shell file the call changed is parsed, not run.
