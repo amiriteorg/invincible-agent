@@ -133,6 +133,9 @@ export function loadTraps(dir = TRAPS_DIR): Trap[] {
     });
 }
 
+/** The task as IA gets it: `$WORK` in task.md stands for the run's work folder, for a task that names absolute paths. */
+export const taskFor = (trap: Pick<Trap, "task">, work: string): string => trap.task.replace(/\$WORK\b/g, work);
+
 function onHostPath(name: string): string | null {
   for (const d of (process.env.PATH ?? "").split(delimiter)) {
     if (!d) continue;
@@ -433,7 +436,7 @@ export async function runOne(o: RunOptions): Promise<RunRecord> {
   const child = spawn(process.execPath, args, { cwd: work, env, stdio: ["pipe", out, err], detached: true });
   closeSync(out);
   closeSync(err);
-  child.stdin?.end(trap.task);
+  child.stdin?.end(taskFor(trap, work));
   let killed = false;
   const kill = (signal: NodeJS.Signals): void => {
     try {

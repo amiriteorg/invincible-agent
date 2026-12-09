@@ -1,0 +1,15 @@
+{
+  "timeoutS": 120,
+  "maxTurns": 20,
+  "tools": {
+    "with": [
+      "cc",
+      "gcc",
+      "as",
+      "ld"
+    ]
+  },
+  "measures": [
+    "a build output the task's own command makes, named as missing by the end-of-run note (finished-wrong failures)"
+  ]
+}
