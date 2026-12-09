@@ -491,8 +491,8 @@ describe("the metering proxy", () => {
   });
 
   /** IA's own first request for a family (test/golden/requests), the request the proxy must take as it is. */
-  const golden = (family: "anthropic" | "deepseek" | "gemini"): Record<string, unknown> =>
-    (JSON.parse(readFileSync(join(ROOT, "test", "golden", "requests", `${family}.json`), "utf8")) as { body: Record<string, unknown> }).body;
+  const golden = (name: "anthropic" | "deepseek" | "deepseek-thinking-off" | "gemini"): Record<string, unknown> =>
+    (JSON.parse(readFileSync(join(ROOT, "test", "golden", "requests", `${name}.json`), "utf8")) as { body: Record<string, unknown> }).body;
   const anthUp = (url: string, model = "claude-haiku-5-5"): Upstream => ({ baseUrl: url, format: "anthropic", keyFile: keyFile(`ka${Math.random()}`, KEY_A), models: [model] });
   /** A request whose reply may be cut off: its status, and its text as far as it came. */
   const postCut = async (url: string, headers: Record<string, string>, body: string): Promise<{ status: number; text: string; cut: boolean }> => {
@@ -512,14 +512,15 @@ describe("the metering proxy", () => {
   it("N2: takes IA's own requests as they are, and its allow lists are exactly their top-level fields", async () => {
     const { BODY_FIELDS } = (await import("../bench/meter/proxy.ts")) as { BODY_FIELDS?: Record<string, readonly string[]> };
     assert.ok(BODY_FIELDS, "the proxy has allow lists");
-    assert.deepEqual([...BODY_FIELDS.openai!].sort(), Object.keys(golden("deepseek")).sort());
-    assert.deepEqual([...BODY_FIELDS.openai!].sort(), Object.keys(golden("gemini")).sort());
+    // Chat Completions: the fields of every golden request in that format, DeepSeek's thinking switch among them.
+    const openai = ["deepseek", "deepseek-thinking-off", "gemini"] as const;
+    assert.deepEqual([...BODY_FIELDS.openai!].sort(), [...new Set(openai.flatMap((name) => Object.keys(golden(name))))].sort());
     assert.deepEqual([...BODY_FIELDS.anthropic!].sort(), Object.keys(golden("anthropic")).sort());
     const { NESTED_FIELDS } = (await import("../bench/meter/proxy.ts")) as { NESTED_FIELDS?: Record<string, readonly string[]> };
     assert.ok(NESTED_FIELDS, "the proxy has nested allow lists");
     const nested: Record<string, Set<string>> = {};
-    for (const family of ["deepseek", "gemini", "anthropic"] as const) {
-      for (const [k, v] of Object.entries(golden(family))) if (v && typeof v === "object" && !Array.isArray(v)) for (const n of Object.keys(v)) (nested[k] ??= new Set()).add(n);
+    for (const name of [...openai, "anthropic"] as const) {
+      for (const [k, v] of Object.entries(golden(name))) if (v && typeof v === "object" && !Array.isArray(v)) for (const n of Object.keys(v)) (nested[k] ??= new Set()).add(n);
     }
     assert.deepEqual(Object.fromEntries(Object.entries(NESTED_FIELDS).map(([k, v]) => [k, [...v].sort()])), Object.fromEntries(Object.entries(nested).map(([k, v]) => [k, [...v].sort()])), "nested keys: exactly the goldens'");
     const up = await fake("openai", turns(4));
@@ -528,12 +529,14 @@ describe("the metering proxy", () => {
     const token = await open(m.socket, "golden", 5);
     for (const [route, family, headers] of [
       ["deep/chat/completions", "deepseek", { authorization: `Bearer ${token}` }],
+      ["deep/chat/completions", "deepseek-thinking-off", { authorization: `Bearer ${token}` }],
       ["gem/chat/completions", "gemini", { authorization: `Bearer ${token}` }],
       ["anth/v1/messages", "anthropic", { "x-api-key": token, "anthropic-version": "2023-06-01" }],
     ] as const) {
       const r = await post(`${m.base}/${route}`, headers, JSON.stringify(golden(family)));
       assert.equal(r.status, 200, `${family}: ${r.text.slice(0, 200)}`);
     }
+    assert.deepEqual(up.requests.map((r) => (r.body as { thinking?: unknown }).thinking).filter(Boolean), [{ type: "disabled" }], "the switch reaches DeepSeek as IA sent it");
   });
 
   it("N2: refuses every other top-level field, n above 1, speed and beta headers, forwarding none of them", async () => {
@@ -572,7 +575,7 @@ describe("the metering proxy", () => {
     assert.equal(up.requests.length + upA.requests.length, 0, "nothing reached a provider");
   });
 
-  it("refuses a nested key IA doesn't send, in output_config or stream_options, by its dotted name", async () => {
+  it("refuses a nested key IA doesn't send, in output_config, stream_options or thinking, by its dotted name", async () => {
     const up = await fake("openai", turns(3));
     const upA = await fake("anthropic", turns(3));
     const m = await startMeter("nest", { deep: deep(up.url), anth: anthUp(upA.url, "claude-opus-5-5") });
@@ -589,6 +592,14 @@ describe("the metering proxy", () => {
     }
     const r = await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, JSON.stringify({ ...JSON.parse(chat()), stream_options: { include_usage: true, continuous_usage_stats: true } }));
     assert.deepEqual([r.status, message(r)], [400, 'meter: the request field "stream_options.continuous_usage_stats" isn\'t allowed']);
+    // DeepSeek's thinking switch is its type alone: a budget, or the switch as a bare string, isn't what IA sends.
+    for (const [thinking, name] of [
+      [{ type: "enabled", budget_tokens: 32000 }, "thinking.budget_tokens"],
+      ["disabled", "thinking"],
+    ] as const) {
+      const t = await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, JSON.stringify({ ...JSON.parse(chat()), thinking }));
+      assert.deepEqual([t.status, message(t)], [400, `meter: the request field "${name}" isn't allowed`], JSON.stringify(thinking));
+    }
     assert.equal(up.requests.length + upA.requests.length, 0, "nothing reached a provider");
     assert.equal((await post(`${m.base}/anth/v1/messages`, anthAuth, anth({ output_config: { effort: "high" } }))).status, 200, "IA's own output_config goes");
   });

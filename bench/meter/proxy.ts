@@ -82,10 +82,11 @@ const ALLOWED: Record<Upstream["format"], string> = { openai: "/chat/completions
  * The top-level fields of IA's own requests (test/golden/requests: each family's normal settings), per kind of
  * provider: no other field goes out, so none can raise a request's price past its worst case (a speed, a service tier,
  * fallbacks, a data region, a server feature). IA sends more only when told to by its flags (temperature, thinking,
- * other efforts), and those are refused here until the golden requests carry them.
+ * other efforts), and those are refused here until the golden requests carry them. One does: DeepSeek's thinking switch
+ * (INVINCIBLE_AGENT_THINKING), whose "enabled" is Flash's default and whose "disabled" only shortens the reply.
  */
 export const BODY_FIELDS: Record<Upstream["format"], readonly string[]> = {
-  openai: ["model", "messages", "stream", "stream_options", "tools", "max_tokens"],
+  openai: ["model", "messages", "stream", "stream_options", "tools", "max_tokens", "thinking"],
   anthropic: ["model", "max_tokens", "stream", "system", "messages", "tools", "output_config"],
 };
 
@@ -93,6 +94,7 @@ export const BODY_FIELDS: Record<Upstream["format"], readonly string[]> = {
 export const NESTED_FIELDS: Readonly<Record<string, readonly string[]>> = {
   stream_options: ["include_usage"],
   output_config: ["effort"],
+  thinking: ["type"],
 };
 
 /** The first field (dotted when nested) a request carries that IA's own requests don't, else null. */
