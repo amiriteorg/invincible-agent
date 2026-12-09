@@ -122,6 +122,7 @@ ${task}
 
 List each requirement in it that a command can check: every file or path it names, every output and its format, every command that must succeed, every constraint it states. Give each, with a shell command that exits 0 only if it holds, to the verify tool, all in one call: it runs them and tells you which passed. A check must test the result, not show it: true, exit 0 or an echo alone can't fail, so they count as unchecked. Check one requirement at a time:
 - Exact wording: each name, path, command, value and format the task gives must match it character for character.
+- Limits kept: a limit the task states (a size, a count, a time, a name to match) holds whatever else. If your reading of another part of the task breaks one, that reading is the likelier mistake: find one that meets both, and don't trade the limit away.
 - Outputs read back: open each file you produced and parse it as a program would (a JSON, CSV or Python-literal parser, say), checking it has the types and structure the task names.
 - Fresh inputs: if the checker may run your program on inputs of its own, run it on a few new ones you make, not only on the examples.
 - Defaults kept: don't silence a program's output or change options the task didn't ask you to change; a checker may rely on them.
@@ -145,7 +146,9 @@ export function gateFailed(failed: readonly string[], unchecked: readonly string
   const parts: string[] = [];
   if (failed.length) parts.push(`${failed.length} of your checks failed: ${quoted(failed)}.`);
   if (unchecked.length) parts.push(`${unchecked.length} of your checks checked nothing (a command that can't fail, or one that didn't run): ${quoted(unchecked)}.`);
-  parts.push("Fix what fails, give each requirement a command that fails when it doesn't hold, and run verify again. If a requirement can't be met, say which and why in your final summary.");
+  parts.push(
+    "Fix what fails, give each requirement a command that fails when it doesn't hold, and run verify again. A limit the task states holds whatever else: change the result until its check passes, rather than trade it for another reading of the task. If a requirement can't be met, say which and why in your final summary.",
+  );
   return parts.join(" ");
 }
 
