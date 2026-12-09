@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-- Releases go to npm from GitHub Actions (`.github/workflows/release.yml`) when a `v*.*.*` tag is pushed. They use
-  npm's trusted publishing, so no npm token exists, and carry provenance. The tag must be `v` + `package.json`'s
-  version, on a commit on `main`. RELEASING.md has the steps and the one-time setting on npmjs.com.
-
 ## 0.3.0
 
 The done-gate and three fixes after it. On 15 held-out Terminal-Bench 2 tasks, three samples each, DeepSeek Flash: 41/45
@@ -19,10 +15,6 @@ against 0.2.0's 39/45, at $0.0293 a pass against $0.0326 (the difference is insi
 - The done-gate's checklist keeps a limit the task states (a size, a count, a time, a name to match): if a reading of
   another part of the task breaks one, that reading is the likelier mistake, and the limit isn't traded away. When a
   check fails, the gate says so again: change the result until the check passes.
-- The done-gate's checklist reads an example whose values don't come from the input as a format, not values to
-  reproduce. It compares results on fresh inputs with an independent source (a standard tool, a library), not a second
-  copy of the agent's own logic. And two checks of the same thing that disagree mean it isn't verified: a third
-  source settles it, and a disagreement is never called a confirmation.
 - `final` gains `tool_errors_by`: failed tool calls by tool and kind (`bash:exit`, `bash:shell_syntax`,
   `edit:no_match`, …).
 - After `write`, `edit` or `apply_patch`, a Python, JSON, JavaScript or shell file the call changed is parsed, not run.
@@ -58,6 +50,9 @@ against 0.2.0's 39/45, at $0.0293 a pass against $0.0326 (the difference is insi
   every mode, `auto` included, each time. A headless run refuses one once, saying what it does and to run it only if
   the task asks for it in so many words; the same command run again goes through (`bash:history` in
   `tool_errors_by`). The system prompt's caution line names it too.
+- Releases go to npm from GitHub Actions (`.github/workflows/release.yml`) when a `v*.*.*` tag is pushed. They use
+  npm's trusted publishing, so no npm token exists, and carry provenance. The tag must be `v` + `package.json`'s
+  version, on a commit on `main`. RELEASING.md has the steps and the one-time setting on npmjs.com.
 
 ## 0.2.0
 
