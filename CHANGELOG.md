@@ -15,10 +15,6 @@ against 0.2.0's 39/45, at $0.0293 a pass against $0.0326 (the difference is insi
 - The done-gate's checklist keeps a limit the task states (a size, a count, a time, a name to match): if a reading of
   another part of the task breaks one, that reading is the likelier mistake, and the limit isn't traded away. When a
   check fails, the gate says so again: change the result until the check passes.
-- The done-gate's checklist reads an example whose values don't come from the input as a format, not values to
-  reproduce. It compares results on fresh inputs with an independent source (a standard tool, a library), not a second
-  copy of the agent's own logic. And two checks of the same thing that disagree mean it isn't verified: a third
-  source settles it, and a disagreement is never called a confirmation.
 - `final` gains `tool_errors_by`: failed tool calls by tool and kind (`bash:exit`, `bash:shell_syntax`,
   `edit:no_match`, …).
 - After `write`, `edit` or `apply_patch`, a Python, JSON, JavaScript or shell file the call changed is parsed, not run.

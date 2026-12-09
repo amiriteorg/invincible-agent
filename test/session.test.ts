@@ -303,19 +303,27 @@ describe("the done-gate", () => {
     );
   });
 
-  it("asks the model to read an example's values as a format, check against an independent source, and settle checks that disagree", () => {
-    const lines = gateRequest('Write totals.json from data.bin. It looks like this: {"a": 1, "b": 2}').split("\n");
-    for (const line of [
-      "- Examples as formats: an example whose values don't come from your input shows a format, not values to reproduce.",
-      "- Independent answers: compare your results on fresh inputs with an independent source (a standard tool, a library), not with a second copy of your own logic.",
-      "- Checks that disagree: two checks of the same thing that disagree mean it isn't verified. Settle it with a third source, and never call a disagreement a confirmation.",
-    ]) {
-      assert.ok(lines.includes(line), line);
-    }
-    // Each next to the check it qualifies: the example's values beside exact wording, the independent source beside fresh inputs.
-    assert.deepEqual(
-      lines.filter((line) => line.startsWith("- ")).map((line) => line.slice(2, line.indexOf(":"))),
-      ["Exact wording", "Examples as formats", "Limits kept", "Outputs read back", "Fresh inputs", "Independent answers", "Checks that disagree", "Defaults kept", "Nothing copied by hand"],
+  it("asks as 0.3.0 does (6a2a2a5): the three lines fix 4 added did worse on the traps, and were taken out", () => {
+    // The done-gate's request, pinned whole. Fix 4 (#113) added three checklist lines (examples as formats,
+    // independent answers, checks that disagree); the traps A/B went from 46/51 to 44/51, and from 4/6 to 2/6 on the
+    // two traps made for them. Those traps stay, to measure the next try.
+    const task = "Write a.c, under 100 bytes, that prints hi.";
+    assert.equal(
+      gateRequest(task),
+      `Before you finish, check your result the way the task's checker will. The task again:
+
+<task>
+${task}
+</task>
+
+List each requirement in it that a command can check: every file or path it names, every output and its format, every command that must succeed, every constraint it states. Give each, with a shell command that exits 0 only if it holds, to the verify tool, all in one call: it runs them and tells you which passed. A check must test the result, not show it: true, exit 0 or an echo alone can't fail, so they count as unchecked. Check one requirement at a time:
+- Exact wording: each name, path, command, value and format the task gives must match it character for character.
+- Limits kept: a limit the task states (a size, a count, a time, a name to match) holds whatever else. If your reading of another part of the task breaks one, that reading is the likelier mistake: find one that meets both, and don't trade the limit away.
+- Outputs read back: open each file you produced and parse it as a program would (a JSON, CSV or Python-literal parser, say), checking it has the types and structure the task names.
+- Fresh inputs: if the checker may run your program on inputs of its own, run it on a few new ones you make, not only on the examples.
+- Defaults kept: don't silence a program's output or change options the task didn't ask you to change; a checker may rely on them.
+- Nothing copied by hand: rebuild or compare by code any data you typed in from earlier output (values, tables, lists).
+Fix whatever fails and run verify again. Finish when every check passes; if a requirement can't be met, say which and why in your final summary.`,
     );
   });
 
