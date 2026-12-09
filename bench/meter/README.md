@@ -34,13 +34,16 @@ it holds the spend caps for every paid run.
   past its worst case.
   - **The fields:** exactly the fields of IA's own requests, which carry each family's normal settings
     (`test/golden/requests`; `BODY_FIELDS`, and `NESTED_FIELDS` for the keys inside object fields).
-    - OpenAI-style: `model`, `messages`, `stream`, `stream_options` (`include_usage` only), `tools`, `max_tokens`.
+    - OpenAI-style: `model`, `messages`, `stream`, `stream_options` (`include_usage` only), `tools`, `max_tokens`,
+      `thinking` (`type` only).
     - Anthropic: `model`, `max_tokens`, `stream`, `system`, `messages`, `tools`, `output_config` (`effort` only).
 
     Any other field is refused by name, dotted when nested (`output_config.task_budget`). That covers `speed` (fast
     mode, twice the price), `n` above 1, `service_tier`, `inference_geo`, `fallbacks`, `context_management` and
-    top-level `cache_control`. IA's optional `temperature`, `thinking` and `reasoning_effort`, which it sends only
-    when its flags say so, are refused too, until the golden requests carry them.
+    top-level `cache_control`. IA's optional `temperature` and `reasoning_effort`, which it sends only when its flags
+    say so, are refused too, until the golden requests carry them. `thinking` is carried by one: DeepSeek's switch
+    (`INVINCIBLE_AGENT_THINKING`, `deepseek-thinking-off.json`), whose `enabled` is Flash's default and whose
+    `disabled` only shortens the reply, so neither raises the worst case.
   - **No beta headers** (`anthropic-beta`): each can switch on a feature the worst case doesn't cover. Only
     `anthropic-version` is passed on.
   - **Inline content only:** the block and part types IA sends, with images in base64 (Anthropic) or as `data:` URLs

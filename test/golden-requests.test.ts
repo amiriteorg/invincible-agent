@@ -47,11 +47,16 @@ function pinned(r: RecordedRequest): unknown {
   return sorted({ path: r.path, headers, body });
 }
 
-/** The study's own models (docs/cross-model.md): each family's golden file pins what that model is sent. */
-const CASES = [
-  { family: "deepseek", style: "openai" as const, model: "deepseek-flash" },
-  { family: "gemini", style: "openai" as const, model: "models/gemini-4-neon" },
-  { family: "anthropic", style: "anthropic" as const, model: "claude-opus-5-5" },
+/**
+ * The study's own models (docs/cross-model.md): each family's golden file pins what that model is sent. And DeepSeek with
+ * its thinking switched off (INVINCIBLE_AGENT_THINKING=off), a field the metering proxy takes because a golden file
+ * carries it (bench/meter).
+ */
+const CASES: { family: string; file?: string; style: "openai" | "anthropic"; model: string; env?: Record<string, string> }[] = [
+  { family: "deepseek", style: "openai", model: "deepseek-flash" },
+  { family: "deepseek", file: "deepseek-thinking-off", style: "openai", model: "deepseek-flash", env: { INVINCIBLE_AGENT_THINKING: "off" } },
+  { family: "gemini", style: "openai", model: "models/gemini-4-neon" },
+  { family: "anthropic", style: "anthropic", model: "claude-opus-5-5" },
 ];
 
 describe("the first request for each family", () => {
@@ -63,22 +68,23 @@ describe("the first request for each family", () => {
   });
 
   for (const c of CASES) {
-    it(`${c.family} (${c.model}): as the golden file pins it`, async () => {
+    const name = c.file ?? c.family;
+    it(`${name} (${c.model}): as the golden file pins it`, async () => {
       const fake = await startFakeModel(c.style, [{ text: "Done." }, { text: "Done." }]);
       fakes.push(fake);
-      const run = await runCli(["-p", "Say done.", "--cwd", dir.path, "--provider", c.style, "--base-url", fake.url, "--model", c.model, "--api-key-env", "FAKE_KEY", "--json"], { env: testEnv({ FAKE_KEY: "k" }) });
+      const run = await runCli(["-p", "Say done.", "--cwd", dir.path, "--provider", c.style, "--base-url", fake.url, "--model", c.model, "--api-key-env", "FAKE_KEY", "--json"], { env: testEnv({ FAKE_KEY: "k", ...c.env }) });
       expectExit(run, 0, fake);
       const start = run.stdout.split("\n").filter((l) => l.startsWith("{")).map((l) => JSON.parse(l) as { type: string; family?: string }).find((e) => e.type === "start");
       assert.equal(start?.family, c.family, "the run names the family whose profile it uses");
       const got = `${JSON.stringify(pinned(fake.requests[0]!), null, 1)}\n`;
-      const file = join(GOLDEN, `${c.family}.json`);
+      const file = join(GOLDEN, `${name}.json`);
       if (process.env.UPDATE_GOLDEN === "1" || !existsSync(file)) {
         mkdirSync(GOLDEN, { recursive: true });
         writeFileSync(file, got);
         if (process.env.UPDATE_GOLDEN !== "1") assert.fail(`${file} didn't exist: written now; check it in`);
         return;
       }
-      assert.equal(got, readFileSync(file, "utf8"), `the first request for ${c.family} changed: if on purpose, UPDATE_GOLDEN=1 rewrites ${file}`);
+      assert.equal(got, readFileSync(file, "utf8"), `the first request for ${name} changed: if on purpose, UPDATE_GOLDEN=1 rewrites ${file}`);
     });
   }
 });
