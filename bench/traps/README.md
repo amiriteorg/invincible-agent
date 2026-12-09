@@ -58,8 +58,11 @@ node bench/traps/run.ts --config arms.json --reps 3 --concurrency 2 --out /tmp/a
 
 **Arms.**
 - `checkout` is either a folder with IA's `src/cli.ts`, or `git:<ref>`. A ref becomes a detached worktree of this
-  repository, which uses this checkout's `node_modules` when the lockfiles match and runs `npm ci` otherwise; it
-  is removed at the end.
+  repository, removed at the end.
+  - **When the lockfiles match,** the worktree uses this checkout's `node_modules`. They may differ in the package's
+    own version alone, since a version bump changes no dependency.
+  - **Otherwise it runs `npm ci`** with the npm beside the node that runs the runner, or PATH's if there is none
+    there. A runner under `runuser` often has neither node nor npm on its PATH.
 - `host` and `baseUrl` are recorded on every run.
 - `price` gives IA a price (`INVINCIBLE_AGENT_PRICE`) for a model its table lacks. A capped run needs one, or IA
   refuses its first request.

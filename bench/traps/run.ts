@@ -14,6 +14,7 @@ import { appendFileSync, chmodSync, closeSync, cpSync, existsSync, mkdirSync, mk
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 export const TRAPS_DIR = join(dirname(fileURLToPath(import.meta.url)), "tasks");
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -232,10 +233,47 @@ function commitOf(dir: string): string | null {
 }
 
 /**
- * The folder an arm runs from. "git:<ref>" becomes a detached worktree of this repository under `into`, sharing this
- * checkout's node_modules when the lockfiles are the same (else `npm ci` there).
+ * Whether two lockfiles install the same dependencies: equal in everything but the root package's own version (its
+ * `version`, and `packages[""].version`), which a release bumps without changing any dependency. Everything else is
+ * compared exactly, and a file that can't be read or parsed is never the same.
  */
-export function prepareCheckout(arm: Arm, into: string): { dir: string; cleanup: () => void } {
+export function sameLockfile(a: string, b: string): boolean {
+  const read = (path: string): unknown => {
+    try {
+      const { version: _version, ...lock } = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown> & { packages?: Record<string, Record<string, unknown>> };
+      const root = lock.packages?.[""];
+      if (root) {
+        const { version: _rootVersion, ...rest } = root;
+        lock.packages = { ...lock.packages, "": rest };
+      }
+      return lock;
+    } catch {
+      return undefined;
+    }
+  };
+  const first = read(a);
+  return first !== undefined && isDeepStrictEqual(first, read(b));
+}
+
+/**
+ * `npm ci` in an arm's checkout; what went wrong, or null. The folder of the node running this goes first on PATH: an
+ * official Node build has its npm there, so npm is found where PATH has none (the runner as invbuild under runuser), and
+ * npm's own `#!/usr/bin/env node` runs on this node. PATH's npm is the fallback.
+ */
+function npmCi(dir: string, npmDir: string): string | null {
+  const env = { ...process.env, PATH: [npmDir, process.env.PATH].filter(Boolean).join(delimiter) };
+  const ci = spawnSync("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: dir, encoding: "utf8", env });
+  if (ci.error) return `npm ci couldn't start: ${ci.error.message}`;
+  if (ci.status !== 0) return `npm ci failed: ${(ci.stderr ?? "").trim().slice(-400) || `exit ${ci.status ?? ci.signal}`}`;
+  return null;
+}
+
+/**
+ * The folder an arm runs from. "git:<ref>" becomes a detached worktree of this repository under `into`, sharing this
+ * checkout's node_modules when the lockfiles install the same dependencies (else `npm ci` there, by the npm in
+ * `npmDir` first).
+ */
+export function prepareCheckout(arm: Arm, into: string, npmDir = dirname(process.execPath)): { dir: string; cleanup: () => void } {
   if (!arm.checkout.startsWith("git:")) {
     const dir = resolve(arm.checkout);
     if (!existsSync(join(dir, "src", "cli.ts"))) throw new Error(`arm ${arm.name}: ${dir} has no src/cli.ts`);
@@ -250,13 +288,13 @@ export function prepareCheckout(arm: Arm, into: string): { dir: string; cleanup:
   const cleanup = (): void => {
     spawnSync("git", ["-C", REPO_ROOT, "worktree", "remove", "--force", dir], { encoding: "utf8" });
   };
-  if (sha256(join(dir, "package-lock.json")) === sha256(join(REPO_ROOT, "package-lock.json")) && existsSync(join(REPO_ROOT, "node_modules"))) {
+  if (sameLockfile(join(dir, "package-lock.json"), join(REPO_ROOT, "package-lock.json")) && existsSync(join(REPO_ROOT, "node_modules"))) {
     symlinkSync(join(REPO_ROOT, "node_modules"), join(dir, "node_modules"));
   } else {
-    const ci = spawnSync("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: dir, encoding: "utf8" });
-    if (ci.status !== 0) {
+    const failed = npmCi(dir, npmDir);
+    if (failed) {
       cleanup();
-      throw new Error(`arm ${arm.name}: npm ci failed: ${ci.stderr.trim().slice(-400)}`);
+      throw new Error(`arm ${arm.name}: ${failed}`);
     }
   }
   return { dir, cleanup };
