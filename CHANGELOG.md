@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.3.0
+
+The done-gate and three fixes after it. On 15 held-out Terminal-Bench 2 tasks, three samples each, DeepSeek Flash: 41/45
+against 0.2.0's 39/45, at $0.0293 a pass against $0.0326 (the difference is inside the noise at this size).
+
 - The done-gate: before a headless run that used tools ends, the task is quoted back, and its checkable requirements
   go to a new tool, `verify`, each as a command that exits 0 only if it holds. The harness runs them. The run may end
   once a `verify` made after that request, and after the last file change, passes every check (it asks three times at
