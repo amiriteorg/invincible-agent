@@ -1,0 +1,55 @@
+# Publishes the package to npm when a version tag (v1.2.3) is pushed, by trusted publishing: npm trades this job's OIDC
+# token for a short-lived one of its own, so no npm token exists anywhere. The tag must be "v" + package.json's
+# version, on a commit on main. RELEASING.md has the steps and the one-time setting on npmjs.com. Actions pinned by
+# commit, as in ci.yml; test/release-workflow.test.ts holds this file to its permissions, pins and tag check.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: Publish to npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # A required reviewer added to this environment (Settings → Environments → npm) holds each publish until approved.
+    environment: npm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # main's history too, to check that the tag's commit is on it.
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          # Trusted publishing needs npm 11.5.1 or later and Node 22.14.0 or later (docs.npmjs.com/trusted-publishers).
+          # Node 26.13.1, an LTS release and the Node 26 CI runs on, ships npm 11.20.0.
+          node-version: "26.13.1"
+          registry-url: https://registry.npmjs.org
+          # No cache in a release build.
+          package-manager-cache: false
+      - name: The tag is v + package.json's version, on a commit on main
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "$TAG" != "v$version" ]; then
+            echo "The tag $TAG isn't v$version, package.json's version." >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "The tag $TAG is on $(git rev-parse HEAD), which isn't on main." >&2
+            exit 1
+          fi
+      # The build is a step of its own, so prepare needn't run, and no dependency's install script does.
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      # With provenance, from this workflow's run. prepublishOnly builds and tests again.
+      - run: npm publish --provenance --access public
