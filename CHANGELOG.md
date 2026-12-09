@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-- Releases go to npm from GitHub Actions (`.github/workflows/release.yml`) when a `v*.*.*` tag is pushed. They use
-  npm's trusted publishing, so no npm token exists, and carry provenance. The tag must be `v` + `package.json`'s
-  version, on a commit on `main`. RELEASING.md has the steps and the one-time setting on npmjs.com.
-
 ## 0.3.0
 
 The done-gate and three fixes after it. On 15 held-out Terminal-Bench 2 tasks, three samples each, DeepSeek Flash: 41/45
@@ -54,6 +50,9 @@ against 0.2.0's 39/45, at $0.0293 a pass against $0.0326 (the difference is insi
   every mode, `auto` included, each time. A headless run refuses one once, saying what it does and to run it only if
   the task asks for it in so many words; the same command run again goes through (`bash:history` in
   `tool_errors_by`). The system prompt's caution line names it too.
+- Releases go to npm from GitHub Actions (`.github/workflows/release.yml`) when a `v*.*.*` tag is pushed. They use
+  npm's trusted publishing, so no npm token exists, and carry provenance. The tag must be `v` + `package.json`'s
+  version, on a commit on `main`. RELEASING.md has the steps and the one-time setting on npmjs.com.
 
 ## 0.2.0
 
