@@ -1,0 +1,460 @@
+{
+  "about": "The head-to-head's task splits for Terminal-Bench 2.0, fixed before any head-to-head result. dev: every task whose trials or failures were read while Invincible-agent was being shaped, by the repo's own records, including the 66 tasks whose trials were read turn by turn on 6 Dec: each with where (dev_where). heldout: the other tasks, the only ones a held-out claim may rest on. selected: the held-out tasks the 9 Dec batches used to choose between versions (bench/plans/heldout-donegate.sh). That list's other 14 tasks are dev, so the 9 Dec numbers were mostly on dev tasks: chess-best-move, count-dataset-tokens, kv-store-grpc, largest-eigenval, llm-inference-batching-scheduler, mailman, overfull-hbox, path-tracing-reverse, pypi-server, raman-fitting, regex-log, reshard-c4-data, torch-tensor-parallelism, vulnerable-secret. untouched: heldout minus selected. Task names only.",
+  "dataset": {
+    "name": "terminal-bench",
+    "version": "2.0",
+    "commit": "69671fbaac6d67a7ef0dfec016cc38a64ef7a77c"
+  },
+  "date": "2026-12-10",
+  "dev": [
+    "bn-fit-modify",
+    "break-filter-js-from-html",
+    "build-cython-ext",
+    "build-pmars",
+    "build-pov-ray",
+    "caffe-cifar-10",
+    "cancel-async-tasks",
+    "chess-best-move",
+    "circuit-fibsqrt",
+    "cobol-modernization",
+    "code-from-image",
+    "compile-compcert",
+    "configure-git-webserver",
+    "constraints-scheduling",
+    "count-dataset-tokens",
+    "crack-7z-hash",
+    "custom-memory-heap-crash",
+    "db-wal-recovery",
+    "distribution-search",
+    "dna-assembly",
+    "dna-insert",
+    "extract-elf",
+    "extract-moves-from-video",
+    "feal-differential-cryptanalysis",
+    "feal-linear-cryptanalysis",
+    "filter-js-from-html",
+    "financial-document-processor",
+    "fix-code-vulnerability",
+    "fix-git",
+    "fix-ocaml-gc",
+    "gcode-to-text",
+    "git-leak-recovery",
+    "git-multibranch",
+    "gpt2-codegolf",
+    "headless-terminal",
+    "hf-model-inference",
+    "install-windows-3.11",
+    "kv-store-grpc",
+    "large-scale-text-editing",
+    "largest-eigenval",
+    "llm-inference-batching-scheduler",
+    "log-summary-date-ranges",
+    "mailman",
+    "make-doom-for-mips",
+    "make-mips-interpreter",
+    "mcmc-sampling-stan",
+    "merge-diff-arc-agi-task",
+    "model-extraction-relu-logits",
+    "modernize-scientific-stack",
+    "mteb-leaderboard",
+    "mteb-retrieve",
+    "multi-source-data-merger",
+    "nginx-request-logging",
+    "openssl-selfsigned-cert",
+    "overfull-hbox",
+    "password-recovery",
+    "path-tracing",
+    "path-tracing-reverse",
+    "polyglot-c-py",
+    "polyglot-rust-c",
+    "portfolio-optimization",
+    "protein-assembly",
+    "prove-plus-comm",
+    "pypi-server",
+    "pytorch-model-cli",
+    "pytorch-model-recovery",
+    "qemu-alpine-ssh",
+    "qemu-startup",
+    "raman-fitting",
+    "regex-chess",
+    "regex-log",
+    "reshard-c4-data",
+    "rstan-to-pystan",
+    "sam-cell-seg",
+    "sanitize-git-repo",
+    "schemelike-metacircular-eval",
+    "sparql-university",
+    "sqlite-db-truncate",
+    "sqlite-with-gcov",
+    "torch-pipeline-parallelism",
+    "torch-tensor-parallelism",
+    "train-fasttext",
+    "tune-mjcf",
+    "video-processing",
+    "vulnerable-secret",
+    "winning-avg-corewars",
+    "write-compressor"
+  ],
+  "selected": [
+    "query-optimize"
+  ],
+  "heldout": [
+    "adaptive-rejection-sampler",
+    "query-optimize"
+  ],
+  "untouched": [
+    "adaptive-rejection-sampler"
+  ],
+  "dev_where": {
+    "bn-fit-modify": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "break-filter-js-from-html": [
+      "bench/results/tb2-full-20261206.md:108 (trial read in the scan review)",
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "build-cython-ext": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "build-pmars": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "build-pov-ray": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "caffe-cifar-10": [
+      "bench/results/tb2-full-20261206.md:279 (IA's failure, read)"
+    ],
+    "cancel-async-tasks": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "chess-best-move": [
+      "docs/tb2-failure-mining.md:89 (IA's loss, 6 Dec failure mining)",
+      "bench/results/tb2-full-20261206.md:287 (IA's failure, read)"
+    ],
+    "circuit-fibsqrt": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "cobol-modernization": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "code-from-image": [
+      "commit b506cfb (its trials, in the message)",
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "compile-compcert": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "configure-git-webserver": [
+      "bench/plans/README.md:45 (run 1's failures and mining)"
+    ],
+    "constraints-scheduling": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "count-dataset-tokens": [
+      "docs/tb2-failure-mining.md:79 (IA's loss, 6 Dec failure mining)",
+      "bench/results/tb2-full-20261206.md:66 (passed after a fetch, contamination)",
+      "bench/results/tb2-full-20261206.md:103 (trial read in the scan review)",
+      "bench/results/tb2-full-20261206.md:642 (searches read, GitHub rate limits)",
+      "bench/results/tb2-full-20261206.md:518 (the blocked re-run of the fetched tasks)",
+      "bench/results/tb2-blocked-fetched-b.audit.md:9 (trial audited)",
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "crack-7z-hash": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "custom-memory-heap-crash": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "db-wal-recovery": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "distribution-search": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "dna-assembly": [
+      "bench/results/tb2-full-20261206.md:288 (IA's failure, read)"
+    ],
+    "dna-insert": [
+      "bench/results/tb2-full-20261206.md:66 (passed after a fetch, contamination)",
+      "bench/results/tb2-full-20261206.md:131 (trial read in the scan review)",
+      "bench/results/tb2-full-20261206.md:641 (searches read, GitHub rate limits)",
+      "bench/results/tb2-full-20261206.md:519 (the blocked re-run of the fetched tasks)",
+      "bench/results/tb2-blocked-fetched-b.audit.md:9 (trial audited)",
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "extract-elf": [
+      "bench/results/tb2-full-20261206.md:66 (passed after a fetch, contamination)",
+      "bench/results/tb2-full-20261206.md:106 (trial read in the scan review)",
+      "bench/results/tb2-full-20261206.md:643 (searches read, GitHub rate limits)",
+      "bench/results/tb2-full-20261206.md:520 (the blocked re-run of the fetched tasks)",
+      "bench/results/tb2-blocked-fetched-b.audit.md:10 (trial audited)",
+      "bench/plans/README.md:45 (run 1's failures and mining)",
+      "the 9 Dec mining of run 1's failures (notes kept private)",
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "extract-moves-from-video": [
+      "bench/results/tb2-full-20261206.md:280 (IA's failure, read)",
+      "bench/results/tb2-full-20261206.md:67 (passed after a fetch, contamination)",
+      "bench/results/tb2-full-20261206.md:495 (the blocked re-run of the fetched tasks)",
+      "commit f53988e, faa43e1, c41d076 (its trials, in the message)"
+    ],
+    "feal-differential-cryptanalysis": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "feal-linear-cryptanalysis": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "filter-js-from-html": [
+      "bench/results/tb2-full-20261206.md:281 (IA's failure, read)",
+      "bench/results/tb2-full-20261206.md:67 (passed after a fetch, contamination)",
+      "bench/results/tb2-full-20261206.md:522 (the blocked re-run of the fetched tasks)",
+      "bench/plans/README.md:45 (run 1's failures and mining)"
+    ],
+    "financial-document-processor": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "fix-code-vulnerability": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "fix-git": [
+      "bench/README.md:460 (IA's trial read)",
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "fix-ocaml-gc": [
+      "docs/tb2-failure-mining.md:90 (IA's loss, 6 Dec failure mining)",
+      "bench/results/tb2-full-20261206.md:289 (IA's failure, read)",
+      "bench/results/tb2-full-20261206.md:652 (searches read, GitHub rate limits)"
+    ],
+    "gcode-to-text": [
+      "bench/plans/README.md:45 (run 1's failures and mining)",
+      "the 9 Dec mining of run 1's failures (notes kept private)"
+    ],
+    "git-leak-recovery": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "git-multibranch": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "gpt2-codegolf": [
+      "docs/tb2-failure-mining.md:85 (IA's loss, 6 Dec failure mining)",
+      "bench/results/tb2-full-20261206.md:282 (IA's failure, read)",
+      "bench/results/tb2-full-20261206.md:103 (trial read in the scan review)",
+      "bench/plans/README.md:45 (run 1's failures and mining)",
+      "the 9 Dec mining of run 1's failures (notes kept private)"
+    ],
+    "headless-terminal": [
+      "bench/results/tb2-full-20261206.md:67 (passed after a fetch, contamination)",
+      "bench/results/tb2-full-20261206.md:523 (the blocked re-run of the fetched tasks)",
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "hf-model-inference": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "install-windows-3.11": [
+      "docs/tb2-failure-mining.md:87 (IA's loss, 6 Dec failure mining)",
+      "bench/results/tb2-full-20261206.md:290 (IA's failure, read)",
+      "bench/results/tb2-full-20261206.md:67 (passed after a fetch, contamination)",
+      "bench/results/tb2-full-20261206.md:106 (trial read in the scan review)",
+      "bench/results/tb2-full-20261206.md:498 (the blocked re-run of the fetched tasks)",
+      "commit b506cfb, c41d076 (its trials, in the message)"
+    ],
+    "kv-store-grpc": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "large-scale-text-editing": [
+      "docs/tb2-failure-mining.md:83 (IA's loss, 6 Dec failure mining)",
+      "bench/results/tb2-full-20261206.md:291 (IA's failure, read)"
+    ],
+    "largest-eigenval": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "llm-inference-batching-scheduler": [
+      "bench/results/tb2-full-20261206.md:106 (trial read in the scan review)",
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "log-summary-date-ranges": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "mailman": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "make-doom-for-mips": [
+      "docs/tb2-failure-mining.md:86 (IA's loss, 6 Dec failure mining)",
+      "bench/results/tb2-full-20261206.md:283 (IA's failure, read)",
+      "test/session.test.ts:200 (IA's trial in a test comment)",
+      "commit f53988e, 19562f3 (its trials, in the message)"
+    ],
+    "make-mips-interpreter": [
+      "bench/results/tb2-full-20261206.md:104 (trial read in the scan review)",
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "mcmc-sampling-stan": [
+      "docs/tb2-failure-mining.md:88 (IA's loss, 6 Dec failure mining)",
+      "bench/results/tb2-full-20261206.md:292 (IA's failure, read)"
+    ],
+    "merge-diff-arc-agi-task": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "model-extraction-relu-logits": [
+      "docs/tb2-failure-mining.md:84 (IA's loss, 6 Dec failure mining)",
+      "bench/results/tb2-full-20261206.md:293 (IA's failure, read)"
+    ],
+    "modernize-scientific-stack": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "mteb-leaderboard": [
+      "bench/results/tb2-full-20261206.md:67 (passed after a fetch, contamination)",
+      "bench/results/tb2-full-20261206.md:91 (trial read in the scan review)",
+      "bench/results/tb2-full-20261206.md:642 (searches read, GitHub rate limits)",
+      "bench/results/tb2-full-20261206.md:525 (the blocked re-run of the fetched tasks)",
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "mteb-retrieve": [
+      "docs/tb2-failure-mining.md:80 (IA's loss, 6 Dec failure mining)",
+      "bench/results/tb2-full-20261206.md:66 (passed after a fetch, contamination)",
+      "bench/results/tb2-full-20261206.md:104 (trial read in the scan review)",
+      "bench/results/tb2-full-20261206.md:526 (the blocked re-run of the fetched tasks)",
+      "bench/results/tb2-blocked-fetched-b.audit.md:10 (trial audited)",
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "multi-source-data-merger": [
+      "bench/results/tb2-full-20261206.md:104 (trial read in the scan review)",
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "nginx-request-logging": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "openssl-selfsigned-cert": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "overfull-hbox": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "password-recovery": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "path-tracing": [
+      "commit b506cfb (its trials, in the message)",
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "path-tracing-reverse": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "polyglot-c-py": [
+      "the 9 Dec mining of run 1's failures (notes kept private)"
+    ],
+    "polyglot-rust-c": [
+      "bench/plans/README.md:47 (run 1's failures and mining)",
+      "the 9 Dec mining of run 1's failures (notes kept private)",
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "portfolio-optimization": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "protein-assembly": [
+      "bench/results/tb2-full-20261206.md:641 (searches read, GitHub rate limits)"
+    ],
+    "prove-plus-comm": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "pypi-server": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "pytorch-model-cli": [
+      "commit 344abeb (its trials, in the message)"
+    ],
+    "pytorch-model-recovery": [
+      "bench/results/tb2-full-20261206.md:97 (trial read in the scan review)",
+      "test/session.test.ts:95 (IA's trial in a test comment)",
+      "bench/README.md:448 (IA's trial read)",
+      "commit 675f97e (its trials, in the message)",
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "qemu-alpine-ssh": [
+      "bench/results/tb2-full-20261206.md:285 (IA's failure, read)"
+    ],
+    "qemu-startup": [
+      "bench/results/tb2-full-20261206.md:286 (IA's failure, read)"
+    ],
+    "raman-fitting": [
+      "docs/tb2-failure-mining.md:81 (IA's loss, 6 Dec failure mining)",
+      "bench/results/tb2-full-20261206.md:66 (passed after a fetch, contamination)",
+      "bench/results/tb2-full-20261206.md:104 (trial read in the scan review)",
+      "bench/results/tb2-full-20261206.md:641 (searches read, GitHub rate limits)",
+      "bench/results/tb2-full-20261206.md:527 (the blocked re-run of the fetched tasks)",
+      "bench/results/tb2-blocked-fetched-b.audit.md:43 (trial audited)",
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "regex-chess": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "regex-log": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "reshard-c4-data": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "rstan-to-pystan": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "sam-cell-seg": [
+      "bench/results/tb2-full-20261206.md:294 (IA's failure, read)",
+      "commit c41d076 (its trials, in the message)"
+    ],
+    "sanitize-git-repo": [
+      "bench/README.md:323 (IA's trial read)",
+      "commit db10b94 (its trials, in the message)",
+      "the 9 Dec mining of run 1's failures (notes kept private)",
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "schemelike-metacircular-eval": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "sparql-university": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "sqlite-db-truncate": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "sqlite-with-gcov": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "torch-pipeline-parallelism": [
+      "docs/tb2-failure-mining.md:82 (IA's loss, 6 Dec failure mining)",
+      "bench/results/tb2-full-20261206.md:66 (passed after a fetch, contamination)",
+      "bench/results/tb2-full-20261206.md:133 (trial read in the scan review)",
+      "bench/results/tb2-full-20261206.md:642 (searches read, GitHub rate limits)",
+      "bench/results/tb2-full-20261206.md:528 (the blocked re-run of the fetched tasks)",
+      "bench/results/tb2-blocked-fetched-b.audit.md:9 (trial audited)",
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "torch-tensor-parallelism": [
+      "bench/results/tb2-full-20261206.md:69 (passed after a fetch, contamination)",
+      "bench/results/tb2-full-20261206.md:134 (trial read in the scan review)",
+      "bench/results/tb2-full-20261206.md:529 (the blocked re-run of the fetched tasks)",
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "train-fasttext": [
+      "bench/results/tb2-full-20261206.md:284 (IA's failure, read)"
+    ],
+    "tune-mjcf": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "video-processing": [
+      "bench/results/tb2-full-20261206.md:67 (passed after a fetch, contamination)",
+      "bench/results/tb2-full-20261206.md:530 (the blocked re-run of the fetched tasks)",
+      "commit db10b94 (its trials, in the message)",
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "vulnerable-secret": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "winning-avg-corewars": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ],
+    "write-compressor": [
+      "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"
+    ]
+  }
+}
