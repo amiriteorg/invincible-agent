@@ -460,6 +460,22 @@ How the rig runs it:
 First run, `fix-git`, `deepseek-flash`, agent 0.1.0 at `efcc90a`: passed in 9 turns, 54,797 input
 tokens (47,744 cached), 1,881 output, $0.0023; its own cost figure equals the rig's.
 
+**Invincible-agent's own read-out of a job:** `python3 -I bench/ia_readout.py jobs/<job> [jobs/<job> ...] [--json]`.
+It reads each trial's `final` line beside the verifier's reward; the rig's summary doesn't read these fields. It
+writes nothing, and it uses the standard library alone.
+- **Per trial:**
+  - the verdict: pass (reward 1), fail, or error (no reward);
+  - the status and turns;
+  - the done-gate's last `verify` (`final.checks`: passed, failed, unchecked, and whether it came after the last
+    change);
+  - `tool_errors_by`, `files_not_parsing`, and the counters `gate_rounds` and `verify_calls`.
+- **Per job:**
+  - the gate's last verify against the verdict, with the trials whose gate passed while the verifier failed, and
+    the reverse;
+  - the endings;
+  - the counters' totals;
+  - the tool errors by kind.
+
 ## SWE-bench Verified
 
 The rig's second benchmark: 500 real GitHub issues from 12 Python projects, each checked by people
