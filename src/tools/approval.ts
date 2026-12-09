@@ -565,12 +565,34 @@ export interface Destruction {
   what: string;
   /** Past the session's folder: a remote's history, a path outside the folder (or the folder itself), a disk, the machine. */
   beyond: boolean;
+  /**
+   * The repository's own history rewritten or pruned (filter-branch, reflog expire, gc --prune=now, …): once old commits
+   * are pruned they can't be got back. Asked about in every ACP mode; refused once in a run with no one to ask.
+   */
+  history?: true;
 }
 
 /** What a git command destroys that can't be got back, or null: in the session's own tree, but for a remote's history. */
 function gitDanger([sub, ...args]: readonly string[]): Destruction | null {
   const tree = (what: string): Destruction => ({ what, beyond: false });
+  const history = (what: string): Destruction => ({ what, beyond: false, history: true });
+  const dryRun = hasFlag(args, "n", "--dry-run");
   switch (sub) {
+    case "filter-branch":
+      return history("git filter-branch");
+    case "filter-repo":
+      return args.includes("--dry-run") ? null : history("git filter-repo");
+    case "reflog":
+      return (args[0] === "expire" || args[0] === "delete") && !dryRun ? history(`git reflog ${args[0]}`) : null;
+    case "gc": {
+      // Unreachable objects pruned now, not after the usual two weeks.
+      const prune = args.find((a) => a === "--prune=now" || a === "--prune=all");
+      return prune ? history(`git gc ${prune}`) : null;
+    }
+    case "prune":
+      return dryRun ? null : history("git prune");
+    case "update-ref":
+      return hasFlag(args, "d") ? history("git update-ref -d") : null;
     case "reset":
       return args.includes("--hard") ? tree("git reset --hard") : null;
     case "clean":

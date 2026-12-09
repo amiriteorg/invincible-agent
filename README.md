@@ -361,7 +361,10 @@ client can't be asked. `auto` asks only before those that reach past the session
   command (`{}` in `find -exec` is a path under find's starting points);
 - a file outside the folder removed or written: `rm` (a plain `rm` inside the folder isn't destructive), `dd of=`;
 - a disk written or wiped, or the machine stopped: `dd` to a device, `mkfs`, `shred`, `wipefs`, `fdisk`, `parted`,
-  `shutdown`, `reboot`, `systemctl reboot`, `poweroff`, `halt`, `kexec`, `suspend` or `hibernate`, `init 0` or `6`.
+  `shutdown`, `reboot`, `systemctl reboot`, `poweroff`, `halt`, `kexec`, `suspend` or `hibernate`, `init 0` or `6`;
+- the repository's own history rewritten or pruned, though in the folder: `git filter-branch`, `git filter-repo`,
+  `git reflog expire` or `delete`, `git gc --prune=now` or `--prune=all`, `git prune`, `git update-ref -d` (not a dry
+  run). Old commits stay recoverable until they are pruned, and then they are gone.
 
 Other writes outside the folder (`mv`, `cp`, a redirection) aren't counted as destructive.
 
@@ -370,7 +373,10 @@ In the folder, `auto` runs destructive commands without asking: `rm -r` and `fin
 `accept-edits` and `ask` ask before all of them. They are found inside `sudo`, `xargs`, `sh -c`, `eval` and
 `find -exec` too. Each one run, asked about or not, leaves a line in the record: a `notice` of kind `destructive`,
 shown in ACP as a thought ("Destructive (rm -r, in the working folder): rm -rf build"). Headless runs have nobody to
-ask, so they run all of them, each with its notice; a block rule (below) can refuse them there. A session's mode is
+ask, so they run all of them, each with its notice; a block rule (below) can refuse them there. A command that
+rewrites or prunes git history is refused once there, though: the model is told what it does, and to run it only if the
+task asks for it in so many words, and the same command run again goes through (counted in `tool_errors_by` as
+`bash:history`). A session's mode is
 set by `--mode`, by `_meta.mode` on `session/new`, or by `session/set_mode`. A file tool reaching
 outside the session's folder always asks, unless `--allow-outside`. Images attached to a prompt (`promptCapabilities.image`, offered where the model is shown images) reach the model
 before the prompt's text, within the read tool's formats and limits (PNG, JPEG, GIF or WebP; 3.75 MB; 2576 pixels a

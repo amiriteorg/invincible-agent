@@ -617,7 +617,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       // one. Each time: no "allow all" covers them, and with no client to ask, they don't run. A commit or a push that
       // would send out what looks like a credential (secret) is asked about the same way, in every mode.
       const destructive = kind === "command" || kind === "secret" ? request.destructive : undefined;
-      const danger = destructive && (s.mode !== "auto" || destructive.beyond) ? destructive : undefined;
+      const danger = destructive && (s.mode !== "auto" || destructive.beyond || destructive.history) ? destructive : undefined;
       const eachTime = danger !== undefined || kind === "secret";
       if (!eachTime) {
         if (kind === "outside") {
@@ -636,7 +636,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
             sessionId: s.id,
             toolCall: {
               toolCallId: request.toolCallId,
-              title: danger ? `${request.title} (destructive: ${danger.what}${danger.beyond ? ", past the session's folder" : ""})` : request.title,
+              title: danger ? `${request.title} (destructive: ${danger.what}${danger.beyond ? ", past the session's folder" : danger.history ? ", the repository's history" : ""})` : request.title,
               kind: request.toolKind,
               status: "pending",
               rawInput: request.rawInput,

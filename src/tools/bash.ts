@@ -112,6 +112,10 @@ function commandFailure(result: CommandResult): string {
   return "exit";
 }
 
+/** What a headless run says the first time a command would rewrite or prune the repository's git history. */
+export const historyRefusal = (what: string): string =>
+  `Refused, this once: ${what} rewrites or prunes the repository's git history, which can't be got back once old commits are pruned. Do that only if the task asks for it in so many words: if it does, run the same command again, and it will run. Otherwise leave the history as it is.`;
+
 export function bashTools(options: BashToolOptions = {}): Tool[] {
   const defaultTimeoutS = options.defaultTimeoutS ?? 120;
   const maxTimeoutS = Math.max(defaultTimeoutS, options.maxTimeoutS ?? 3600);
@@ -228,6 +232,12 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
       // destroys what can't be got back: ACP asks first, in auto only when it reaches past the session's folder.
       const readOnly = readsOnly(command) && (ctx.allowOutside || insideRoot(command, ctx.shell.cwd, ctx.root));
       const danger = destructive(command, ctx.shell.cwd, ctx.root);
+      // The repository's history rewritten or pruned, with no one to ask: refused once with the reason, and run when the
+      // same command comes again, so it runs only when the model means it.
+      if (danger?.history && ctx.interactive === false && !ctx.state.historyRefused.has(command)) {
+        ctx.state.historyRefused.add(command);
+        return fail(historyRefusal(danger.what), { errorKind: "history" });
+      }
       // A commit or a push that would send out what looks like a credential: asked about each time (ACP), refused
       // where there is no one to ask (headless). The one question about this command.
       const secrets = ctx.findSecrets ? await goingOut(command, ctx.shell.cwd, ctx.root, ctx.findSecrets, ctx.signal) : null;

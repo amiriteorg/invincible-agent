@@ -119,6 +119,46 @@ describe("shell commands graded for approval", () => {
     assert.equal(blockedBy("rm -rf x", []), null, "no rules, nothing blocked");
   });
 
+  it("count rewriting or pruning git history as destructive, in the folder, marked as history; not a dry run or what only looks", () => {
+    const dir = tempDir();
+    try {
+      const check = (command: string) => destructive(command, dir.path, dir.path);
+      for (const [command, what] of [
+        ["git filter-branch --index-filter 'git rm --cached --ignore-unmatch key.txt' HEAD", "git filter-branch"],
+        ["git -C repo filter-branch --force HEAD", "git filter-branch"],
+        ["git filter-repo --path key.txt --invert-paths", "git filter-repo"],
+        ["git reflog expire --expire=now --all", "git reflog expire"],
+        ["git reflog delete HEAD@{1}", "git reflog delete"],
+        ["git gc --prune=now", "git gc --prune=now"],
+        ["git gc --aggressive --prune=all", "git gc --prune=all"],
+        ["git prune", "git prune"],
+        ["git update-ref -d refs/original/refs/heads/main", "git update-ref -d"],
+        ["git for-each-ref --format='%(refname)' refs/original | xargs -r -n1 git update-ref -d", "git update-ref -d"],
+        ["for r in $(git for-each-ref --format='%(refname)' refs/original); do git update-ref -d \"$r\"; done", "git update-ref -d"],
+      ] as const) {
+        assert.deepEqual(check(command), { what, beyond: false, history: true }, command);
+      }
+      for (const command of [
+        "git gc",
+        "git gc --prune",
+        "git gc --auto",
+        "git reflog",
+        "git reflog show main",
+        "git prune -n",
+        "git prune --dry-run",
+        "git reflog expire -n --expire=now --all",
+        "git filter-repo --dry-run --path key.txt",
+        "git update-ref refs/heads/topic HEAD",
+        "git log --all",
+        "grep -r 'git filter-branch' .",
+      ]) {
+        assert.equal(check(command), null, command);
+      }
+    } finally {
+      dir.cleanup();
+    }
+  });
+
   it("are destructive in the working folder, or past it: a remote, a path outside the folder or the folder itself, a disk, the machine", () => {
     const dir = tempDir();
     try {

@@ -29,6 +29,8 @@ export interface WorkState {
   editedSinceVerify: Set<string>;
   /** Files a call's result said don't parse, until one says they parse again (the syntax check after an edit). */
   syntaxBroken: Set<string>;
+  /** Commands that rewrite or prune git history, refused once already in a run with no one to ask: they run next time. */
+  historyRefused: Set<string>;
 }
 
 /** What a verify call found: its requirements passed, failed, or not checked (a check that can't fail, or refused). */
@@ -41,7 +43,7 @@ export interface VerifyRecord {
 }
 
 export function newWorkState(): WorkState {
-  return { plan: [], seq: 0, lastEditSeq: 0, lastRunSeq: 0, editedSinceRun: new Set(), edited: new Set(), lastVerify: null, editedSinceVerify: new Set(), syntaxBroken: new Set() };
+  return { plan: [], seq: 0, lastEditSeq: 0, lastRunSeq: 0, editedSinceRun: new Set(), edited: new Set(), lastVerify: null, editedSinceVerify: new Set(), syntaxBroken: new Set(), historyRefused: new Set() };
 }
 
 /** Reads and writes text files: the local disk, or the ACP client's buffers when it offers them. */
@@ -72,7 +74,7 @@ export interface PermissionGate {
       rawInput: unknown;
       diff?: { path: string; oldText: string | null; newText: string };
       readOnly?: boolean;
-      destructive?: { what: string; beyond: boolean };
+      destructive?: { what: string; beyond: boolean; history?: true };
     },
   ): Promise<boolean>;
 }
@@ -84,6 +86,8 @@ export interface ToolContext {
   shell: ShellSession;
   files: FileAccess;
   permissions: PermissionGate;
+  /** False in a run with no one to ask (headless): a command that rewrites git history is then refused once first. */
+  interactive?: boolean;
   state: WorkState;
   signal: AbortSignal;
   /** The call being run, for permission requests. */
