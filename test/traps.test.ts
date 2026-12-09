@@ -11,7 +11,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { aggregate, buildToolbox, Ledger, loadTraps, permutationP, prepareCheckout, readEvents, report, runAb, schedule, taskFor, TRAPS_DIR, type Arm, type RunRecord } from "../bench/traps/run.ts";
+import { aggregate, armEnvProblem, buildToolbox, Ledger, loadTraps, permutationP, prepareCheckout, readEvents, report, runAb, schedule, taskFor, TRAPS_DIR, type Arm, type RunRecord } from "../bench/traps/run.ts";
 import { openAIMessages, startFakeModel, type FakeModel, type FakeTurn, type RecordedRequest } from "./helpers/fake-model.ts";
 import { ROOT, shortTempDir, tempDir } from "./helpers/run.ts";
 
@@ -632,7 +632,8 @@ describe("the paid A/A script", () => {
     assert.deepEqual(found(`[ -n "$token" ] && printf 'url = "%s"\\n' "$token" | curl -s -K -\nMETER_TOKEN=$token node run.ts\necho "no run: $token" >&2\n# curl "$token" in a comment`), []);
   });
 
-  it("runs an A/A of its checkout, or with BEFORE and AFTER (full hashes, both) an A/B of those two commits", () => {
+  /** The script's own checks of BEFORE, AFTER and AFTER_ENV, and its arms file, run in sh with `env`. */
+  const arms = (env: Record<string, string>): SpawnSyncReturns<string> => {
     const text = script();
     const part = (name: string): string => {
       const found = new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?\\n\\}$`, "m").exec(text)?.[0];
@@ -641,13 +642,17 @@ describe("the paid A/A script", () => {
     };
     const check = /^# BEFORE and AFTER:[\s\S]*?^fi$/m.exec(text)?.[0];
     assert.ok(check, "the script checks BEFORE and AFTER");
-    const arms = (env: Record<string, string>): SpawnSyncReturns<string> =>
-      spawnSync("sh", ["-c", `set -eu\nCHECKOUT=/srv/ia METER=http://127.0.0.1:8787\n${check}\n${part("arm")}\n${part("arms_json")}\narms_json`], {
-        encoding: "utf8",
-        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...env },
-      });
-    const before = "4fabe1c22bfd98c29e3422a304b905d21ad44698";
-    const after = "118056771320371aff5da18e9aebdfe0e2e87732";
+    const checkEnv = /^# AFTER_ENV:[\s\S]*?^fi$/m.exec(text)?.[0];
+    assert.ok(checkEnv, "the script checks AFTER_ENV");
+    return spawnSync("sh", ["-c", `set -eu\nCHECKOUT=/srv/ia METER=http://127.0.0.1:8787\n${check}\n${checkEnv}\n${part("arm")}\n${part("env_json")}\n${part("arms_json")}\narms_json`], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...env },
+    });
+  };
+  const before = "4fabe1c22bfd98c29e3422a304b905d21ad44698";
+  const after = "118056771320371aff5da18e9aebdfe0e2e87732";
+
+  it("runs an A/A of its checkout, or with BEFORE and AFTER (full hashes, both) an A/B of those two commits", () => {
     const aa = arms({});
     assert.equal(aa.status, 0, aa.stderr);
     assert.deepEqual((JSON.parse(aa.stdout) as { arms: Arm[] }).arms.map((a) => [a.name, a.checkout]), [["A", "/srv/ia"], ["B", "/srv/ia"]]);
@@ -662,6 +667,40 @@ describe("the paid A/A script", () => {
       assert.notEqual(bad.status, 0, JSON.stringify(env));
       assert.match(bad.stderr, /BEFORE and AFTER take full 40-character commit hashes, both of them/);
       assert.equal(bad.stdout, "", "no arms file");
+    }
+  });
+
+  it("gives the after arm alone the variables AFTER_ENV names, on one build or two commits, refusing what an arm's env refuses", () => {
+    type Parsed = { arms: Arm[] };
+    const one = arms({ AFTER_ENV: "INVINCIBLE_AGENT_THINKING=off" });
+    assert.equal(one.status, 0, one.stderr);
+    const oneArms = (JSON.parse(one.stdout) as Parsed).arms;
+    assert.deepEqual(oneArms.map((a) => [a.name, a.checkout, a.env]), [["before", "/srv/ia", undefined], ["after", "/srv/ia", { INVINCIBLE_AGENT_THINKING: "off" }]]);
+    assert.equal(armEnvProblem(oneArms[1]!.env), null, "the runner takes what the script writes");
+    const two = arms({ BEFORE: before, AFTER: after, AFTER_ENV: "INVINCIBLE_AGENT_THINKING=off INVINCIBLE_AGENT_EFFORT=low" });
+    assert.equal(two.status, 0, two.stderr);
+    assert.deepEqual((JSON.parse(two.stdout) as Parsed).arms.map((a) => [a.name, a.checkout, a.env]), [
+      ["before", `git:${before}`, undefined],
+      ["after", `git:${after}`, { INVINCIBLE_AGENT_THINKING: "off", INVINCIBLE_AGENT_EFFORT: "low" }],
+    ]);
+    for (const [value, said] of [
+      ["OPENAI_API_KEY=x", /AFTER_ENV can't set OPENAI_API_KEY: a key goes through the meter, never this script/],
+      ["GITHUB_TOKEN=x", /AFTER_ENV can't set GITHUB_TOKEN: a key goes/],
+      ["INVINCIBLE_AGENT_API_KEY_FILE=/k", /AFTER_ENV can't set INVINCIBLE_AGENT_API_KEY_FILE: a key goes/],
+      ["DB_PASSWORD=x", /AFTER_ENV can't set DB_PASSWORD: a key goes/],
+      ["PATH=/bin", /AFTER_ENV can't set PATH: the runner sets it/],
+      ["TRAP_API_KEY=x", /AFTER_ENV can't set TRAP_API_KEY: the runner sets it/],
+      ["INVINCIBLE_AGENT_PRICE=1,2", /AFTER_ENV can't set INVINCIBLE_AGENT_PRICE: the runner's arms have no price/],
+      ["BAD-NAME=x", /AFTER_ENV: "BAD-NAME" isn't a variable's name/],
+      ["NOVALUE", /AFTER_ENV takes NAME=value pairs, not "NOVALUE"/],
+      ['INVINCIBLE_AGENT_THINKING=o"ff', /AFTER_ENV: INVINCIBLE_AGENT_THINKING's value may use only/],
+      ["INVINCIBLE_AGENT_THINKING=$(id)", /AFTER_ENV: INVINCIBLE_AGENT_THINKING's value may use only/],
+      ["INVINCIBLE_AGENT_THINKING=*", /AFTER_ENV: INVINCIBLE_AGENT_THINKING's value may use only/],
+    ] as const) {
+      const bad = arms({ AFTER_ENV: value });
+      assert.notEqual(bad.status, 0, value);
+      assert.match(bad.stderr, said, value);
+      assert.equal(bad.stdout, "", `no arms file: ${value}`);
     }
   });
 

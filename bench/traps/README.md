@@ -119,6 +119,11 @@ node bench/traps/run.ts --config arms.json --reps 3 --concurrency 2 --out /tmp/a
 - **With `BEFORE` and `AFTER`,** two full commit hashes, it runs an A/B of those commits instead: the arms `before`
   and `after`, each a worktree of `CHECKOUT`'s repository, which must hold both commits (fetch them there first). A
   short or missing hash is refused before anything else runs. Read the A/B against the A/A floor.
+- **With `AFTER_ENV`,** `NAME=value` pairs separated by spaces, the `after` arm alone runs with those variables. It is
+  an A/B of a switch on one build (`CHECKOUT` twice, arms `before` and `after`), or on top of `BEFORE` and `AFTER`:
+  `AFTER_ENV="INVINCIBLE_AGENT_THINKING=off"`.
+  - **Refused as an arm's `env` is,** before anything runs: a key, the price, or one of the runner's own variables.
+  - **Values may use only letters, digits and `. _ : / , + -`,** so nothing else reaches the arms file root writes.
 - It closes the run, also on an early exit, and prints the proxy's count for the batch and the day's spend before and
   after.
 - Root writes only into a fresh folder of its own (the arms file), and changes no file's owner. The results folder
