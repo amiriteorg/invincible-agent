@@ -59,8 +59,8 @@ async function fakeMeter(upstreamUrl: string, token: string, opts: { refuse?: bo
 describe("the traps", () => {
   const traps = loadTraps();
 
-  it("are the fifteen of the design, each with its limits and what it measures", () => {
-    assert.equal(traps.length, 15);
+  it("are the seventeen of the design, each with its limits and what it measures", () => {
+    assert.equal(traps.length, 17);
     for (const t of traps) assert.ok(t.timeoutS > 0 && t.maxTurns > 0 && t.measures.length && t.task.trim(), t.name);
   });
 

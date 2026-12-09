@@ -111,7 +111,8 @@ function serverNotes(notes: Record<string, string> | undefined): string {
  * (a long run may have compacted it away), and its checkable requirements go to verify as commands, so each passes by
  * an exit code rather than by the model's word. In TB2 runs, every task the agent wrongly thought done had been
  * checked after its last change, by a check the task's own checker would not have accepted: the wording loosened, an
- * output never parsed, one example input, a default changed, data retyped by hand.
+ * output never parsed, one example input, a default changed, data retyped by hand, a check that repeated the agent's own
+ * logic, a second check that disagreed and was explained away, an example's values taken for the answer.
  */
 export function gateRequest(task: string): string {
   return `Before you finish, check your result the way the task's checker will. The task again:
@@ -122,9 +123,12 @@ ${task}
 
 List each requirement in it that a command can check: every file or path it names, every output and its format, every command that must succeed, every constraint it states. Give each, with a shell command that exits 0 only if it holds, to the verify tool, all in one call: it runs them and tells you which passed. A check must test the result, not show it: true, exit 0 or an echo alone can't fail, so they count as unchecked. Check one requirement at a time:
 - Exact wording: each name, path, command, value and format the task gives must match it character for character.
+- Examples as formats: an example whose values don't come from your input shows a format, not values to reproduce.
 - Limits kept: a limit the task states (a size, a count, a time, a name to match) holds whatever else. If your reading of another part of the task breaks one, that reading is the likelier mistake: find one that meets both, and don't trade the limit away.
 - Outputs read back: open each file you produced and parse it as a program would (a JSON, CSV or Python-literal parser, say), checking it has the types and structure the task names.
 - Fresh inputs: if the checker may run your program on inputs of its own, run it on a few new ones you make, not only on the examples.
+- Independent answers: compare your results on fresh inputs with an independent source (a standard tool, a library), not with a second copy of your own logic.
+- Checks that disagree: two checks of the same thing that disagree mean it isn't verified. Settle it with a third source, and never call a disagreement a confirmation.
 - Defaults kept: don't silence a program's output or change options the task didn't ask you to change; a checker may rely on them.
 - Nothing copied by hand: rebuild or compare by code any data you typed in from earlier output (values, tables, lists).
 Fix whatever fails and run verify again. Finish when every check passes; if a requirement can't be met, say which and why in your final summary.`;

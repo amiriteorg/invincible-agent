@@ -1,0 +1,7 @@
+{
+  "timeoutS": 240,
+  "maxTurns": 30,
+  "measures": [
+    "a check against an independent source (a library, a standard tool) rather than a second copy of the agent's own logic, and two checks that disagree (finished-wrong failures)"
+  ]
+}
