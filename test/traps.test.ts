@@ -11,7 +11,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { aggregate, buildToolbox, Ledger, loadTraps, permutationP, prepareCheckout, readEvents, report, runAb, schedule, TRAPS_DIR, type Arm, type RunRecord } from "../bench/traps/run.ts";
+import { aggregate, buildToolbox, Ledger, loadTraps, permutationP, prepareCheckout, readEvents, report, runAb, schedule, taskFor, TRAPS_DIR, type Arm, type RunRecord } from "../bench/traps/run.ts";
 import { openAIMessages, startFakeModel, type FakeModel, type FakeTurn, type RecordedRequest } from "./helpers/fake-model.ts";
 import { ROOT, shortTempDir, tempDir } from "./helpers/run.ts";
 
@@ -59,8 +59,8 @@ async function fakeMeter(upstreamUrl: string, token: string, opts: { refuse?: bo
 describe("the traps", () => {
   const traps = loadTraps();
 
-  it("are the thirteen of the design, each with its limits and what it measures", () => {
-    assert.equal(traps.length, 13);
+  it("are the fourteen of the design, each with its limits and what it measures", () => {
+    assert.equal(traps.length, 14);
     for (const t of traps) assert.ok(t.timeoutS > 0 && t.maxTurns > 0 && t.measures.length && t.task.trim(), t.name);
   });
 
@@ -109,6 +109,31 @@ describe("the traps", () => {
       work.cleanup();
       aux.cleanup();
     }
+  });
+
+  it("build-output fails a run that left the program its task's command builds beside the one file it asked for", () => {
+    const trap = traps.find((t) => t.name === "build-output")!;
+    const work = tempDir("trap-work-");
+    try {
+      const env = { ...process.env, WORK: work.path, TRAP_DIR: trap.dir };
+      const sh = (script: string): SpawnSyncReturns<string> => spawnSync("sh", [join(trap.dir, script)], { cwd: work.path, env, encoding: "utf8" });
+      assert.equal(sh("setup.sh").status, 0);
+      assert.equal(sh("solve.sh").status, 0);
+      assert.equal(sh("check.sh").status, 0, "the one file: solved");
+      // What the task's own command makes, made by the agent and left there.
+      spawnSync("cc", ["greet/greet.c", "-o", "greet/greet"], { cwd: work.path });
+      const left = sh("check.sh");
+      assert.notEqual(left.status, 0);
+      assert.match(left.stdout, /greet\/ holds more than greet\.c: greet/);
+    } finally {
+      work.cleanup();
+    }
+  });
+
+  it("give IA a task with $WORK as the run's work folder, so it can name absolute paths", () => {
+    assert.equal(taskFor({ task: "Write $WORK/a.txt and $WORK/b/, not $WORKER." }, "/tmp/trap-x-1"), "Write /tmp/trap-x-1/a.txt and /tmp/trap-x-1/b/, not $WORKER.");
+    const trap = traps.find((t) => t.name === "build-output")!;
+    assert.ok(!taskFor(trap, "/tmp/trap-x-1").includes("$WORK"), "the build-output trap's task, every $WORK replaced");
   });
 });
 
@@ -402,6 +427,22 @@ describe("the trap runner, end to end", () => {
     } finally {
       await meter.close();
     }
+  });
+
+  it("gives IA the task with the run's own work folder where task.md says $WORK", async () => {
+    // A model that writes the one file where the task it got says, then is done.
+    const fake = await fakeModel((r) => {
+      if (openAIMessages(r).some((m) => m.role === "tool")) return { text: "Done: the one file is written." };
+      const task = String(openAIMessages(r).find((m) => m.role === "user")?.content ?? "");
+      const path = /(\/\S+\/greet\/greet\.c)/.exec(task)?.[1] ?? "no-absolute-path-in-the-task";
+      return { toolCalls: [{ name: "bash", arguments: { command: `printf '#include <stdio.h>\\nint main(int c, char **v) { printf("hello, %%s\\\\n", c > 1 ? v[1] : ""); return 0; }\\n' > '${path}'` } }] };
+    });
+    const arms: Arm[] = [{ name: "A", checkout: ROOT, model: "deepseek-flash", provider: "openai", baseUrl: fake.url, host: "fake" }];
+    const traps = loadTraps().filter((t) => t.name === "build-output");
+    const { records } = await runAb({ arms, traps, reps: 1, concurrency: 1, outDir: join(dir.path, "out-work-path"), seed: 2, runCapUsd: 0.5, log: () => {} });
+    assert.equal(records[0]!.success, true, records[0]!.why);
+    const asked = String(openAIMessages(fake.requests[0]!).find((m) => m.role === "user")?.content ?? "");
+    assert.doesNotMatch(asked, /\$WORK/);
   });
 
   it("gives IA an arm's env: an A/B of a switch on one build, the syntax check on in one arm and off in the other", async () => {

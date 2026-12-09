@@ -34,6 +34,9 @@
   (401, 403) is sent once more if the file holds another key by then. A file that gives no key fails that request,
   naming the file, never what it holds. ACP's `authenticate` counts the file while it holds a key. Commands can read
   the file: use it for a key whose loss is bounded, such as a metering proxy's run token.
+- The end-of-run note no longer names, as missing, a path that a command the task shows writes (after `-o`, `--output`
+  or `>`): that command makes it. Told to make a build's output, a model left a file the task hadn't asked for. The
+  note now says to write what the task asks for and to leave a build's output to the task's own commands.
 
 ## 0.2.0
 

@@ -9,7 +9,7 @@ import { REQUEST_KEPT_CHARS } from "../src/agent/context.ts";
 import { newCounters } from "../src/agent/events.ts";
 import { systemPrompt } from "../src/agent/prompt.ts";
 import { AgentSession, type SessionSnapshot } from "../src/agent/session.ts";
-import { namedPaths } from "../src/agent/task-paths.ts";
+import { missingPaths, namedPaths } from "../src/agent/task-paths.ts";
 import { cgroupCpuLimit } from "../src/util/cpus.ts";
 import { ProviderError, type ModelRequest, type ModelResponse, type Provider } from "../src/providers/types.ts";
 import { defaultTools } from "../src/tools/index.ts";
@@ -217,6 +217,15 @@ describe("paths a task names", () => {
       ["/app/move.txt", "/app/board.png", "/tmp/work"],
     );
   });
+
+  it("leave out, as missing, the outputs of the commands the task shows (-o, --output, a redirection): those commands make them", () => {
+    const exists = (p: string) => p === "/app";
+    const task =
+      "Write /app/x/main.c so that I can run `gcc /app/x/main.c -o /app/x/prog && /app/x/prog 3`, and save your notes to /app/x/notes.txt. " +
+      "Also `cc -o/app/x/prog2 /app/x/main.c`, `tool --output=/app/x/report.json`, `tool --output /app/x/r2.json`, `cmd > /app/x/out.txt`, `cmd >>/app/x/all.txt`.";
+    assert.deepEqual(missingPaths(task, exists), ["/app/x/main.c", "/app/x/notes.txt"]);
+    assert.deepEqual(missingPaths("Write the result to /app/out.txt.", exists), ["/app/out.txt"], "an output the task asks for is still named");
+  });
 });
 
 const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -228,7 +237,7 @@ describe("the end of a run", () => {
     const s = session(provider);
     await s.run(`Put the moves in ${out}.`, { timeoutMs: 2 * 60_000 });
     const note = /\[turn [^\]]*\]$/.exec(String(s.messages.find((m) => m.role === "tool")?.content))?.[0] ?? "";
-    assert.match(note, new RegExp(`little budget is left; .*soon\\. The task names ${escape(out)}, which doesn't exist yet: if it's an output, write your best result to it now\\.\\]$`));
+    assert.match(note, new RegExp(`little budget is left; .*soon\\. The task names ${escape(out)}, which doesn't exist yet: if it's an output the task asks you to write, not one its own commands make, write your best result to it now\\.\\]$`));
   });
 
   it("names, before the final check, the paths the task names that don't exist and the jobs still running", async () => {
@@ -244,12 +253,37 @@ describe("the end of a run", () => {
       assert.match(
         check,
         new RegExp(
-          `^The task names ${escape(out)}, which doesn't exist: if the task asks for it, make it\\. Still running in the background: ${job.id} \\(sleep 31, started [^)]*\\)\\. Stop with bash_kill any the task doesn't need running at the end\\.\\n\\nBefore you finish, check your result the way the task's checker will`,
+          `^The task names ${escape(out)}, which doesn't exist\\. If the task asks you to write it, write it; if one of the task's own commands makes it \\(a build's output, say\\), leave that to the command\\. Still running in the background: ${job.id} \\(sleep 31, started [^)]*\\)\\. Stop with bash_kill any the task doesn't need running at the end\\.\\n\\nBefore you finish, check your result the way the task's checker will`,
         ),
       );
     } finally {
       await shell.killJob(job);
     }
+  });
+
+  it("doesn't name, before the final check, a build output the task's own command makes", async () => {
+    const source = join(dir.path, "greet.c");
+    const built = join(dir.path, "greet");
+    const provider = stub((r) => (r.messages.some((m) => m.role === "tool") ? { text: "Done." } : { toolCalls: [{ id: "call", name: "write", arguments: { path: source, content: "int main(void) { return 0; }\n" } }] }));
+    const s = session(provider, 128_000, { finalCheck: true });
+    await s.run(`Write me one C file, ${source}, so that I can run \`cc ${source} -o ${built} && ${built}\`.`);
+    const check = String(s.messages.find((m) => m.role === "user" && /check your result/.test(String(m.content)))?.content);
+    assert.match(check, /^Before you finish, check your result the way the task's checker will/, "no note: the file asked for exists, and the command's output is the command's to make");
+    assert.doesNotMatch(check, /The task names/, "nor anywhere in it (it quotes the task, which shows the command)");
+  });
+
+  it("names several missing outputs at once, the build outputs left out", async () => {
+    const a = join(dir.path, "first.txt");
+    const b = join(dir.path, "second.txt");
+    const built = join(dir.path, "prog");
+    const provider = stub((r) => (r.messages.some((m) => m.role === "tool") ? { text: "Done." } : { toolCalls: [{ id: "call", name: "bash", arguments: { command: "true" } }] }));
+    const s = session(provider, 128_000, { finalCheck: true });
+    await s.run(`Write ${a} and ${b}; I check them with \`cc check.c -o ${built} && ${built}\`.`);
+    const check = String(s.messages.find((m) => m.role === "user" && /check your result/.test(String(m.content)))?.content);
+    assert.match(
+      check,
+      new RegExp(`^The task names ${escape(a)}, ${escape(b)}, which don't exist\\. Write those the task asks you to write; leave those its own commands make \\(a build's output, say\\) to the commands\\.\\n\\nBefore you finish`),
+    );
   });
 });
 

@@ -565,11 +565,17 @@ export class AgentSession {
   private missingNote(request: string, soon: boolean): string {
     const missing = missingPaths(request);
     if (!missing.length) return "";
-    const one = missing.length === 1;
     const list = missing.join(", ");
+    // An output the task asks for, not one its own commands make: told to make a build's output, a model leaves a file
+    // in the task's folder that the task didn't ask for.
+    if (missing.length === 1) {
+      return soon
+        ? `The task names ${list}, which doesn't exist yet: if it's an output the task asks you to write, not one its own commands make, write your best result to it now.`
+        : `The task names ${list}, which doesn't exist. If the task asks you to write it, write it; if one of the task's own commands makes it (a build's output, say), leave that to the command.`;
+    }
     return soon
-      ? `The task names ${list}, which ${one ? "doesn't" : "don't"} exist yet: if ${one ? "it's an output" : "they are outputs"}, write your best result to ${one ? "it" : "them"} now.`
-      : `The task names ${list}, which ${one ? "doesn't" : "don't"} exist: if the task asks for ${one ? "it" : "them"}, make ${one ? "it" : "them"}.`;
+      ? `The task names ${list}, which don't exist yet: write your best result now to those the task asks you to write, not ones its own commands make.`
+      : `The task names ${list}, which don't exist. Write those the task asks you to write; leave those its own commands make (a build's output, say) to the commands.`;
   }
 
   /** The background jobs still running, said near the end of a run (a test run left going can spoil the checker's); "" if none. */

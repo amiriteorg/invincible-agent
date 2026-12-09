@@ -241,7 +241,9 @@ must succeed, every constraint) and pass each, with a shell command that exits 0
 the task's exact wording, its outputs read back as a program would parse them, fresh inputs when the checker may bring
 its own, defaults left alone, nothing retyped by hand. The request first names what the agent knows for certain: the
 absolute paths the task names that don't exist (an output never written) and the background jobs still running (a test
-run left going can spoil the checker's own). The note when little budget is left names them too.
+run left going can spoil the checker's own). Not a path that a command the task shows writes (after `-o`, `--output`
+or `>`): that command makes it, and the note says to leave a build's output to the task's own commands. The note when
+little budget is left names them too.
 The run may end once a `verify` made after that request, and after the last file change, passed every check. Until then
 the gate asks again, saying what's missing: no `verify` yet, files changed since the last one, or checks that failed or
 checked nothing. After three requests it lets the run end anyway, and `final`'s `checks` says what the last `verify`
