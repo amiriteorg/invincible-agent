@@ -1,0 +1,262 @@
+{
+  "about": "The held-out sample of SWE-bench Verified for the head-to-head, on which \"best\" rests: 100 tasks drawn on 10 Dec 2026, before any agent ran on them, from the dataset's 500 less the tasks people have looked at (excluded, with why: the oracle runs' tasks, a reference solution the oracle showed failing (none did), and tasks named anywhere else in the repo's records). Nobody reads these 100 tasks' trials before the report: not their transcripts, their verifier output or their per-task results, only the report's totals. Instance IDs as in bench/datasets/swe-bench-verified.order; Harbor's task names add swe-bench/. Task names only.",
+  "dataset": {
+    "name": "swe-bench-verified",
+    "harbor_dataset": "swe-bench/swe-bench-verified",
+    "version": "sha256:b934b0cc3dc800fe945eaf9f1623329db97ee3133c706d20644524c7759fb341",
+    "tasks": 500
+  },
+  "date": "2026-12-10",
+  "seed": {
+    "text": "swebv-heldout-2026-12-10",
+    "sha256": "7e85b41011b589d908ee56181b077a6e1cbd5681fcf3bddaf4bf3092316c673a",
+    "draw": "sha256 is the hex SHA-256 of text. The candidates are the 500 tasks less those in excluded; each candidate's key is the hex SHA-256 of sha256 + \"\\n\" + its instance ID, and the sample is the 100 candidates with the smallest keys (a random order fixed by the seed, the same in any language), listed sorted."
+  },
+  "excluded": {
+    "astropy__astropy-8872": [
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__unblocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__unblocked.json)",
+      "in bench/results/swebv-oracle-20261207.md, the oracle sample: the order's first 20"
+    ],
+    "django__django-11815": [
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__unblocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__unblocked.json)",
+      "in bench/results/swebv-oracle-20261207.md, the oracle sample: the order's first 20"
+    ],
+    "django__django-13449": [
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__unblocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__unblocked.json)",
+      "in bench/results/swebv-oracle-20261207.md, the oracle sample: the order's first 20"
+    ],
+    "django__django-13786": [
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__unblocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__unblocked.json)",
+      "in bench/results/swebv-oracle-20261207.md, the oracle sample: the order's first 20"
+    ],
+    "django__django-14089": [
+      "named in the repo: bench/filter.sh:290, bench/tests/test_swebench.py:46, bench/tests/test_swebench.py:74, bench/tests/test_swebench.py:75"
+    ],
+    "django__django-14500": [
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__unblocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__unblocked.json)",
+      "in bench/results/swebv-oracle-20261207.md, the oracle sample: the order's first 20"
+    ],
+    "django__django-15268": [
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__unblocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__unblocked.json)",
+      "in bench/results/swebv-oracle-20261207.md, the oracle sample: the order's first 20"
+    ],
+    "django__django-15499": [
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__unblocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__unblocked.json)",
+      "in bench/results/swebv-oracle-20261207.md, the oracle sample: the order's first 20"
+    ],
+    "django__django-15973": [
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__unblocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__unblocked.json)",
+      "in bench/results/swebv-oracle-20261207.md, the oracle sample: the order's first 20"
+    ],
+    "django__django-16429": [
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__unblocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__unblocked.json)",
+      "in bench/results/swebv-oracle-20261207.md, the oracle sample: the order's first 20"
+    ],
+    "django__django-16801": [
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__unblocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__unblocked.json)",
+      "in bench/results/swebv-oracle-20261207.md, the oracle sample: the order's first 20"
+    ],
+    "matplotlib__matplotlib-24627": [
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__unblocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__unblocked.json)",
+      "in bench/results/swebv-oracle-20261207.md, the oracle sample: the order's first 20"
+    ],
+    "pydata__xarray-4094": [
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__unblocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__unblocked.json)",
+      "in bench/results/swebv-oracle-20261207.md, the oracle sample: the order's first 20"
+    ],
+    "pylint-dev__pylint-6528": [
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__unblocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__unblocked.json)",
+      "in bench/results/swebv-oracle-20261207.md, the oracle sample: the order's first 20"
+    ],
+    "pytest-dev__pytest-6197": [
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__unblocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__unblocked.json)",
+      "in bench/results/swebv-oracle-20261207.md, the oracle sample: the order's first 20"
+    ],
+    "scikit-learn__scikit-learn-13779": [
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__unblocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__unblocked.json)",
+      "in bench/results/swebv-oracle-20261207.md, the oracle sample: the order's first 20"
+    ],
+    "sphinx-doc__sphinx-7757": [
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__unblocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__unblocked.json)",
+      "in bench/results/swebv-oracle-20261207.md, the oracle sample: the order's first 20"
+    ],
+    "sphinx-doc__sphinx-8120": [
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__unblocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__unblocked.json)",
+      "in bench/results/swebv-oracle-20261207.md, the oracle sample: the order's first 20"
+    ],
+    "sympy__sympy-13551": [
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__unblocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__unblocked.json)",
+      "in bench/results/swebv-oracle-20261207.md, the oracle sample: the order's first 20"
+    ],
+    "sympy__sympy-15017": [
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__unblocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__unblocked.json)",
+      "in bench/results/swebv-oracle-20261207.md, the oracle sample: the order's first 20"
+    ],
+    "sympy__sympy-22714": [
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207c__unblocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__blocked.json)",
+      "an oracle run's task (bench/results/swebv-oracle-20261207d__unblocked.json)",
+      "in bench/results/swebv-oracle-20261207.md, the oracle sample: the order's first 20"
+    ]
+  },
+  "sample": [
+    "astropy__astropy-13236",
+    "astropy__astropy-14096",
+    "astropy__astropy-7166",
+    "astropy__astropy-8707",
+    "django__django-10999",
+    "django__django-11138",
+    "django__django-11141",
+    "django__django-11451",
+    "django__django-11603",
+    "django__django-11728",
+    "django__django-11790",
+    "django__django-11964",
+    "django__django-12039",
+    "django__django-12050",
+    "django__django-12304",
+    "django__django-12713",
+    "django__django-13012",
+    "django__django-13023",
+    "django__django-13121",
+    "django__django-13158",
+    "django__django-13315",
+    "django__django-13569",
+    "django__django-13741",
+    "django__django-13794",
+    "django__django-13933",
+    "django__django-14351",
+    "django__django-14792",
+    "django__django-14855",
+    "django__django-14999",
+    "django__django-15104",
+    "django__django-15382",
+    "django__django-15554",
+    "django__django-15695",
+    "django__django-15731",
+    "django__django-15851",
+    "django__django-15987",
+    "django__django-16032",
+    "django__django-16139",
+    "django__django-16333",
+    "django__django-16502",
+    "django__django-16631",
+    "django__django-16642",
+    "django__django-16661",
+    "django__django-16938",
+    "django__django-9296",
+    "matplotlib__matplotlib-20826",
+    "matplotlib__matplotlib-23299",
+    "matplotlib__matplotlib-23314",
+    "matplotlib__matplotlib-25122",
+    "matplotlib__matplotlib-25775",
+    "matplotlib__matplotlib-26113",
+    "mwaskom__seaborn-3069",
+    "pallets__flask-5014",
+    "psf__requests-5414",
+    "psf__requests-6028",
+    "pylint-dev__pylint-4551",
+    "pylint-dev__pylint-6386",
+    "pylint-dev__pylint-7277",
+    "pytest-dev__pytest-5262",
+    "pytest-dev__pytest-7571",
+    "pytest-dev__pytest-7982",
+    "scikit-learn__scikit-learn-10297",
+    "scikit-learn__scikit-learn-13142",
+    "scikit-learn__scikit-learn-14087",
+    "scikit-learn__scikit-learn-14894",
+    "scikit-learn__scikit-learn-25232",
+    "scikit-learn__scikit-learn-9288",
+    "sphinx-doc__sphinx-10435",
+    "sphinx-doc__sphinx-10466",
+    "sphinx-doc__sphinx-10614",
+    "sphinx-doc__sphinx-10673",
+    "sphinx-doc__sphinx-7889",
+    "sphinx-doc__sphinx-7910",
+    "sphinx-doc__sphinx-8035",
+    "sphinx-doc__sphinx-8056",
+    "sphinx-doc__sphinx-8595",
+    "sphinx-doc__sphinx-9281",
+    "sphinx-doc__sphinx-9320",
+    "sympy__sympy-12419",
+    "sympy__sympy-13091",
+    "sympy__sympy-13615",
+    "sympy__sympy-13647",
+    "sympy__sympy-13877",
+    "sympy__sympy-13878",
+    "sympy__sympy-15976",
+    "sympy__sympy-16597",
+    "sympy__sympy-16886",
+    "sympy__sympy-17318",
+    "sympy__sympy-17630",
+    "sympy__sympy-18763",
+    "sympy__sympy-19346",
+    "sympy__sympy-19954",
+    "sympy__sympy-20154",
+    "sympy__sympy-20438",
+    "sympy__sympy-21379",
+    "sympy__sympy-23413",
+    "sympy__sympy-23534",
+    "sympy__sympy-23950",
+    "sympy__sympy-24539",
+    "sympy__sympy-24661"
+  ]
+}
