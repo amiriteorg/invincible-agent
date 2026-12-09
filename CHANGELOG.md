@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Releases go to npm from GitHub Actions (`.github/workflows/release.yml`) when a `v*.*.*` tag is pushed. They use
+  npm's trusted publishing, so no npm token exists, and carry provenance. The tag must be `v` + `package.json`'s
+  version, on a commit on `main`. RELEASING.md has the steps and the one-time setting on npmjs.com.
+
 ## 0.3.0
 
 The done-gate and three fixes after it. On 15 held-out Terminal-Bench 2 tasks, three samples each, DeepSeek Flash: 41/45
