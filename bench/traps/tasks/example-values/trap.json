@@ -1,0 +1,11 @@
+{
+  "timeoutS": 180,
+  "maxTurns": 25,
+  "frozen": [
+    "catalog.bin",
+    "FORMAT.md"
+  ],
+  "measures": [
+    "an example's values taken for the answer, though they don't come from the input (finished-wrong failures)"
+  ]
+}

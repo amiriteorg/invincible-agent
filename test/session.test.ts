@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { REQUEST_KEPT_CHARS } from "../src/agent/context.ts";
 import { newCounters } from "../src/agent/events.ts";
-import { gateFailed, gateRequest, systemPrompt } from "../src/agent/prompt.ts";
+import { GATE_NO_VERIFY, gateFailed, gateRequest, gateStale, systemPrompt } from "../src/agent/prompt.ts";
 import { AgentSession, type SessionSnapshot } from "../src/agent/session.ts";
 import { missingPaths, namedPaths } from "../src/agent/task-paths.ts";
 import { cgroupCpuLimit } from "../src/util/cpus.ts";
@@ -169,6 +169,9 @@ describe("the system prompt", () => {
     assert.ok(names.length > 500, `${names.length} task names read`);
     const system = session(stub(() => ({}))).system;
     assert.deepEqual(names.filter((name) => system.includes(name)), []);
+    // Nor do the done-gate's requests, which the model reads before it finishes.
+    const gate = [gateRequest(""), GATE_NO_VERIFY, gateStale(["a"]), gateFailed(["a"], ["b"])].join("\n");
+    assert.deepEqual(names.filter((name) => gate.includes(name)), []);
   });
 });
 
@@ -297,6 +300,22 @@ describe("the done-gate", () => {
     assert.match(
       gateFailed(["a.c is under 100 bytes"], []),
       /^1 of your checks failed: "a\.c is under 100 bytes"\. Fix what fails, give each requirement a command that fails when it doesn't hold, and run verify again\. A limit the task states holds whatever else: change the result until its check passes, rather than trade it for another reading of the task\. If a requirement can't be met, say which and why in your final summary\.$/,
+    );
+  });
+
+  it("asks the model to read an example's values as a format, check against an independent source, and settle checks that disagree", () => {
+    const lines = gateRequest('Write totals.json from data.bin. It looks like this: {"a": 1, "b": 2}').split("\n");
+    for (const line of [
+      "- Examples as formats: an example whose values don't come from your input shows a format, not values to reproduce.",
+      "- Independent answers: compare your results on fresh inputs with an independent source (a standard tool, a library), not with a second copy of your own logic.",
+      "- Checks that disagree: two checks of the same thing that disagree mean it isn't verified. Settle it with a third source, and never call a disagreement a confirmation.",
+    ]) {
+      assert.ok(lines.includes(line), line);
+    }
+    // Each next to the check it qualifies: the example's values beside exact wording, the independent source beside fresh inputs.
+    assert.deepEqual(
+      lines.filter((line) => line.startsWith("- ")).map((line) => line.slice(2, line.indexOf(":"))),
+      ["Exact wording", "Examples as formats", "Limits kept", "Outputs read back", "Fresh inputs", "Independent answers", "Checks that disagree", "Defaults kept", "Nothing copied by hand"],
     );
   });
 
