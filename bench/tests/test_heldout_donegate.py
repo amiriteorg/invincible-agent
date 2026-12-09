@@ -1,4 +1,4 @@
-"""bench/plans/heldout-donegate.sh, the done-gate's before/after batches, run for real in a sandbox.
+"""bench/plans/heldout-donegate.sh, the done-gate's and fixes 1-3's held-out batches, run for real in a sandbox.
 
 The fakes are test_meter_scripts': Docker, Harbor, the proxy's control socket and the root check. No
 model is called, no container starts and nothing runs as root. The dry run goes through the real
@@ -24,13 +24,17 @@ BENCH = Path(__file__).resolve().parents[1]
 PLAN = BENCH / "plans" / "heldout-donegate.sh"
 ORDER = BENCH / "datasets" / "terminal-bench-2.0.order"
 MODEL = "deepseek/deepseek-flash"
+# The fixes arm's commit is given on the day (--fixes-commit); any full hash stands in for it here.
+FIXES = "0123456789abcdef0123456789abcdef01234567"
 COMMITS = {"before": "4fabe1c22bfd98c29e3422a304b905d21ad44698",   # 0.2.0, with #85
-           "after": "76b2830f0c0fe3e916dc6fc07f32bba19efd5f24"}    # #87 and #90 on top
-# The 16 held-out tasks agreed on 8 Dec 2026: A2's 21 (docs/cross-model.md) without the 5 of them that
-# Invincible-agent failed in the TB2 repeats' first run, which shaped #85-#90.
+           "gate": "b52451322e7632d554b5245433c651c119b6b895",     # main before fix 1: #87 and later
+           "fixes": FIXES}                                          # main after fixes 1-3
+ARMS = ("before", "gate", "fixes")
+# The 15 held-out tasks: A2's 21 (docs/cross-model.md) without the 5 of them that Invincible-agent failed in
+# the TB2 repeats' first run, which shaped #85-#90, and without polyglot-rust-c, mined after run 1 (9 Dec).
 TASKS = ["regex-log", "query-optimize", "reshard-c4-data", "overfull-hbox", "chess-best-move",
          "llm-inference-batching-scheduler", "largest-eigenval", "count-dataset-tokens", "raman-fitting",
-         "vulnerable-secret", "kv-store-grpc", "path-tracing-reverse", "polyglot-rust-c", "pypi-server",
+         "vulnerable-secret", "kv-store-grpc", "path-tracing-reverse", "pypi-server",
          "torch-tensor-parallelism", "mailman"]
 SWITCHES = {"INVBENCH_BLOCK_BENCHMARK": "1", "INVBENCH_NONINTERACTIVE": "1", "INVBENCH_INSTALL_CACHE": "1",
             "INVBENCH_PEAK_HOLD": "1", "INVBENCH_BENCHMARK": "terminal-bench-2.0"}
@@ -38,7 +42,7 @@ SWITCHES = {"INVBENCH_BLOCK_BENCHMARK": "1", "INVBENCH_NONINTERACTIVE": "1", "IN
 
 def job(arm: str, suffix: str = "") -> str:
     label = f"heldout-{arm}" + (f"-{suffix}" if suffix else "")
-    return f"{label}__invincible-agent__deepseek-deepseek-flash__named16"
+    return f"{label}__invincible-agent__deepseek-deepseek-flash__named15"
 
 
 def task_args() -> list[str]:
@@ -55,8 +59,9 @@ class TasksTest(unittest.TestCase):
     def test_the_tasks_are_terminal_bench_tasks_and_none_is_off_limits(self):
         order = {line.strip() for line in ORDER.read_text(encoding="utf-8").splitlines()
                  if line.strip() and not line.startswith("#")}
-        self.assertEqual(len(TASKS), 16)
-        self.assertEqual(len(set(TASKS)), 16)
+        self.assertEqual(len(TASKS), 15)
+        self.assertEqual(len(set(TASKS)), 15)
+        self.assertNotIn("polyglot-rust-c", TASKS)   # development data since run 1's mining
         self.assertEqual([t for t in TASKS if t not in order], [])
         self.assertEqual([t for t in TASKS if t.startswith("dna-")], [])   # dna-assembly and dna-insert
 
@@ -85,10 +90,10 @@ class DryRunTest(unittest.TestCase):
             exit 1
             """)
 
-    def test_the_dry_run_checks_the_route_and_resolves_both_arms_and_opens_nothing(self):
+    def test_the_dry_run_checks_the_route_and_resolves_the_three_arms_and_opens_nothing(self):
         control, seen = start_control(self, (200, {"token": TOKEN}))
         run = subprocess.run(
-            [BASH, str(PLAN)],
+            [BASH, str(PLAN), "--fixes-commit", FIXES],
             env=self.box.env(INVBENCH_METER_CONTROL=str(control), DEEPSEEK_API_KEY="sk-real-deepseek-key"),
             capture_output=True, text=True, timeout=180)
         self.assertEqual(run.returncode, 0, run.stderr)
@@ -97,26 +102,26 @@ class DryRunTest(unittest.TestCase):
         self.assertFalse((self.box.root / "jobs").exists())
         self.assertNotIn("git ", self.box.calls())   # nothing built
         calls = read_jsonl(self.harbor_calls)
-        self.assertEqual(len(calls), 2)
-        for arm, call in zip(("before", "after"), calls):
+        self.assertEqual(len(calls), 3)
+        for arm, call in zip(ARMS, calls):
             argv = call["argv"]
             self.assertEqual(argv[argv.index("--job-name") + 1], job(arm))
             self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "-i"], TASKS)
             self.assertEqual(argv[-3:], ["-k", "3", "--dry-run"])
-            self.assertEqual(argv[argv.index("--n-concurrent") + 1], "2")
+            self.assertEqual(argv[argv.index("--n-concurrent") + 1], "4")
             self.assertEqual(argv[argv.index("-m") + 1], MODEL)
             self.assertIn("invbench.peak_gate:PeakGate", argv)
             self.assertEqual(argv[argv.index("--api-key-name") + 1], "INVBENCH_METER_TOKEN")
             self.assertTrue(any(a.endswith("compose/meter.yaml") for a in argv))
             # Through the proxy's route, with no token and no provider key.
             self.assertEqual(call["env"], {"INVBENCH_METER_TOKEN": "dry-run-placeholder", "DEEPSEEK_API_KEY": None})
-            self.assertIn(f"--label heldout-{arm} {MODEL} --agent-ref {COMMITS[arm]} --concurrency 2", run.stderr)
+            self.assertIn(f"--label heldout-{arm} {MODEL} --agent-ref {COMMITS[arm]} --concurrency 4", run.stderr)
         self.assertIn("dry run done", run.stderr)
 
     def test_a_job_that_exists_fails_the_dry_run(self):
         control, seen = start_control(self, (200, {"token": TOKEN}))
         (self.box.root / "jobs" / job("before")).mkdir(parents=True)
-        run = subprocess.run([BASH, str(PLAN)], env=self.box.env(INVBENCH_METER_CONTROL=str(control)),
+        run = subprocess.run([BASH, str(PLAN), "--fixes-commit", FIXES], env=self.box.env(INVBENCH_METER_CONTROL=str(control)),
                              capture_output=True, text=True, timeout=180)
         self.assertNotEqual(run.returncode, 0)
         self.assertIn(f"job {job('before')} already exists", run.stderr)
@@ -188,31 +193,29 @@ class PaidRunTest(unittest.TestCase):
     def test_the_arms_run_one_after_the_other_as_agreed(self):
         control, seen = start_control(self, (200, {"token": TOKEN}))
         # A token left in the caller's environment reaches no run: each batch gets its own run's.
-        run = self.plan("--run", control=control, INVBENCH_METER_TOKEN="meter-" + "ef" * 24)
+        run = self.plan("--run", "--fixes-commit", FIXES, control=control, INVBENCH_METER_TOKEN="meter-" + "ef" * 24)
         self.assertEqual(run.returncode, 0, run.stderr)
         calls = read_jsonl(self.run_calls)
-        self.assertEqual(len(calls), 4)
-        dry, paid = calls[:2], calls[2:]
-        for arm, d, p in zip(("before", "after"), dry, paid):
+        self.assertEqual(len(calls), 6)
+        dry, paid = calls[:3], calls[3:]
+        for arm, d, p in zip(ARMS, dry, paid):
             # The dry run resolves the very job the paid run makes, through the proxy's route, with no token.
             self.assertEqual(d["argv"], ["invincible-agent", MODEL, "--job-name", job(arm), "--agent-ref", COMMITS[arm],
-                                         "--concurrency", "2", *task_args(), "--dry-run", "--", "-k", "3"])
+                                         "--concurrency", "4", *task_args(), "--dry-run", "--", "-k", "3"])
             self.assertEqual(d["env"], {"INVBENCH_METER": "1", "INVBENCH_METER_TOKEN": None, "INVBENCH_JOB_CAP_USD": "8",
                                         **SWITCHES})
             self.assertEqual(p["argv"], ["invincible-agent", MODEL, "--job-name", job(arm), "--agent-ref", COMMITS[arm],
-                                         "--concurrency", "2", *task_args(), "--", "-k", "3"])
+                                         "--concurrency", "4", *task_args(), "--", "-k", "3"])
             self.assertEqual(p["env"], {"INVBENCH_METER": "1", "INVBENCH_METER_TOKEN": TOKEN, "INVBENCH_JOB_CAP_USD": "8",
                                         **SWITCHES})
         opened = [(s[0], s[2]) for s in seen if s[0] in ("POST", "DELETE")]
-        self.assertEqual(opened, [("POST", {"run": job("before"), "capUsd": 8, "upstreams": ["deepseek"]}),
-                                  ("DELETE", None),
-                                  ("POST", {"run": job("after"), "capUsd": 8, "upstreams": ["deepseek"]}),
-                                  ("DELETE", None)])
+        self.assertEqual(opened, [step for arm in ARMS
+                                  for step in (("POST", {"run": job(arm), "capUsd": 8, "upstreams": ["deepseek"]}), ("DELETE", None))])
         self.assertIn("plan done", run.stderr)
 
     def test_an_arm_that_fails_stops_the_plan_before_the_next(self):
         control, seen = start_control(self, (200, {"token": TOKEN}))
-        run = self.plan("--run", control=control, FAKE_FAIL_JOB="heldout-before")
+        run = self.plan("--run", "--fixes-commit", FIXES, control=control, FAKE_FAIL_JOB="heldout-before")
         self.assertEqual(run.returncode, 1, run.stderr)
         self.assertIn("the before arm ended with 1", run.stderr)
         self.assertEqual([c["argv"][3] for c in self.paid(read_jsonl(self.run_calls))], [job("before")])
@@ -220,18 +223,30 @@ class PaidRunTest(unittest.TestCase):
 
     def test_one_arm_and_a_re_runs_labels(self):
         control, seen = start_control(self, (200, {"token": TOKEN}))
-        run = self.plan("--run", "--arm", "after", "--label-suffix", "r2", control=control)
+        # The gate arm alone needs no fixes commit.
+        run = self.plan("--run", "--arm", "gate", "--label-suffix", "r2", control=control)
         self.assertEqual(run.returncode, 0, run.stderr)
         calls = read_jsonl(self.run_calls)
         self.assertEqual([(c["argv"][3], "--dry-run" in c["argv"]) for c in calls],
-                         [(job("after", "r2"), True), (job("after", "r2"), False)])
-        self.assertEqual([s[2]["run"] for s in seen if s[0] == "POST"], [job("after", "r2")])
+                         [(job("gate", "r2"), True), (job("gate", "r2"), False)])
+        self.assertEqual([s[2]["run"] for s in seen if s[0] == "POST"], [job("gate", "r2")])
+
+    def test_the_fixes_arm_alone_with_its_commit(self):
+        control, seen = start_control(self, (200, {"token": TOKEN}))
+        run = self.plan("--run", "--arm", "fixes", "--fixes-commit", FIXES, control=control)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        paid = self.paid(read_jsonl(self.run_calls))
+        self.assertEqual([(c["argv"][3], c["argv"][5]) for c in paid], [(job("fixes"), FIXES)])
 
     def test_bad_options_start_nothing(self):
         control, seen = start_control(self, (200, {"token": TOKEN}))
-        for args, said in ((["--arm", "sideways"], "--arm is before or after"),
-                           (["--label-suffix", "r 2"], "--label-suffix may use only"),
-                           (["--cap", "100"], "unknown option: --cap")):
+        for args, said in ((["--arm", "sideways"], "--arm is before, gate or fixes"),
+                           (["--label-suffix", "r 2", "--fixes-commit", FIXES], "--label-suffix may use only"),
+                           (["--cap", "100"], "unknown option: --cap"),
+                           ([], "the fixes arm needs --fixes-commit"),
+                           (["--arm", "fixes"], "the fixes arm needs --fixes-commit"),
+                           (["--fixes-commit", "b524513"], "--fixes-commit takes a full 40-character commit hash"),
+                           (["--fixes-commit", "G" * 40], "--fixes-commit takes a full 40-character commit hash")):
             run = self.plan(*args, control=control)
             self.assertEqual(run.returncode, 2, args)
             self.assertIn(said, run.stderr)
@@ -241,7 +256,7 @@ class PaidRunTest(unittest.TestCase):
 
     def test_a_signal_stops_the_running_batch_and_starts_no_later_arm(self):
         control, seen = start_control(self, (200, {"token": TOKEN}))
-        plan = subprocess.Popen([BASH, str(self.rig / "plans" / PLAN.name), "--run"],
+        plan = subprocess.Popen([BASH, str(self.rig / "plans" / PLAN.name), "--run", "--fixes-commit", FIXES],
                                 env=self.env(control, FAKE_HARBOR_SECONDS="60"),
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(lambda: plan.poll() is None and plan.kill())

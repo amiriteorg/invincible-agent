@@ -1,32 +1,37 @@
 #!/usr/bin/env bash
-# The done-gate's before/after measurement (#87): Invincible-agent on 16 held-out Terminal-Bench 2.0
-# tasks, 3 attempts each, on deepseek/deepseek-flash through the metering proxy. Why these arms and
-# tasks, and what to report: bench/plans/README.md. Run as root on the rig host, from a checkout of
-# this repository, once the proxy is installed and the TB2 repeats have ended.
+# The done-gate (#87) and fixes 1-3, measured on held-out tasks: Invincible-agent on 15 held-out
+# Terminal-Bench 2.0 tasks, 3 attempts each, on deepseek/deepseek-flash through the metering proxy, in
+# three arms. Why these arms and tasks, and what to report: bench/plans/README.md. Run as root on the
+# rig host, from a checkout of this repository, once the proxy is installed and the TB2 repeats have
+# ended.
 #
-#   bench/plans/heldout-donegate.sh         the dry run (the default): the proxy's route
-#                                           (bench/meter.sh check), then each arm's job resolved
-#                                           (bench/run.sh --dry-run, through the proxy's route).
-#                                           No run opens on the proxy, no model is called, no trial
-#                                           starts.
-#   bench/plans/heldout-donegate.sh --run   the paid runs: the same checks, then the before arm, then
-#                                           the after arm, one bench/meter.sh run each
+#   bench/plans/heldout-donegate.sh --fixes-commit SHA         the dry run (the default): the proxy's
+#                                           route (bench/meter.sh check), then each arm's job resolved
+#                                           (bench/run.sh --dry-run, through the proxy's route). No run
+#                                           opens on the proxy, no model is called, no trial starts.
+#   bench/plans/heldout-donegate.sh --fixes-commit SHA --run   the paid runs: the same checks, then the
+#                                           before, gate and fixes arms, one bench/meter.sh run each
 #
 # Options:
-#   --arm before|after    one arm only, e.g. the after arm once the before arm has run
-#   --label-suffix S      a re-run's labels: heldout-before-S and heldout-after-S
+#   --fixes-commit SHA    the fixes arm's commit, in full (40 characters): main after fixes 1-3, named on
+#                         the day. Needed whenever the fixes arm runs.
+#   --arm before|gate|fixes   one arm only, e.g. the next once an earlier one has run
+#   --label-suffix S      a re-run's labels: heldout-<arm>-S
 #   -h, --help            show this help
 #
 # The arms: Invincible-agent at these commits of amiriteorg/invincible-agent.
 #   before  4fabe1c22bfd98c29e3422a304b905d21ad44698  0.2.0, with #85 (the turn cap follows --timeout)
-#   after   76b2830f0c0fe3e916dc6fc07f32bba19efd5f24  + #87 (the done-gate) and #90 (tool_errors_by)
+#   gate    b52451322e7632d554b5245433c651c119b6b895  main before fix 1: + #87 (the done-gate), #94 (the
+#                                                     syntax check after edits) and #95 (the credential
+#                                                     check), and changes that don't reach these runs
+#   fixes   --fixes-commit                            main after fixes 1-3 (#105 and the next two)
 #
 # Each arm is one batch, on Terminal-Bench 2.0, blocked, headless, with the install cache and the peak
 # hold (INVBENCH_BLOCK_BENCHMARK, INVBENCH_NONINTERACTIVE, INVBENCH_INSTALL_CACHE, INVBENCH_PEAK_HOLD):
 #   bench/meter.sh run --cap 8 --label heldout-<arm> deepseek/deepseek-flash \
-#     --agent-ref <commit> --concurrency 2 --task <each of the 16> -- -k 3
-# Its job is heldout-<arm>__invincible-agent__deepseek-deepseek-flash__named16. INVBENCH_EXTRA_COMPOSE
-# and the rig's other settings pass through, the same for both arms; each run records them.
+#     --agent-ref <commit> --concurrency 4 --task <each of the 15> -- -k 3
+# Its job is heldout-<arm>__invincible-agent__deepseek-deepseek-flash__named15. INVBENCH_EXTRA_COMPOSE
+# and the rig's other settings pass through, the same for every arm; each run records them.
 #
 # One arm after the other. A blocked batch starts its own filter, so it can't start while another
 # run's filter is up: bench/meter.sh then says so and stops. An arm that ends with an error stops the
@@ -41,37 +46,43 @@ RIG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 MODEL=deepseek/deepseek-flash
 CAP_USD=8          # per arm: about twice the before arm's estimate
-CONCURRENCY=2
+CONCURRENCY=4      # the host's 4 task slots, one arm's job at a time: the same for every arm
 ATTEMPTS=3         # Harbor's -k: attempts per task
 declare -A COMMIT=(
   [before]=4fabe1c22bfd98c29e3422a304b905d21ad44698
-  [after]=76b2830f0c0fe3e916dc6fc07f32bba19efd5f24
+  [gate]=b52451322e7632d554b5245433c651c119b6b895
 )
 # A2's 21 tasks (docs/cross-model.md) without the 5 that Invincible-agent failed in the TB2 repeats'
-# first run, which shaped #85-#90.
+# first run, which shaped #85-#90, and without polyglot-rust-c, mined after that run (9 Dec).
 TASKS=(regex-log query-optimize reshard-c4-data overfull-hbox chess-best-move
        llm-inference-batching-scheduler largest-eigenval count-dataset-tokens raman-fitting
-       vulnerable-secret kv-store-grpc path-tracing-reverse polyglot-rust-c pypi-server
+       vulnerable-secret kv-store-grpc path-tracing-reverse pypi-server
        torch-tensor-parallelism mailman)
 
 log() { printf '[plan %s] %s\n' "$(date -u +%H:%M:%SZ)" "$*" >&2; }
 die() { printf '[plan] error: %s\n' "$1" >&2; exit "${2:-2}"; }
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"; }
 
-RUN=0 ONLY="" SUFFIX=""
+RUN=0 ONLY="" SUFFIX="" FIXES=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     --run) RUN=1; shift ;;
+    --fixes-commit) FIXES=${2:?--fixes-commit needs a value}; shift 2 ;;
     --arm) ONLY=${2:?--arm needs a value}; shift 2 ;;
     --label-suffix) SUFFIX=${2:?--label-suffix needs a value}; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown option: $1 (see --help)" ;;
   esac
 done
-ARMS=(before after)
+ARMS=(before gate fixes)
 if [[ -n $ONLY ]]; then
-  [[ $ONLY == before || $ONLY == after ]] || die "--arm is before or after"
+  [[ $ONLY == before || $ONLY == gate || $ONLY == fixes ]] || die "--arm is before, gate or fixes"
   ARMS=("$ONLY")
+fi
+[[ -z $FIXES || $FIXES =~ ^[0-9a-f]{40}$ ]] || die "--fixes-commit takes a full 40-character commit hash, not '$FIXES'"
+if [[ " ${ARMS[*]} " == *" fixes "* ]]; then
+  [[ -n $FIXES ]] || die "the fixes arm needs --fixes-commit <full hash>: main after fixes 1-3, named on the day"
+  COMMIT[fixes]=$FIXES
 fi
 [[ -z $SUFFIX || $SUFFIX =~ ^[A-Za-z0-9._-]+$ ]] || die "--label-suffix may use only letters, digits, '.', '_' and '-'"
 
@@ -102,7 +113,7 @@ trap 'on_signal 129' HUP
 trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
 
-log "the done-gate before/after (#87): ${#TASKS[@]} held-out tasks x $ATTEMPTS attempts, $MODEL through the metering proxy; arms: ${ARMS[*]}"
+log "the done-gate (#87) and fixes 1-3: ${#TASKS[@]} held-out tasks x $ATTEMPTS attempts, $MODEL through the metering proxy; arms: ${ARMS[*]}"
 log "extra compose overlays: ${INVBENCH_EXTRA_COMPOSE:-none}"
 "$RIG_DIR/meter.sh" check
 for arm in "${ARMS[@]}"; do
@@ -123,7 +134,7 @@ if (( ! RUN )); then
 fi
 
 for arm in "${ARMS[@]}"; do
-  log "the $arm arm starts: capped at \$$CAP_USD on the proxy, about 4-6 h at concurrency $CONCURRENCY"
+  log "the $arm arm starts: capped at \$$CAP_USD on the proxy, about 2-3 h at concurrency $CONCURRENCY"
   batch "$arm"
   "${BATCH[@]}" &
   BATCH_PID=$!
