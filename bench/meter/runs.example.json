@@ -10,7 +10,9 @@
       "stopped": false,
       "refused": {
         "runCap": 0,
-        "dayCap": 0
+        "dayCap": 0,
+        "busy": 0,
+        "runBusy": 0
       },
       "client": "invincible-agent"
     }

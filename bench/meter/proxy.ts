@@ -497,7 +497,7 @@ interface Run {
   /** A reply came at a speed or tier other than the standard one: the run takes no more requests. */
   stopped: boolean;
   /** Its requests refused for a cap (402): its own cap's (its day cap's included), and the day's. */
-  refused: { runCap: number; dayCap: number };
+  refused: { runCap: number; dayCap: number; busy: number; runBusy: number };
   /** Its own cap for each UTC day (POST /runs dayCapUsd), or null: then only its cap and the instance's day cap hold it. */
   dayCapUsd: number | null;
   /** The harness its requests come from (POST /runs client): what they may send beyond IA's own (CLIENTS). */
@@ -728,7 +728,7 @@ export class Meter {
       drained: null,
       active: new Set(),
       stopped: false,
-      refused: { runCap: 0, dayCap: 0 },
+      refused: { runCap: 0, dayCap: 0, busy: 0, runBusy: 0 },
       dayCapUsd,
       day: this.day,
       daySpentUsd: spentToday,
@@ -841,8 +841,15 @@ export class Meter {
 
     // The slot comes before the body is read, and one deadline runs from here to the reply's last byte. So a client
     // that sends or reads slowly, or a provider that hangs, holds a slot (and keeps its run from closing) no longer.
-    if (this.inFlight >= (this.config.maxInFlight ?? 8)) return fail(res, "busy");
-    if (run.inFlight >= (this.config.maxInFlightPerRun ?? 4)) return fail(res, "runBusy");
+    // Counted on the run: a request refused for a full slot is a finding a run's record shows, never a silent cost.
+    if (this.inFlight >= (this.config.maxInFlight ?? 8)) {
+      run.refused.busy++;
+      return fail(res, "busy");
+    }
+    if (run.inFlight >= (this.config.maxInFlightPerRun ?? 4)) {
+      run.refused.runBusy++;
+      return fail(res, "runBusy");
+    }
     this.inFlight++;
     run.inFlight++;
     const abort = new AbortController();
@@ -1159,7 +1166,9 @@ export class Meter {
     }
     if (req.method === "DELETE" && path.startsWith("/runs/")) {
       const r = await this.closeRun(decodeURIComponent(path.slice(6)));
-      return r ? json(200, { run: r.run, spentUsd: r.spentUsd, requests: r.requests }) : json(404, { error: "no open run with that token" });
+      return r
+        ? json(200, { run: r.run, spentUsd: r.spentUsd, requests: r.requests, refused: { ...r.refused } })
+        : json(404, { error: "no open run with that token" });
     }
     json(404, { error: "unknown" });
   }
