@@ -53,3 +53,12 @@ jobs:
       - run: npm test
       # With provenance, from this workflow's run. prepublishOnly builds and tests again.
       - run: npm publish --provenance --access public
+      # The SBOM of what was just published: its runtime dependencies as package-lock.json pins them, in CycloneDX,
+      # kept with this run as an artifact. The job needs no further permission for that.
+      - run: npm sbom --package-lock-only --omit dev --sbom-format cyclonedx > sbom.cdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-${{ github.ref_name }}
+          path: sbom.cdx.json
+          if-no-files-found: error
+          retention-days: 90
