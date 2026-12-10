@@ -17,8 +17,9 @@ it holds the spend caps for every paid run.
     - `DELETE /runs/<token>`;
     - `GET /runs`: the open runs by name, never a token. Each has `capUsd`, `spentUsd`, `reservedUsd`, `inFlight`,
       `requests`, `stopped` (a reply came at a non-standard speed or tier), `refused` (its requests refused for its
-      own cap or day cap, `runCap`, and for the day's, `dayCap`; the day's is checked first) and `client`. A closed run
-      isn't listed.
+      own cap or day cap, `runCap`, and for the day's, `dayCap`, the day's checked first; and for a full slot, the
+      meter's, `busy`, or its own, `runBusy`, the meter's checked first) and `client`. A closed run isn't listed, and
+      closing one answers its `spentUsd`, `requests` and `refused`.
       `runs.example.json` shows the shape. The rig's `meter.sh` reads it to stop a batch whose run is stopped,
       refused or gone;
     - `GET /status`.

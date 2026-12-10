@@ -552,6 +552,29 @@ describe("the metering proxy", () => {
     assert.equal((await first).status, 200);
   });
 
+  it("counts each run's requests refused for a full slot, the meter's or its own, in GET /runs and its close", async () => {
+    const up = await fake("openai", turns(6, { text: "slow", delayMs: 600 }));
+    const m = await startMeter("slots", { deep: deep(up.url) }, { maxInFlight: 3, maxInFlightPerRun: 1, dayCapUsd: 5 });
+    const [mine, other, filler, third] = await Promise.all(["mine", "other", "filler", "third"].map((run) => open(m.socket, run, 0.5)));
+    const send = (token: string) => post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat());
+    const settle = () => new Promise((r) => setTimeout(r, 100));
+    const held = [send(mine!), send(other!)];
+    await settle();
+    // Two of the meter's three slots taken: its own one is, so it's refused for its own (runBusy).
+    assert.equal((await send(mine!)).status, 429);
+    held.push(send(filler!));
+    await settle();
+    // All three taken: refused for the meter's (busy).
+    assert.equal((await send(third!)).status, 429);
+    await Promise.all(held);
+    const runs = (await control(m.socket, "GET", "/runs")).json.runs as { run: string; refused: Record<string, number> }[];
+    const refused = Object.fromEntries(runs.map((r) => [r.run, r.refused]));
+    assert.deepEqual(refused.mine, { runCap: 0, dayCap: 0, busy: 0, runBusy: 1 });
+    assert.deepEqual(refused.third, { runCap: 0, dayCap: 0, busy: 1, runBusy: 0 });
+    const closed = await control(m.socket, "DELETE", `/runs/${mine}`);
+    assert.deepEqual(closed.json.refused, { runCap: 0, dayCap: 0, busy: 0, runBusy: 1 });
+  });
+
   it("11: gives up on a provider that stops answering, with fixed text, and charges the reservation", async () => {
     const up = await fake("openai", [{ text: "late", delayMs: 3000 }]);
     const m = await startMeter("t2", { deep: deep(up.url) }, { upstreamTimeoutMs: 300 });
@@ -1177,7 +1200,7 @@ describe("the metering proxy", () => {
     assert.equal(refused.status, 402);
     assert.match(message(refused), /this run's spend for today \(UTC\) is at its day cap/);
     const listed = (await control(m.socket, "GET", "/runs")).json as { runs: { refused: { runCap: number; dayCap: number } }[] };
-    assert.deepEqual(listed.runs[0]!.refused, { runCap: 1, dayCap: 0 }, "the run's own cap, not the instance's");
+    assert.deepEqual(listed.runs[0]!.refused, { runCap: 1, dayCap: 0, busy: 0, runBusy: 0 }, "the run's own cap, not the instance's");
     clock = new Date("2026-12-10T00:00:01Z");
     assert.equal((await send()).status, 200);
   });
@@ -1306,7 +1329,7 @@ describe("the metering proxy", () => {
       ["batch-a", "batch-b"],
     );
     const ra = runs[0]!;
-    assert.deepEqual([ra.capUsd, ra.inFlight, ra.requests, ra.stopped, ra.refused], [0.2, 0, 1, false, { runCap: 1, dayCap: 0 }]);
+    assert.deepEqual([ra.capUsd, ra.inFlight, ra.requests, ra.stopped, ra.refused], [0.2, 0, 1, false, { runCap: 1, dayCap: 0, busy: 0, runBusy: 0 }]);
     assert.ok(Math.abs(Number(ra.spentUsd) - priceOf(10, 250_000, PRICES["deepseek-flash"]!)) < 1e-12);
     assert.equal(ra.reservedUsd, 0);
     // The rig's fake control socket reads this fixture: it has exactly the live list's keys and types.
@@ -1335,7 +1358,7 @@ describe("the metering proxy", () => {
     // A request past both caps: the day's is checked first, so it counts as the day's.
     const a = await open(m.socket, "day", 0.1);
     assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${a}` }, chat("deepseek-flash", 400_000))).status, 402);
-    assert.deepEqual((await listed()).day!.refused, { runCap: 0, dayCap: 1 });
+    assert.deepEqual((await listed()).day!.refused, { runCap: 0, dayCap: 1, busy: 0, runBusy: 0 });
     // A run whose reply came at another tier is listed as stopped.
     const t = await open(m.socket, "tier", 0.1);
     assert.equal((await post(`${m.base}/tier/chat/completions`, { authorization: `Bearer ${t}` }, chat())).status, 502);
