@@ -26,7 +26,8 @@
     "check": "npm run typecheck && npm test",
     "prepare": "npm run build",
     "prepublishOnly": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && npm run build && npm test",
-    "start": "node src/cli.ts"
+    "start": "node src/cli.ts",
+    "test:packed": "node --test --test-timeout=600000 test/packed.smoke.ts"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.12.1",
