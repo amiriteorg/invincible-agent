@@ -292,7 +292,7 @@ Merge the fix only if both hold:
 - thinking off stops (48/51 → 43/51), though cheaper;
 - the A/A, which changes nothing, goes on (D 0, R 0.96).
 
-**Fixed before any run.** This rule, `bench/plans/quality_rule.py` with its constants, was fixed in #PR on 10 Dec
+**Fixed before any run.** This rule, `bench/plans/quality_rule.py` with its constants, was fixed in #140 on 10 Dec
 2026, before any of these runs.
 
 **Tests:** `bench/tests/test_dev14_ab.py`, for the script; `bench/tests/test_quality_rule.py`, for the rule.
