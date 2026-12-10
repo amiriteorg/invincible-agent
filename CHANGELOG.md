@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The system prompt's cleanup rule is narrower: remove only what you made to test with, never what the task asked for
+  or what its stated commands produce. It had said that temporary files that would get in the way are removed, which a
+  run read as leave to undo what the task's own commands had made.
+
 ## 0.3.0
 
 The done-gate and three fixes after it. On 15 Terminal-Bench 2 tasks, three samples each, DeepSeek Flash: 41/45 against

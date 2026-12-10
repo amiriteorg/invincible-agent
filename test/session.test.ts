@@ -164,6 +164,26 @@ describe("the system prompt", () => {
     );
   });
 
+  it("says to remove only what it made to test with, never what the task asked for or its stated commands produce", () => {
+    // On a TB2 development trial (10 Dec), "temporary files that would get in the way are removed" was read as leave to
+    // undo what the task's own commands had made: the checker found it gone.
+    const env = {
+      cwd: dir.path,
+      platform: "linux (x64)",
+      shell: "bash",
+      date: "2026-12-06",
+      interactive: false,
+      defaultTimeoutS: 120,
+      cpus: { usable: 8, reported: 8 },
+    };
+    const prompt = systemPrompt(env);
+    assert.match(
+      prompt,
+      /^- Leave the environment the way the task expects: a service that must be running at the end is started with run_in_background and left running\. Remove only what you made to test with, never what the task asked for or what its stated commands produce\.$/m,
+    );
+    assert.doesNotMatch(prompt, /temporary files that would get in the way/);
+  });
+
   it("reads a container's CPU limit from its cgroup", () => {
     const files = (map: Record<string, string>) => (path: string) => map[path] ?? null;
     assert.equal(cgroupCpuLimit(files({ "/sys/fs/cgroup/cpu.max": "100000 100000\n" })), 1);
