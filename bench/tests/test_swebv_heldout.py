@@ -47,9 +47,12 @@ class SweBenchHeldoutDriverTest(unittest.TestCase):
         shutil.copy2(REAL_VERSIONS, self.rig_dir / "versions.env")
         shutil.copy2(REAL_PIN, self.rig_dir / "datasets" / "swe-bench-verified.json")
 
-        # Minimal compare.sh and run.sh stubs inside fixture rig-runs (can be replaced per test).
+        # Minimal compare.sh, run.sh, and filter.sh stubs inside fixture rig-runs.
         self.call_log = self.root / "compare-calls.jsonl"
-        _write_executable(self.rig_dir / "run.sh", "#!/usr/bin/env bash\nexit 0\n")
+        self.run_log = self.root / "run-calls.jsonl"
+        self.filter_log = self.root / "filter-calls.log"
+        self._install_filter_stub()
+        self._install_run_stub()
         self._install_compare_stub()
 
         # Commit fixture rig-runs so real `git rev-parse HEAD` & `git diff --quiet HEAD -- bench` run.
@@ -67,6 +70,89 @@ class SweBenchHeldoutDriverTest(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
+
+    def _install_filter_stub(self) -> None:
+        stub = f"""#!/usr/bin/env bash
+set -euo pipefail
+echo "$1" >> {str(self.filter_log)!r}
+exit 0
+"""
+        _write_executable(self.rig_dir / "filter.sh", stub)
+
+    def _install_run_stub(self) -> None:
+        stub = f"""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+harness, model = args[0], args[1]
+tasks = []
+job_name = ""
+i = 2
+while i < len(args):
+    a = args[i]
+    if a == "--task":
+        tasks.append(args[i + 1]); i += 2
+    elif a == "--job-name":
+        job_name = args[i + 1]; i += 2
+    elif a == "--concurrency":
+        i += 2
+    else:
+        i += 1
+
+with open({str(self.run_log)!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({{
+        "harness": harness, "model": model, "job_name": job_name, "tasks": tasks,
+        "filter_owned": os.environ.get("INVBENCH_FILTER_OWNED"),
+        "benchmark": os.environ.get("INVBENCH_BENCHMARK"),
+        "ledger": os.environ.get("INVBENCH_SPEND_LEDGER"),
+    }}) + "\\n")
+
+bench_root = Path(os.environ["BENCH_ROOT"])
+jdir = bench_root / "jobs" / job_name
+jdir.mkdir(parents=True, exist_ok=True)
+(jdir / "result.json").write_text(json.dumps({{
+    "id": f"uuid-{{job_name}}",
+    "started_at": "2026-12-12T10:00:00Z",
+    "finished_at": "2026-12-12T11:30:00Z",
+}}))
+ref = os.environ.get("INVBENCH_AGENT_REF", "")
+(jdir / "invbench-run.json").write_text(json.dumps({{
+    "benchmark": "swe-bench-verified",
+    "harness": harness,
+    "model": model,
+    "dataset": "swe-bench/swe-bench-verified@sha256:b934b0cc3dc800fe945eaf9f1623329db97ee3133c706d20644524c7759fb341",
+    "dataset_commit": "sha256:b934b0cc3dc800fe945eaf9f1623329db97ee3133c706d20644524c7759fb341",
+    "rig_commit": "8bc2071253eb6bf233e6429096b792b8c977feeb",
+    "agent_source_commit": ref if harness == "invincible-agent" else None,
+    "started_utc": "2026-12-12T10:00:00Z",
+    "finished_utc": "2026-12-12T11:30:00Z",
+}}))
+
+ver = f"0.3.0 (git {{ref[:12]}})" if harness == "invincible-agent" else ("2.1.337" if harness == "claude-code" else "1.28.0")
+sample_order = json.loads(Path({str(REAL_SPLITS)!r}).read_text(encoding="utf-8"))["sample"]
+pass_cutoff = {{"invincible-agent": 75, "droid": 62, "claude-code": 58}}[harness]
+passing = set(sample_order[:pass_cutoff])
+ledger_p = Path(os.environ["INVBENCH_SPEND_LEDGER"])
+ledger_p.parent.mkdir(parents=True, exist_ok=True)
+
+for idx, t in enumerate(tasks):
+    tname = f"{{t}}__r{{idx:03d}}"
+    tdir = jdir / tname
+    (tdir / "agent").mkdir(parents=True, exist_ok=True)
+    (tdir / "result.json").write_text(json.dumps({{
+        "task_name": f"swe-bench/{{t}}",
+        "trial_name": tname,
+        "started_at": "2026-12-12T10:01:00Z",
+        "finished_at": "2026-12-12T10:06:00Z",
+        "agent_info": {{"name": harness, "version": ver}},
+        "agent_execution": {{"started_at": "2026-12-12T10:01:30Z", "finished_at": "2026-12-12T10:05:30Z"}},
+        "verifier_result": {{"rewards": {{"reward": 1.0 if t in passing else 0.0}}}},
+    }}))
+    with ledger_p.open("a", encoding="utf-8") as lfh:
+        lfh.write(json.dumps({{"job": job_name, "trial": tname, "cost_usd": 0.05}}) + "\\n")
+"""
+        _write_executable(self.rig_dir / "run.sh", stub)
 
     def _install_compare_stub(self, extra_behavior: str = "") -> None:
         stub = f"""#!/usr/bin/env python3
@@ -419,6 +505,150 @@ if label.endswith("-1"):
         self.assertIn("WATCHDOG: TB2 window closed", proc.stderr)
         calls = [json.loads(line) for line in self.call_log.read_text(encoding="utf-8").splitlines()]
         self.assertEqual([c["label"] for c in calls], ["swebv-heldout-1"], "must refuse to start run 2 after watchdog stop")
+
+    def test_git_worktree_as_rig_repo(self) -> None:
+        # Mirrors Ultra where /srv/invincible-bench/rig-runs is a git worktree (.git is a file, not a dir).
+        wt_path = self.bench_root / "rig-worktree"
+        subprocess.run(
+            ["git", "-C", str(self.rig_repo), "worktree", "add", "--detach", "-q", str(wt_path), self.rig_pin],
+            check=True,
+        )
+        self.assertTrue((wt_path / ".git").is_file(), "worktree .git must be a file")
+        self.assertFalse((wt_path / ".git").is_dir(), "worktree .git must not be a directory")
+
+        dr = self._run("--dry-run", "--splits", str(REAL_SPLITS), env_extra={"RIG_REPO": str(wt_path)})
+        self.assertEqual(dr.returncode, 0, dr.stdout + dr.stderr)
+        self.assertIn(f"rig checkout:  {wt_path} (pin {self.rig_pin}, clean bench/)", dr.stdout)
+
+        run_ok = self._run("--run", "--splits", str(REAL_SPLITS), env_extra={"RIG_REPO": str(wt_path)})
+        self.assertEqual(run_ok.returncode, 0, run_ok.stdout + run_ok.stderr)
+
+    def test_resume_after_watchdog_stop_and_h2h_report_accepts_parts(self) -> None:
+        sample = json.loads(REAL_SPLITS.read_text(encoding="utf-8"))["sample"]
+        pass_cutoffs = {"invincible-agent": 75, "droid": 62, "claude-code": 58}
+
+        # 1. Pre-seed passing smoke.
+        smoke = self._run("--smoke", "--splits", str(REAL_SPLITS))
+        self.assertEqual(smoke.returncode, 0, smoke.stdout + smoke.stderr)
+        self.call_log.unlink()
+
+        # 2. Simulate part 1 stopped mid-run by watchdog with DIFFERENT partial completion per harness:
+        #    - IA: 72 finished + 1 CancelledError (task 72) -> 28 remaining
+        #    - CC: 64 finished + 1 CancelledError (task 64) -> 36 remaining
+        #    - Droid: 78 finished + 1 unfinished (task 78, finished_at=None) -> 22 remaining
+        done_counts = {"invincible-agent": 72, "claude-code": 64, "droid": 78}
+        ledger1 = self.bench_root / "state" / "spend-swebv-heldout-1.jsonl"
+        for h, n_done in done_counts.items():
+            jname = f"swebv-heldout-1__{h}__deepseek-deepseek-flash__named100"
+            jdir = self.bench_root / "jobs" / jname
+            jdir.mkdir(parents=True, exist_ok=True)
+            (jdir / "result.json").write_text(json.dumps({
+                "id": f"uuid-p1-{h}",
+                "started_at": "2026-12-11T14:00:00Z",
+                "finished_at": "2026-12-11T22:00:00Z",
+            }))
+            (jdir / "invbench-run.json").write_text(json.dumps({
+                "benchmark": "swe-bench-verified",
+                "harness": h,
+                "model": "deepseek/deepseek-flash",
+                "dataset": "swe-bench/swe-bench-verified@sha256:b934b0cc3dc800fe945eaf9f1623329db97ee3133c706d20644524c7759fb341",
+                "dataset_commit": "sha256:b934b0cc3dc800fe945eaf9f1623329db97ee3133c706d20644524c7759fb341",
+                "rig_commit": "8bc2071253eb6bf233e6429096b792b8c977feeb",
+                "agent_source_commit": NEW_IA if h == "invincible-agent" else None,
+                "started_utc": "2026-12-11T14:00:00Z",
+                "finished_utc": "2026-12-11T22:00:00Z",
+            }))
+            ver = f"0.3.0 (git {NEW_IA[:12]})" if h == "invincible-agent" else ("2.1.337" if h == "claude-code" else "1.28.0")
+            passing = set(sample[:pass_cutoffs[h]])
+            for idx, t in enumerate(sample[:n_done + 1]):
+                tname = f"{t}__p1_{idx:03d}"
+                tdir = jdir / tname
+                (tdir / "agent").mkdir(parents=True, exist_ok=True)
+                is_interrupted = idx == n_done
+                res = {
+                    "task_name": f"swe-bench/{t}",
+                    "trial_name": tname,
+                    "started_at": "2026-12-11T14:01:00Z",
+                    "finished_at": None if (is_interrupted and h == "droid") else "2026-12-11T14:06:00Z",
+                    "agent_info": {"name": h, "version": ver},
+                    "agent_execution": {"started_at": "2026-12-11T14:01:30Z", "finished_at": "2026-12-11T14:05:30Z"},
+                    "verifier_result": {"rewards": {"reward": 1.0 if (not is_interrupted and t in passing) else 0.0}},
+                }
+                if is_interrupted and h != "droid":
+                    res["exception_info"] = {"exception_type": "CancelledError"}
+                (tdir / "result.json").write_text(json.dumps(res))
+                with ledger1.open("a", encoding="utf-8") as lfh:
+                    lfh.write(json.dumps({"job": jname, "trial": tname, "cost_usd": 0.05}) + "\n")
+
+        # 3. --dry-run shows exact resume plan before spending anything.
+        dr = self._run("--dry-run", "--splits", str(REAL_SPLITS))
+        self.assertEqual(dr.returncode, 0, dr.stdout + dr.stderr)
+        self.assertIn(
+            "swebv-heldout-1: resume -> next swebv-heldout-1-p2 "
+            "(invincible-agent 72/100, claude-code 64/100, droid 78/100)",
+            dr.stdout,
+        )
+
+        # 4. --run in the next window resumes as swebv-heldout-1-p2 with ONLY exact remaining tasks!
+        resumed = self._run("--run", "--splits", str(REAL_SPLITS))
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assertFalse(self.call_log.exists(), "resume must invoke per-harness run.sh, not full compare.sh")
+
+        filter_events = self.filter_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(filter_events, ["up", "test", "down"])
+
+        run_calls = {
+            rec["harness"]: rec
+            for rec in (json.loads(line) for line in self.run_log.read_text(encoding="utf-8").splitlines())
+        }
+        self.assertEqual(set(run_calls.keys()), {"invincible-agent", "claude-code", "droid"})
+        for h, n_done in done_counts.items():
+            rec = run_calls[h]
+            expected_rem = sample[n_done:]
+            self.assertEqual(rec["tasks"], expected_rem, f"{h} must run only exact remaining tasks")
+            self.assertEqual(rec["job_name"], f"swebv-heldout-1-p2__{h}__deepseek-deepseek-flash__named{len(expected_rem)}")
+            self.assertEqual(rec["filter_owned"], "1")
+            self.assertEqual(rec["benchmark"], "swe-bench-verified")
+
+        # 5. Calling --run again now skips swebv-heldout-1 (already 100/100 per harness).
+        self.run_log.unlink()
+        noop = self._run("--run", "--splits", str(REAL_SPLITS))
+        self.assertEqual(noop.returncode, 0, noop.stdout + noop.stderr)
+        self.assertIn("already complete (100/100 per harness); skipping", noop.stderr)
+        self.assertFalse(self.run_log.exists())
+
+        # 6. End-to-end: bench/h2h_report.py accepts the 2-part logical run (PART1+PART2) cleanly!
+        jobs_dir = self.bench_root / "jobs"
+        ia_spec = f"{jobs_dir / 'swebv-heldout-1__invincible-agent__deepseek-deepseek-flash__named100'}+{jobs_dir / 'swebv-heldout-1-p2__invincible-agent__deepseek-deepseek-flash__named28'}"
+        d_spec = f"{jobs_dir / 'swebv-heldout-1__droid__deepseek-deepseek-flash__named100'}+{jobs_dir / 'swebv-heldout-1-p2__droid__deepseek-deepseek-flash__named22'}"
+        cc_spec = f"{jobs_dir / 'swebv-heldout-1__claude-code__deepseek-deepseek-flash__named100'}+{jobs_dir / 'swebv-heldout-1-p2__claude-code__deepseek-deepseek-flash__named36'}"
+        rep_proc = subprocess.run(
+            [
+                sys.executable, "-I", str(BENCH / "h2h_report.py"),
+                "--ia", ia_spec,
+                "--droid", d_spec,
+                "--claude-code", cc_spec,
+                "--splits", str(REAL_SPLITS),
+                "--state-dir", str(self.bench_root / "state"),
+                "--tasks-dir", str(self.root / "no-cache"),
+                "--expected-runs", "1",
+                "--bootstrap", "2000",
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(rep_proc.returncode, 0, rep_proc.stderr)
+        rep = json.loads(rep_proc.stdout)
+        self.assertTrue(rep["concluded"])
+        self.assertTrue(rep["best"])
+        self.assertEqual(rep["verdict"], "best")
+        self.assertEqual(rep["per_split"]["heldout"]["invincible-agent"]["clean_passes_per_run"], [75])
+        self.assertEqual(rep["per_split"]["heldout"]["droid"]["clean_passes_per_run"], [62])
+        self.assertEqual(rep["per_split"]["heldout"]["claude-code"]["clean_passes_per_run"], [58])
+        self.assertTrue(rep["per_split"]["heldout"]["invincible-agent"]["ledger_complete"])
+        self.assertEqual(len(rep["jobs"]), 6)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,12 @@
       [--ledger LEDGER.jsonl ... | --state-dir STATE_DIR] \\
       [--expected-runs 3|1] [--json | --json-out OUT.json] [--md-out OUT.md]
 
+Multi-part resumed runs: if a logical run was stopped mid-way (e.g. by the TB2 window watchdog)
+and resumed in a later window, join its part job directories with ``+`` in one argument
+(``PART1+PART2``). The script merges completed trials across parts, checks that every split task
+completed once per harness with zero duplicates and matching harness/commit/version across parts,
+and lists every individual part UUID in the Job Traceability Manifest.
+
 Strictly read-only: reads Harbor job folders, ``invbench-run.json``, spend ledgers, gate logs, and
 a splits JSON file; writes nothing inside any job or state folder. Uses only the standard library
 and ``invbench``'s stdlib-only audit modules, so it runs isolated (``python3 -I``) without Harbor.
@@ -52,7 +58,7 @@ import re
 import statistics
 import sys
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -183,6 +189,24 @@ def _flatten_paths(items: list[str] | None) -> list[Path]:
             part = part.strip()
             if part:
                 out.append(Path(part))
+    return out
+
+
+def _parse_run_specs(items: list[str] | None) -> list[list[Path]]:
+    """Parse CLI run specs; each logical run is either one job dir or ``PART1+PART2[+...]``."""
+    out: list[list[Path]] = []
+    for item in items or []:
+        for token in item.split(","):
+            token = token.strip()
+            if not token:
+                continue
+            direct = Path(token)
+            if "+" in token and not direct.is_dir():
+                parts = [Path(p.strip()) for p in token.split("+") if p.strip()]
+                if parts:
+                    out.append(parts)
+            else:
+                out.append([direct])
     return out
 
 
@@ -479,6 +503,8 @@ class TrialRecord:
     trial_sec: float | None
     ledger_cost_usd: float | None
     ledger_estimated: bool
+    source_job_name: str = ""
+    source_job_id: str | None = None
 
 
 @dataclass
@@ -509,6 +535,8 @@ class JobRecord:
     duplicate_tasks: list[str]
     block_audit_rows: list[dict[str, Any]]
     ledger_files: list[str]
+    parts: list[JobRecord] = field(default_factory=list)
+    part_mismatch_reasons: list[str] = field(default_factory=list)
 
 
 def _trial_dirs(job_dir: Path) -> list[Path]:
@@ -531,7 +559,7 @@ def load_job(
     resolved = job_dir.resolve()
     job_name = resolved.name
     if not resolved.is_dir():
-        return JobRecord(
+        missing_rec = JobRecord(
             role=role,
             expected_harness=expected_harness,
             benchmark=benchmark,
@@ -559,6 +587,8 @@ def load_job(
             block_audit_rows=[],
             ledger_files=[],
         )
+        missing_rec.parts = [missing_rec]
+        return missing_rec
 
     ledger.maybe_discover_for_job(resolved)
 
@@ -627,7 +657,14 @@ def load_job(
         trial_name = str(tres.get("trial_name") or tdir.name)
         raw_task_name = str(tres.get("task_name") or trial_name.rsplit("__", 1)[0])
         task_name = _normalize_task_name(raw_task_name, benchmark)
-        finished = bool(tres.get("finished_at"))
+
+        exc_info = tres.get("exception_info")
+        exc_type = None
+        if isinstance(exc_info, dict) and exc_info:
+            exc_type = str(exc_info.get("exception_type") or exc_info.get("type") or "Exception")
+
+        # Harbor records CancelledError on trials interrupted by SIGTERM (so resume re-runs them).
+        finished = bool(tres.get("finished_at")) and exc_type != "CancelledError"
         if not finished:
             unfinished.append(trial_name)
 
@@ -658,11 +695,6 @@ def load_job(
             scanner_name = "swebench_scan" if benchmark == BENCH_SWEBV else "contamination"
             reasons.append(f"{scanner_name}: benchmark/fix fetch (grade {grade})")
 
-        exc_info = tres.get("exception_info")
-        exc_type = None
-        if isinstance(exc_info, dict) and exc_info:
-            exc_type = str(exc_info.get("exception_type") or exc_info.get("type") or "Exception")
-
         agent_sec = _span_sec(tres.get("agent_execution"))
         trial_sec = _span_sec(tres)
         cost_usd, est = ledger.lookup(job_name, trial_name)
@@ -685,13 +717,15 @@ def load_job(
             trial_sec=trial_sec,
             ledger_cost_usd=cost_usd,
             ledger_estimated=est,
+            source_job_name=job_name,
+            source_job_id=job_id,
         )
 
     harness_version = ", ".join(v for v, _ in versions.most_common()) or (
         str(meta["harness_version"]) if meta.get("harness_version") else None
     )
     job_benchmark = str(meta["benchmark"]) if meta.get("benchmark") else benchmark
-    return JobRecord(
+    rec = JobRecord(
         role=role,
         expected_harness=expected_harness,
         benchmark=job_benchmark,
@@ -718,6 +752,96 @@ def load_job(
         duplicate_tasks=sorted(set(duplicate_tasks)),
         block_audit_rows=audit_rows,
         ledger_files=ledger.files_for_job(job_name),
+    )
+    rec.parts = [rec]
+    return rec
+
+
+def merge_job_parts(parts: list[JobRecord]) -> JobRecord:
+    """Combine one or more part jobs (``PART1+PART2``) into a single logical run."""
+    if len(parts) == 1:
+        return parts[0]
+
+    first = parts[0]
+    mismatches: list[str] = []
+
+    def _check_consistent(field_name: str, getter) -> str | None:
+        vals = sorted({v for p in parts if p.exists and (v := getter(p))})
+        if len(vals) > 1:
+            mismatches.append(
+                f"{first.expected_harness}: multi-part run disagrees on {field_name}: {vals}"
+            )
+        return vals[0] if vals else None
+
+    harness = _check_consistent("harness", lambda p: p.harness)
+    benchmark = _check_consistent("benchmark", lambda p: p.benchmark) or first.benchmark
+    harness_version = _check_consistent("harness_version", lambda p: p.harness_version)
+    agent_source_commit = _check_consistent("agent_source_commit", lambda p: p.agent_source_commit)
+    rig_commit = _check_consistent("rig_commit", lambda p: p.rig_commit)
+    dataset_commit = _check_consistent("dataset_commit", lambda p: p.dataset_commit)
+    model = _check_consistent("model", lambda p: p.model)
+
+    completed: dict[str, TrialRecord] = {}
+    duplicates: list[str] = []
+    unfinished_by_task: dict[str, list[str]] = defaultdict(list)
+
+    for p in parts:
+        duplicates.extend(p.duplicate_tasks)
+        known_trials = {tr.trial for tr in p.trials.values()}
+        for task, tr in p.trials.items():
+            if tr.finished:
+                if task in completed:
+                    duplicates.append(task)
+                else:
+                    completed[task] = tr
+            else:
+                unfinished_by_task[task].append(f"{p.job_name}/{tr.trial}")
+        for ut in p.unfinished_trials:
+            if ut not in known_trials:
+                ut_task = _normalize_task_name(ut.rsplit("__", 1)[0], benchmark)
+                unfinished_by_task[ut_task].append(f"{p.job_name}/{ut}")
+
+    unresolved_unfinished: list[str] = []
+    for task, items in sorted(unfinished_by_task.items()):
+        if task not in completed:
+            unresolved_unfinished.extend(items)
+
+    all_exist = all(p.exists for p in parts)
+    all_have_res = all(p.has_result_json for p in parts)
+    part_ids = [p.job_id if p.job_id else f"{p.job_name}(no-id)" for p in parts]
+    walls = [p.wall_sec for p in parts if p.wall_sec is not None]
+    starts = [p.started_utc for p in parts if p.started_utc]
+    finishes = [p.finished_utc for p in parts if p.finished_utc]
+
+    return JobRecord(
+        role=first.role,
+        expected_harness=first.expected_harness,
+        benchmark=benchmark,
+        job_dir=first.job_dir,
+        job_name="+".join(p.job_name for p in parts),
+        exists=all_exist,
+        has_result_json=all_have_res,
+        job_id="+".join(part_ids) if all(p.job_id for p in parts) else None,
+        harness=harness,
+        harness_version=harness_version,
+        agent_source_commit=agent_source_commit,
+        rig_commit=rig_commit,
+        dataset_commit=dataset_commit,
+        model=model,
+        started_utc=min(starts) if starts else None,
+        finished_utc=max(finishes) if finishes else None,
+        wall_sec=round(sum(walls), 1) if len(walls) == len(parts) else None,
+        ci_gate_closed_sec=round(sum(p.ci_gate_closed_sec for p in parts), 1),
+        ci_gate_holds=sum(p.ci_gate_holds for p in parts),
+        peak_gate_closed_sec=round(sum(p.peak_gate_closed_sec for p in parts), 1),
+        peak_gate_holds=sum(p.peak_gate_holds for p in parts),
+        trials=completed,
+        unfinished_trials=sorted(unresolved_unfinished),
+        duplicate_tasks=sorted(set(duplicates)),
+        block_audit_rows=[r for p in parts for r in p.block_audit_rows],
+        ledger_files=sorted({f for p in parts for f in p.ledger_files}),
+        parts=list(parts),
+        part_mismatch_reasons=mismatches,
     )
 
 
@@ -748,32 +872,43 @@ def check_completeness(
         if len(jobs) != expected_runs:
             reasons.append(f"{harness}: expected {expected_runs} runs, got {len(jobs)}")
         for j in jobs:
-            if not j.exists:
-                reasons.append(f"{harness}: job directory does not exist: {j.job_dir}")
-                continue
-            if j.job_dir in seen_dirs_global:
-                reasons.append(
-                    f"{harness}: duplicate job directory {j.job_name} (already used by {seen_dirs_global[j.job_dir]})"
-                )
-            else:
-                seen_dirs_global[j.job_dir] = harness
-            if j.job_id is not None:
-                if j.job_id in seen_ids_global:
+            parts = j.parts or [j]
+            any_missing_dir = False
+            for p in parts:
+                if not p.exists:
+                    reasons.append(f"{harness}: job directory does not exist: {p.job_dir}")
+                    any_missing_dir = True
+                    continue
+                if p.job_dir in seen_dirs_global:
                     reasons.append(
-                        f"{harness}: duplicate job_id {j.job_id} ({j.job_name} vs {seen_ids_global[j.job_id]})"
+                        f"{harness}: duplicate job directory {p.job_name} (already used by {seen_dirs_global[p.job_dir]})"
                     )
                 else:
-                    seen_ids_global[j.job_id] = j.job_name
-            if j.harness and j.harness != harness:
-                reasons.append(
-                    f"{harness}: {j.job_name} records harness {j.harness!r} in invbench-run.json"
-                )
-            if j.benchmark and j.benchmark != splits.benchmark:
-                reasons.append(
-                    f"{harness}: {j.job_name} records benchmark {j.benchmark!r} != splits {splits.benchmark!r}"
-                )
-            if not j.has_result_json:
-                reasons.append(f"{harness}: {j.job_name} missing valid job result.json")
+                    seen_dirs_global[p.job_dir] = harness
+                if p.job_id is not None:
+                    if p.job_id in seen_ids_global:
+                        reasons.append(
+                            f"{harness}: duplicate job_id {p.job_id} ({p.job_name} vs {seen_ids_global[p.job_id]})"
+                        )
+                    else:
+                        seen_ids_global[p.job_id] = p.job_name
+                if p.harness and p.harness != harness:
+                    reasons.append(
+                        f"{harness}: {p.job_name} records harness {p.harness!r} in invbench-run.json"
+                    )
+                if p.benchmark and p.benchmark != splits.benchmark:
+                    reasons.append(
+                        f"{harness}: {p.job_name} records benchmark {p.benchmark!r} != splits {splits.benchmark!r}"
+                    )
+                if not p.has_result_json:
+                    reasons.append(f"{harness}: {p.job_name} missing valid job result.json")
+                if expected_dataset_pin and p.dataset_commit and p.dataset_commit != expected_dataset_pin:
+                    reasons.append(
+                        f"{harness}: {p.job_name} dataset_commit {p.dataset_commit} != splits {expected_dataset_pin}"
+                    )
+            reasons.extend(j.part_mismatch_reasons)
+            if any_missing_dir:
+                continue
             if j.unfinished_trials:
                 reasons.append(
                     f"{harness}: {j.job_name} has {len(j.unfinished_trials)} unfinished trial(s)"
@@ -787,10 +922,6 @@ def check_completeness(
                 sample = ", ".join(missing[:5]) + ("..." if len(missing) > 5 else "")
                 reasons.append(
                     f"{harness}: {j.job_name} missing {len(missing)} of {len(required_tasks)} split task(s) ({sample})"
-                )
-            if expected_dataset_pin and j.dataset_commit and j.dataset_commit != expected_dataset_pin:
-                reasons.append(
-                    f"{harness}: {j.job_name} dataset_commit {j.dataset_commit} != splits {expected_dataset_pin}"
                 )
 
     if drift_job is not None:
@@ -1217,7 +1348,13 @@ def analyse_drift(
 # --------------------------------------------------------------------------- report assembly
 
 
-def _job_manifest_entry(j: JobRecord) -> dict[str, Any]:
+def _job_manifest_entry(
+    j: JobRecord,
+    *,
+    logical_run: str | None = None,
+    part_index: int | None = None,
+    parts_total: int | None = None,
+) -> dict[str, Any]:
     discounted = [
         {
             "task": tr.task,
@@ -1231,7 +1368,7 @@ def _job_manifest_entry(j: JobRecord) -> dict[str, Any]:
     ]
     costs = [tr.ledger_cost_usd for tr in j.trials.values() if tr.ledger_cost_usd is not None]
     errors_by_type = Counter(tr.exception for tr in j.trials.values() if tr.exception)
-    return {
+    entry: dict[str, Any] = {
         "role": j.role,
         "benchmark": j.benchmark,
         "harness": j.harness,
@@ -1275,16 +1412,42 @@ def _job_manifest_entry(j: JobRecord) -> dict[str, Any]:
         "ledger_estimated_trials": sum(1 for tr in j.trials.values() if tr.ledger_estimated),
         "ledger_files": j.ledger_files,
     }
+    if parts_total and parts_total > 1:
+        entry["logical_run"] = logical_run
+        entry["part"] = part_index
+        entry["parts_total"] = parts_total
+    return entry
+
+
+def _load_logical_run(
+    spec: Path | list[Path],
+    *,
+    role: str,
+    expected_harness: str,
+    benchmark: str,
+    routed: set[str],
+    tasks_dir: Path | None,
+    ledger: LedgerBook,
+) -> JobRecord:
+    part_paths = spec if isinstance(spec, list) else [spec]
+    loaded = [
+        load_job(
+            p, role=role, expected_harness=expected_harness, benchmark=benchmark,
+            routed=routed, tasks_dir=tasks_dir, ledger=ledger,
+        )
+        for p in part_paths
+    ]
+    return merge_job_parts(loaded)
 
 
 def build_report(
     *,
-    ia_dirs: list[Path],
-    droid_dirs: list[Path],
-    cc_dirs: list[Path],
+    ia_dirs: list[Path | list[Path]],
+    droid_dirs: list[Path | list[Path]],
+    cc_dirs: list[Path | list[Path]],
     splits: Splits,
     drift_dir: Path | None = None,
-    drift_baseline_dirs: list[Path] | None = None,
+    drift_baseline_dirs: list[Path | list[Path]] | None = None,
     ledger_files: list[Path] | None = None,
     state_dir: Path | None = None,
     overlay: Path | None = None,
@@ -1317,21 +1480,21 @@ def build_report(
 
     runs_by_harness: dict[str, list[JobRecord]] = {
         HARNESS_IA: [
-            load_job(
+            _load_logical_run(
                 d, role=ia_role, expected_harness=HARNESS_IA, benchmark=benchmark,
                 routed=routed, tasks_dir=tasks_dir, ledger=ledger,
             )
             for d in ia_dirs
         ],
         HARNESS_DROID: [
-            load_job(
+            _load_logical_run(
                 d, role=droid_role, expected_harness=HARNESS_DROID, benchmark=benchmark,
                 routed=routed, tasks_dir=tasks_dir, ledger=ledger,
             )
             for d in droid_dirs
         ],
         HARNESS_CC: [
-            load_job(
+            _load_logical_run(
                 d, role=cc_role, expected_harness=HARNESS_CC, benchmark=benchmark,
                 routed=routed, tasks_dir=tasks_dir, ledger=ledger,
             )
@@ -1348,7 +1511,7 @@ def build_report(
         else None
     )
     drift_baselines = [
-        load_job(
+        _load_logical_run(
             d, role="drift_baseline", expected_harness=HARNESS_IA, benchmark=benchmark,
             routed=routed, tasks_dir=tasks_dir, ledger=ledger,
         )
@@ -1471,17 +1634,33 @@ def build_report(
         *([drift_job] if drift_job is not None else []),
         *drift_baselines,
     ]
-    manifest = [_job_manifest_entry(j) for j in all_jobs]
+    manifest: list[dict[str, Any]] = []
+    for j in all_jobs:
+        parts = j.parts or [j]
+        for idx, p in enumerate(parts, start=1):
+            manifest.append(
+                _job_manifest_entry(
+                    p,
+                    logical_run=j.job_name,
+                    part_index=idx,
+                    parts_total=len(parts),
+                )
+            )
     adjustments = [
         {
-            "role": m["role"],
-            "harness": m["harness"],
-            "job_name": m["job_name"],
-            "job_id": m["job_id"],
-            **d,
+            "role": j.role,
+            "harness": j.harness,
+            "job_name": tr.source_job_name or j.job_name,
+            "job_id": tr.source_job_id or j.job_id,
+            "task": tr.task,
+            "trial": tr.trial,
+            "reasons": tr.discount_reasons,
+            "unrouted_urls": tr.unrouted_urls,
+            "contamination_grade": tr.contamination_grade,
         }
-        for m in manifest
-        for d in m["discounted_trials"]
+        for j in all_jobs
+        for tr in sorted(j.trials.values(), key=lambda x: x.task)
+        if tr.raw_pass and not tr.clean_pass
     ]
 
     split_counts = {name: len(splits.tasks_for(name)) for name in splits.all_split_names}
@@ -1847,12 +2026,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     report = build_report(
-        ia_dirs=_flatten_paths(args.ia),
-        droid_dirs=_flatten_paths(args.droid),
-        cc_dirs=_flatten_paths(args.claude_code),
+        ia_dirs=_parse_run_specs(args.ia),
+        droid_dirs=_parse_run_specs(args.droid),
+        cc_dirs=_parse_run_specs(args.claude_code),
         splits=splits,
         drift_dir=args.drift,
-        drift_baseline_dirs=_flatten_paths(args.drift_baseline),
+        drift_baseline_dirs=_parse_run_specs(args.drift_baseline),
         ledger_files=_flatten_paths(args.ledger),
         state_dir=args.state_dir,
         overlay=args.overlay,

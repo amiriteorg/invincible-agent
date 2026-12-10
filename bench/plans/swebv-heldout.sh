@@ -23,6 +23,15 @@
 # only this script's child PIDs (SIGTERM to child harbor processes, waiting for filter.sh down) if
 # TB2 starts or the next TB2 start is within STOP_BEFORE_TB2_SEC (default 900 s = 15 min).
 #
+# Resume across TB2 windows: bench/run.sh at 8bc2071 refuses to write into an existing job folder,
+# so a run stopped by the watchdog (or Ctrl-C) resumes on the next --run invocation as a new part
+# (<label>-p2, -p3, ...). For each harness independently, the driver scans prior parts' trial
+# result.json files and runs ONLY tasks lacking a completed trial (finished_at set and
+# exception_type != CancelledError, which is what Harbor 0.28 records on SIGTERM). Resumed parts
+# launch each harness with its exact remaining task list side by side under one shared
+# invbench-filter-swebv and one spend ledger, and bench/h2h_report.py accepts multi-part logical
+# runs as PART1+PART2 (requiring 100/100 completed tasks once per harness, zero duplicates).
+#
 # Usage (read-only preview first; install and run as root on Ultra):
 #   bench/plans/swebv-heldout.sh [--splits PATH]                 dry run (default): checks pins,
 #                                                                splits, and TB2 window; spends $0
@@ -565,7 +574,7 @@ if [[ $MODE == check-window ]]; then
 fi
 
 # ------------------------------------------------------------------------------------ preflight checks
-[[ -d $RIG_REPO/.git ]] || die "rig checkout not found at $RIG_REPO"
+git -C "$RIG_REPO" rev-parse --git-dir >/dev/null 2>&1 || die "rig checkout not found at $RIG_REPO"
 [[ -x $RIG_DIR/compare.sh && -x $RIG_DIR/run.sh ]] || die "rig scripts missing under $RIG_DIR"
 [[ -f $RIG_DIR/versions.env ]] || die "versions.env missing under $RIG_DIR"
 [[ -f $RIG_DIR/datasets/swe-bench-verified.json ]] || die "swe-bench-verified.json missing under $RIG_DIR/datasets"
@@ -585,7 +594,7 @@ droid_ver=$(sed -n 's/^DROID_VERSION=\([^[:space:]#]*\).*/\1/p' "$RIG_DIR/versio
 # Validate swebv-heldout.json invariants, pin match, and smoke-task disjointness; load the 100 sample IDs.
 SAMPLE_TASKS=()
 while IFS= read -r task_id; do
-  [[ -n $task_id ]] && SAMPLE_TASKS+=("$task_id")
+  if [[ -n $task_id ]]; then SAMPLE_TASKS+=("$task_id"); fi
 done < <("$PY" -I - "$SPLITS" "$RIG_DIR/datasets/swe-bench-verified.json" "${SMOKE_TASKS[@]}" <<'PY'
 import hashlib
 import json
@@ -836,6 +845,284 @@ sys.exit(0 if all_ok else 3)
 PY
 }
 
+# ------------------------------------------------------------------------------------ resume planner
+# Inspects existing part jobs for one logical run (<run_label> and <run_label>-p2, -p3, ...),
+# counts completed trials per harness (finished_at non-null and exception_type != CancelledError),
+# checks for duplicates, and writes JSON describing fresh / resume / complete status and each
+# harness's exact remaining tasks.
+inspect_run_parts() {
+  local run_label=$1
+  local out_json=$2
+  "$PY" -I - "$B/jobs" "$run_label" "$MODEL_SLUG" "$SPLITS" "$out_json" "${HARNESSES[@]}" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+jobs_dir = Path(sys.argv[1])
+run_label = sys.argv[2]
+model_slug = sys.argv[3]
+splits_path = Path(sys.argv[4])
+out_path = Path(sys.argv[5])
+harnesses = sys.argv[6:]
+
+sample = json.loads(splits_path.read_text(encoding="utf-8"))["sample"]
+sample_set = set(sample)
+
+max_part = 0
+per_harness: dict[str, dict] = {}
+errors: list[str] = []
+
+for h in harnesses:
+    p1_re = re.compile(rf"^{re.escape(run_label)}__{re.escape(h)}__{re.escape(model_slug)}__named\d+$")
+    pk_re = re.compile(rf"^{re.escape(run_label)}-p(\d+)__{re.escape(h)}__{re.escape(model_slug)}__named\d+$")
+    parts: list[tuple[int, Path]] = []
+    if jobs_dir.is_dir():
+        for entry in sorted(jobs_dir.iterdir()):
+            if not entry.is_dir():
+                continue
+            if p1_re.match(entry.name):
+                parts.append((1, entry))
+            else:
+                m = pk_re.match(entry.name)
+                if m:
+                    pnum = int(m.group(1))
+                    if pnum >= 2:
+                        parts.append((pnum, entry))
+    parts.sort(key=lambda x: (x[0], x[1].name))
+    if parts:
+        max_part = max(max_part, parts[-1][0])
+
+    completed: dict[str, str] = {}
+    cancelled_only: set[str] = set()
+    duplicates: list[str] = []
+
+    for _, pdir in parts:
+        for tdir in sorted(p for p in pdir.iterdir() if p.is_dir()):
+            rp = tdir / "result.json"
+            if not rp.is_file():
+                continue
+            try:
+                res = json.loads(rp.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(res, dict):
+                continue
+            raw_task = str(res.get("task_name") or tdir.name.rsplit("__", 1)[0])
+            iid = raw_task.rsplit("/", 1)[-1]
+            if iid not in sample_set:
+                continue
+            exc = (res.get("exception_info") or {}).get("exception_type")
+            finished = bool(res.get("finished_at")) and exc != "CancelledError"
+            if finished:
+                if iid in completed:
+                    duplicates.append(f"{iid} ({completed[iid]} vs {pdir.name})")
+                else:
+                    completed[iid] = pdir.name
+            else:
+                cancelled_only.add(iid)
+
+    if duplicates:
+        errors.append(f"{run_label}/{h}: duplicate completed trial(s) across parts: {', '.join(duplicates[:5])}")
+
+    remaining = [t for t in sample if t not in completed]
+    per_harness[h] = {
+        "parts": [str(pdir) for _, pdir in parts],
+        "part_names": [pdir.name for _, pdir in parts],
+        "done": len(completed),
+        "remaining_count": len(remaining),
+        "remaining": remaining,
+        "cancelled_or_unfinished": len(cancelled_only - set(completed)),
+    }
+
+if errors:
+    for e in errors:
+        print(f"[swebv] error: {e}", file=sys.stderr)
+    sys.exit(2)
+
+if max_part == 0:
+    status = "fresh"
+    next_part = 1
+    part_label = run_label
+elif all(per_harness[h]["remaining_count"] == 0 for h in harnesses):
+    status = "complete"
+    next_part = max_part
+    part_label = run_label
+else:
+    status = "resume"
+    next_part = max_part + 1
+    part_label = f"{run_label}-p{next_part}"
+
+plan = {
+    "run_label": run_label,
+    "status": status,
+    "max_part": max_part,
+    "next_part": next_part,
+    "part_label": part_label,
+    "harnesses": per_harness,
+}
+out_path.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+PY
+}
+
+# Launch a resumed part side by side: one shared invbench-filter-swebv and one spend ledger,
+# passing each harness ONLY its own remaining tasks (--concurrency 1 per harness).
+run_resumed_part() {
+  local part_label=$1
+  local plan_json=$2
+  local runner
+  runner=$(mktemp)
+  cat >"$runner" <<'RUNNER_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+RIG_DIR=$1
+BENCH_ROOT=$2
+MODEL=$3
+MODEL_SLUG=$4
+PART_LABEL=$5
+PLAN_JSON=$6
+PY=$7
+
+export BENCH_ROOT
+export INVBENCH_SPEND_LEDGER="$BENCH_ROOT/state/spend-$PART_LABEL.jsonl"
+export INVBENCH_SPEND_CAP_FILE="$BENCH_ROOT/state/spend-$PART_LABEL-cap.json"
+
+FILTER_UP=0
+CHILD_PIDS=()
+
+# shellcheck disable=SC2329
+cleanup_all() {
+  if (( FILTER_UP )); then
+    "$RIG_DIR/filter.sh" down >&2 || true
+    FILTER_UP=0
+  fi
+}
+
+# shellcheck disable=SC2329
+on_term() {
+  local pid
+  for pid in ${CHILD_PIDS[@]+"${CHILD_PIDS[@]}"}; do
+    kill -TERM "$pid" 2>/dev/null || true
+  done
+  for pid in ${CHILD_PIDS[@]+"${CHILD_PIDS[@]}"}; do
+    wait "$pid" 2>/dev/null || true
+  done
+  exit 143
+}
+
+trap cleanup_all EXIT
+trap on_term HUP INT TERM
+
+if [[ ${INVBENCH_BLOCK_BENCHMARK:-0} == 1 ]]; then
+  "$RIG_DIR/filter.sh" up >&2 || exit 2
+  FILTER_UP=1
+  mkdir -p "$BENCH_ROOT/logs"
+  if ! "$RIG_DIR/filter.sh" test 2>&1 | tee "$BENCH_ROOT/logs/$PART_LABEL-filter-test.log" >&2; then
+    echo "[swebv] error: filter failed its tests (logs/$PART_LABEL-filter-test.log)" >&2
+    exit 2
+  fi
+  export INVBENCH_FILTER_OWNED=1
+fi
+
+HARNESS_LIST=()
+while IFS= read -r h; do
+  if [[ -n $h ]]; then HARNESS_LIST+=("$h"); fi
+done < <("$PY" -I - "$PLAN_JSON" <<'PY'
+import json, sys
+plan = json.load(open(sys.argv[1], encoding="utf-8"))
+for h, info in plan["harnesses"].items():
+    if info["remaining"]:
+        print(h)
+PY
+)
+
+JOB_JSONS=()
+for h in "${HARNESS_LIST[@]}"; do
+  TASK_ARGS=()
+  while IFS= read -r tid; do
+    if [[ -n $tid ]]; then TASK_ARGS+=(--task "$tid"); fi
+  done < <("$PY" -I - "$PLAN_JSON" "$h" <<'PY'
+import json, sys
+plan = json.load(open(sys.argv[1], encoding="utf-8"))
+for tid in plan["harnesses"][sys.argv[2]]["remaining"]:
+    print(tid)
+PY
+  )
+  count=$(( ${#TASK_ARGS[@]} / 2 ))
+  jname="${PART_LABEL}__${h}__${MODEL_SLUG}__named${count}"
+  JOB_JSONS+=("$BENCH_ROOT/results/${jname}.json")
+  "$RIG_DIR/run.sh" "$h" "$MODEL" "${TASK_ARGS[@]}" --concurrency 1 --job-name "$jname" &
+  CHILD_PIDS+=("$!")
+done
+
+status=0
+for pid in "${CHILD_PIDS[@]}"; do
+  if ! wait "$pid"; then
+    rc=$?
+    if (( status == 0 )); then status=$rc; fi
+  fi
+done
+
+existing=()
+for jf in "${JOB_JSONS[@]}"; do
+  if [[ -f $jf ]]; then existing+=("$jf"); fi
+done
+if (( ${#existing[@]} )); then
+  PYTHONPATH="$RIG_DIR" "$PY" -m invbench.summarize --table "${existing[@]}" || true
+fi
+exit "$status"
+RUNNER_EOF
+  chmod 0700 "$runner"
+
+  local rc=0
+  run_guarded "resumed part ($part_label)" env \
+    INVBENCH_JOB_CAP_USD="$RUN_JOB_CAP_USD" \
+    INVBENCH_TOTAL_CAP_USD="$RUN_TOTAL_CAP_USD" \
+    bash "$runner" "$RIG_DIR" "$B" "$MODEL" "$MODEL_SLUG" "$part_label" "$plan_json" "$PY" || rc=$?
+  rm -f "$runner"
+  return "$rc"
+}
+
+# Print a ready-to-run bench/h2h_report.py command using PART1+PART2 for any multi-part run.
+print_report_command() {
+  "$PY" -I - "$B/jobs" "$B/state" "$LABEL_PREFIX" "$MODEL_SLUG" "$SPLITS" "$RUNS" "${HARNESSES[@]}" <<'PY'
+import re, sys
+from pathlib import Path
+
+jobs_dir, state_dir, prefix, model_slug, splits, runs, harnesses = (
+    Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], int(sys.argv[6]), sys.argv[7:]
+)
+flags = {"invincible-agent": "--ia", "droid": "--droid", "claude-code": "--claude-code"}
+parts_cmd = ["python3 -I bench/h2h_report.py"]
+for h in ("invincible-agent", "droid", "claude-code"):
+    if h not in harnesses:
+        continue
+    run_specs: list[str] = []
+    for n in range(1, runs + 1):
+        rl = f"{prefix}-{n}"
+        p1 = re.compile(rf"^{re.escape(rl)}__{re.escape(h)}__{re.escape(model_slug)}__named\d+$")
+        pk = re.compile(rf"^{re.escape(rl)}-p(\d+)__{re.escape(h)}__{re.escape(model_slug)}__named\d+$")
+        found: list[tuple[int, Path]] = []
+        if jobs_dir.is_dir():
+            for e in sorted(jobs_dir.iterdir()):
+                if not e.is_dir():
+                    continue
+                if p1.match(e.name):
+                    found.append((1, e))
+                else:
+                    m = pk.match(e.name)
+                    if m and int(m.group(1)) >= 2:
+                        found.append((int(m.group(1)), e))
+        found.sort(key=lambda x: (x[0], x[1].name))
+        if found:
+            run_specs.append("+".join(str(p) for _, p in found))
+    if run_specs:
+        parts_cmd.append(f"  {flags[h]} " + " ".join(run_specs))
+parts_cmd.append(f"  --splits {splits} --state-dir {state_dir} --expected-runs {runs}")
+print(" \\\n".join(parts_cmd))
+PY
+}
+
 # Wait while GitHub Actions CI is running, re-checking TB2 window on every poll.
 wait_for_ci_inside_window() {
   local min_sec=$1
@@ -865,6 +1152,22 @@ if [[ $MODE == dry-run ]]; then
   w_deadline=$(printf '%s\n' "$w_out" | sed -n 's/^WINDOW_DEADLINE=//p' | head -n 1)
   w_reason=$(printf '%s\n' "$w_out" | sed -n 's/^WINDOW_REASON=//p' | head -n 1)
 
+  run_summary=""
+  for (( r = 1; r <= RUNS; r++ )); do
+    pj=$(mktemp)
+    inspect_run_parts "${LABEL_PREFIX}-${r}" "$pj"
+    line=$("$PY" -I - "$pj" <<'PY'
+import json, sys
+p = json.load(open(sys.argv[1], encoding="utf-8"))
+bits = ", ".join(f"{h} {info['done']}/100" for h, info in p["harnesses"].items())
+extra = f" -> next {p['part_label']}" if p["status"] == "resume" else ""
+print(f"    {p['run_label']}: {p['status']}{extra} ({bits})")
+PY
+    )
+    rm -f "$pj"
+    run_summary="${run_summary}${line}"$'\n'
+  done
+
   cat <<EOF
 SWE-bench Verified held-out driver (dry-run; spends \$0)
   rig checkout:  $RIG_REPO (pin $RIG_PIN, clean bench/)
@@ -874,15 +1177,17 @@ SWE-bench Verified held-out driver (dry-run; spends \$0)
   splits:        $SPLITS (${#SAMPLE_TASKS[@]} held-out tasks; 3 smoke tasks excluded)
   smoke tasks:   ${SMOKE_TASKS[*]}
   runs planned:  $RUNS (default 1; pass --runs 3 if smoke estimate, balance and schedule allow)
+  run progress:
+${run_summary%$'\n'}
   caps:          smoke job=\$${SMOKE_JOB_CAP_USD} total=\$${SMOKE_TOTAL_CAP_USD}; run job=\$${RUN_JOB_CAP_USD} total=\$${RUN_TOTAL_CAP_USD}
   TB2 window:    $w_state (deadline=$w_deadline; $w_reason)
 
 Commands:
-  1. Pull/verify/gitcheck/build 100 pinned images (outside task slots, open TB2 window):
+  1. Pull/verify/gitcheck/build 103 pinned images (outside task slots, open TB2 window):
        bash ${BASH_SOURCE[0]} --pull --splits $SPLITS
   2. 3-task smoke per harness (outside the 100) + measured time/cost estimate:
        bash ${BASH_SOURCE[0]} --smoke --splits $SPLITS
-  3. Full held-out run(s) (verifies smoke + images first; refuses if TB2 window closed):
+  3. Full held-out run(s) (verifies smoke + images first; resumes stopped parts; refuses if TB2 window closed):
        bash ${BASH_SOURCE[0]} --run --runs $RUNS --splits $SPLITS
 EOF
   if (( REQUIRE_OPEN_WINDOW && w_rc != 0 )); then
@@ -1013,26 +1318,57 @@ printf '%s swebv-heldout: IA=%s CC=%s Droid=%s rig=%s splits=%s runs=%s\n' \
   | tee -a "$PIN_FILE"
 
 for (( run_idx = 1; run_idx <= RUNS; run_idx++ )); do
-  # Strict re-check before EVERY run (refuses to start or continue if TB2 is active/imminent).
+  run_label="${LABEL_PREFIX}-${run_idx}"
+  plan_json=$(mktemp)
+  inspect_run_parts "$run_label" "$plan_json"
+  run_status=$("$PY" -I - "$plan_json" <<'PY'
+import json, sys
+print(json.load(open(sys.argv[1], encoding="utf-8"))["status"])
+PY
+  )
+  if [[ $run_status == complete ]]; then
+    log "run $run_idx/$RUNS ($run_label) already complete (100/100 per harness); skipping"
+    rm -f "$plan_json"
+    continue
+  fi
+
+  # Strict re-check before EVERY run/part (refuses to start or continue if TB2 is active/imminent).
   wait_for_ci_inside_window "$MIN_WINDOW_SEC"
   actual_rig_head=$(git -C "$RIG_REPO" rev-parse HEAD 2>/dev/null || true)
-  [[ $actual_rig_head == "$RIG_PIN" ]] || die "rig-runs moved off pin $RIG_PIN (now $actual_rig_head)" 2
-  git -C "$RIG_REPO" diff --quiet HEAD -- bench || die "rig-runs bench/ dirty against $RIG_PIN" 2
+  [[ $actual_rig_head == "$RIG_PIN" ]] || { rm -f "$plan_json"; die "rig-runs moved off pin $RIG_PIN (now $actual_rig_head)" 2; }
+  git -C "$RIG_REPO" diff --quiet HEAD -- bench || { rm -f "$plan_json"; die "rig-runs bench/ dirty against $RIG_PIN" 2; }
 
-  run_label="${LABEL_PREFIX}-${run_idx}"
-  log "run $run_idx/$RUNS start: label=$run_label (${#SAMPLE_TASKS[@]} tasks x 3 harnesses, IA=$NEW_IA)"
   rc=0
-  run_guarded "run $run_idx/$RUNS ($run_label)" env \
-    INVBENCH_SPEND_LEDGER="$B/state/spend-$run_label.jsonl" \
-    INVBENCH_SPEND_CAP_FILE="$B/state/spend-$run_label-cap.json" \
-    INVBENCH_JOB_CAP_USD="$RUN_JOB_CAP_USD" \
-    INVBENCH_TOTAL_CAP_USD="$RUN_TOTAL_CAP_USD" \
-    "$RIG_DIR/compare.sh" "$MODEL" --side-by-side --per-job 1 \
-    --label "$run_label" "${SAMPLE_TASK_ARGS[@]}" "${HARNESSES[@]}" || rc=$?
-  log "run $run_idx/$RUNS end: label=$run_label exit=$rc"
+  if [[ $run_status == fresh ]]; then
+    log "run $run_idx/$RUNS start: label=$run_label (${#SAMPLE_TASKS[@]} tasks x 3 harnesses, IA=$NEW_IA)"
+    run_guarded "run $run_idx/$RUNS ($run_label)" env \
+      INVBENCH_SPEND_LEDGER="$B/state/spend-$run_label.jsonl" \
+      INVBENCH_SPEND_CAP_FILE="$B/state/spend-$run_label-cap.json" \
+      INVBENCH_JOB_CAP_USD="$RUN_JOB_CAP_USD" \
+      INVBENCH_TOTAL_CAP_USD="$RUN_TOTAL_CAP_USD" \
+      "$RIG_DIR/compare.sh" "$MODEL" --side-by-side --per-job 1 \
+      --label "$run_label" "${SAMPLE_TASK_ARGS[@]}" "${HARNESSES[@]}" || rc=$?
+    log "run $run_idx/$RUNS end: label=$run_label exit=$rc"
+  else
+    part_label=$("$PY" -I - "$plan_json" <<'PY'
+import json, sys
+print(json.load(open(sys.argv[1], encoding="utf-8"))["part_label"])
+PY
+    )
+    resume_desc=$("$PY" -I - "$plan_json" <<'PY'
+import json, sys
+p = json.load(open(sys.argv[1], encoding="utf-8"))
+print(", ".join(f"{h} {i['remaining_count']} left ({i['done']} done)" for h, i in p["harnesses"].items()))
+PY
+    )
+    log "run $run_idx/$RUNS resume: part=$part_label ($resume_desc)"
+    run_resumed_part "$part_label" "$plan_json" || rc=$?
+    log "run $run_idx/$RUNS resume end: part=$part_label exit=$rc"
+  fi
+  rm -f "$plan_json"
 
   if (( rc == 4 )); then
-    die "run $run_idx/$RUNS stopped by TB2 window watchdog; refusing to continue" 4
+    die "run $run_idx/$RUNS stopped by TB2 window watchdog; re-run --run in the next open window to resume remaining tasks" 4
   fi
   if (( rc != 0 )); then
     die "run $run_idx/$RUNS ($run_label) failed with exit $rc; refusing to start next run" "$rc"
@@ -1040,3 +1376,5 @@ for (( run_idx = 1; run_idx <= RUNS; run_idx++ )); do
 done
 
 log "all $RUNS SWE-bench held-out run(s) completed cleanly"
+log "report command:"
+print_report_command >&2

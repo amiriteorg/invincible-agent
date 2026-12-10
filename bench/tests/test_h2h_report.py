@@ -1345,6 +1345,207 @@ class SweBenchH2HReportTest(unittest.TestCase):
         self.assertIsNotNone(loaded.seed_info)
         self.assertEqual(loaded.seed_info["text"], "swebv-heldout-2026-12-10")
 
+    def test_swebv_multipart_logical_run_and_refusals(self) -> None:
+        # Part 1 stops mid-way with different splits per harness + CancelledError on interrupted tasks;
+        # Part 2 completes the exact remaining tasks. Report accepts PART1+PART2 as 1 logical run.
+        ia_win = set(SWEBV_SAMPLE[:74])
+        droid_win = set(SWEBV_SAMPLE[:62])
+        cc_win = set(SWEBV_SAMPLE[:58])
+
+        # IA: p1 finishes 0..69 (plus CancelledError on 70), p2 finishes 70..99 (with unrouted URL on 71 -> discounted)
+        ia_p1 = make_swebv_job(
+            self.root,
+            job_name="swebv-1__invincible-agent__deepseek-deepseek-flash__named100",
+            job_id="uuid-ia-p1",
+            harness="invincible-agent",
+            tasks=SWEBV_SAMPLE[:71],
+            passing=ia_win & set(SWEBV_SAMPLE[:70]),
+            errors={SWEBV_SAMPLE[70]: "CancelledError"},
+            wall_minutes=180,
+            version=f"0.3.0 (git {NEW_IA_COMMIT[:12]})",
+            agent_commit=NEW_IA_COMMIT,
+            ledger_path=self.state / "spend-swebv-1.jsonl",
+            cost_per_trial=0.04,
+        )
+        ia_p2 = make_swebv_job(
+            self.root,
+            job_name="swebv-1-p2__invincible-agent__deepseek-deepseek-flash__named30",
+            job_id="uuid-ia-p2",
+            harness="invincible-agent",
+            tasks=SWEBV_SAMPLE[70:],
+            passing=ia_win & set(SWEBV_SAMPLE[70:]),
+            wall_minutes=90,
+            version=f"0.3.0 (git {NEW_IA_COMMIT[:12]})",
+            agent_commit=NEW_IA_COMMIT,
+            commands_by_task={
+                SWEBV_SAMPLE[71]: [(f"curl -s https://unrouted-mirror.example/{SWEBV_SAMPLE[71]}.diff", "ok")],
+            },
+            ledger_path=self.state / "spend-swebv-1-p2.jsonl",
+            cost_per_trial=0.04,
+        )
+        # Droid: p1 finishes 0..77 (plus unfinished 78), p2 finishes 78..99
+        d_p1 = make_swebv_job(
+            self.root,
+            job_name="swebv-1__droid__deepseek-deepseek-flash__named100",
+            job_id="uuid-d-p1",
+            harness="droid",
+            tasks=SWEBV_SAMPLE[:79],
+            passing=droid_win & set(SWEBV_SAMPLE[:78]),
+            unfinished={SWEBV_SAMPLE[78]},
+            wall_minutes=200,
+            version="1.28.0",
+            ledger_path=self.state / "spend-swebv-1.jsonl",
+            cost_per_trial=0.05,
+        )
+        d_p2 = make_swebv_job(
+            self.root,
+            job_name="swebv-1-p2__droid__deepseek-deepseek-flash__named22",
+            job_id="uuid-d-p2",
+            harness="droid",
+            tasks=SWEBV_SAMPLE[78:],
+            passing=droid_win & set(SWEBV_SAMPLE[78:]),
+            wall_minutes=60,
+            version="1.28.0",
+            ledger_path=self.state / "spend-swebv-1-p2.jsonl",
+            cost_per_trial=0.05,
+        )
+        # CC: p1 finishes 0..63, p2 finishes 64..99
+        c_p1 = make_swebv_job(
+            self.root,
+            job_name="swebv-1__claude-code__deepseek-deepseek-flash__named100",
+            job_id="uuid-cc-p1",
+            harness="claude-code",
+            tasks=SWEBV_SAMPLE[:64],
+            passing=cc_win & set(SWEBV_SAMPLE[:64]),
+            wall_minutes=210,
+            version="2.1.337",
+            ledger_path=self.state / "spend-swebv-1.jsonl",
+            cost_per_trial=0.045,
+        )
+        c_p2 = make_swebv_job(
+            self.root,
+            job_name="swebv-1-p2__claude-code__deepseek-deepseek-flash__named36",
+            job_id="uuid-cc-p2",
+            harness="claude-code",
+            tasks=SWEBV_SAMPLE[64:],
+            passing=cc_win & set(SWEBV_SAMPLE[64:]),
+            wall_minutes=110,
+            version="2.1.337",
+            ledger_path=self.state / "spend-swebv-1-p2.jsonl",
+            cost_per_trial=0.045,
+        )
+
+        # (a) Valid multi-part logical run -> concluded=True, BEST, 73 clean passes for IA (74 - 1 discounted in p2)
+        proc = run_cli(
+            "--ia", f"{ia_p1}+{ia_p2}",
+            "--droid", f"{d_p1}+{d_p2}",
+            "--claude-code", f"{c_p1}+{c_p2}",
+            "--splits", str(self.splits),
+            "--state-dir", str(self.state),
+            "--tasks-dir", str(self.root / "no-cache"),
+            "--expected-runs", "1",
+            "--bootstrap", "2000",
+            "--json",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rep = json.loads(proc.stdout)
+        self.assertTrue(rep["concluded"])
+        self.assertTrue(rep["best"])
+        self.assertEqual(rep["verdict"], "best")
+        ia_st = rep["per_split"]["heldout"]["invincible-agent"]
+        self.assertEqual(ia_st["raw_passes_per_run"], [74])
+        self.assertEqual(ia_st["clean_passes_per_run"], [73])
+        self.assertEqual(ia_st["job_ids"], ["uuid-ia-p1+uuid-ia-p2"])
+        self.assertEqual(ia_st["median_job_wall_sec"], 270 * 60.0)
+        self.assertTrue(ia_st["ledger_complete"])
+        self.assertAlmostEqual(ia_st["ledger_cost_total_usd"], 100 * 0.04, places=4)
+        # Adjustment is traced to exact part 2 UUID
+        self.assertEqual(len(rep["adjustments"]), 1)
+        self.assertEqual(rep["adjustments"][0]["job_id"], "uuid-ia-p2")
+        self.assertEqual(rep["adjustments"][0]["task"], SWEBV_SAMPLE[71])
+        # Manifest lists all 6 individual part jobs with part indices
+        self.assertEqual(len(rep["jobs"]), 6)
+        self.assertEqual({j["job_id"] for j in rep["jobs"]}, {
+            "uuid-ia-p1", "uuid-ia-p2", "uuid-d-p1", "uuid-d-p2", "uuid-cc-p1", "uuid-cc-p2"
+        })
+        self.assertTrue(all(j["parts_total"] == 2 for j in rep["jobs"]))
+
+        # (b) Duplicate completed task across parts -> refuses to conclude (exit 1)
+        ia_p2_dup = make_swebv_job(
+            self.root,
+            job_name="swebv-1-p2dup__invincible-agent__deepseek-deepseek-flash__named31",
+            job_id="uuid-ia-p2-dup",
+            harness="invincible-agent",
+            tasks=SWEBV_SAMPLE[69:],  # task 69 was ALREADY completed in p1!
+            passing=ia_win & set(SWEBV_SAMPLE[69:]),
+            version=f"0.3.0 (git {NEW_IA_COMMIT[:12]})",
+            agent_commit=NEW_IA_COMMIT,
+        )
+        proc_dup = run_cli(
+            "--ia", f"{ia_p1}+{ia_p2_dup}",
+            "--droid", f"{d_p1}+{d_p2}",
+            "--claude-code", f"{c_p1}+{c_p2}",
+            "--splits", str(self.splits),
+            "--state-dir", str(self.state),
+            "--tasks-dir", str(self.root / "no-cache"),
+            "--expected-runs", "1",
+            "--json",
+        )
+        self.assertEqual(proc_dup.returncode, 1)
+        dup_reasons = json.loads(proc_dup.stdout)["refusal_reasons"]
+        self.assertTrue(any("duplicate task(s)" in r and SWEBV_SAMPLE[69] in r for r in dup_reasons), dup_reasons)
+
+        # (c) Mismatched agent_source_commit between parts -> refuses to conclude (exit 1)
+        ia_p2_wrong_sha = make_swebv_job(
+            self.root,
+            job_name="swebv-1-p2badsha__invincible-agent__deepseek-deepseek-flash__named30",
+            job_id="uuid-ia-p2-badsha",
+            harness="invincible-agent",
+            tasks=SWEBV_SAMPLE[70:],
+            passing=ia_win & set(SWEBV_SAMPLE[70:]),
+            version=f"0.3.0 (git {NEW_IA_COMMIT[:12]})",
+            agent_commit=OLD_IA_COMMIT,
+        )
+        proc_sha = run_cli(
+            "--ia", f"{ia_p1}+{ia_p2_wrong_sha}",
+            "--droid", f"{d_p1}+{d_p2}",
+            "--claude-code", f"{c_p1}+{c_p2}",
+            "--splits", str(self.splits),
+            "--state-dir", str(self.state),
+            "--tasks-dir", str(self.root / "no-cache"),
+            "--expected-runs", "1",
+            "--json",
+        )
+        self.assertEqual(proc_sha.returncode, 1)
+        sha_reasons = json.loads(proc_sha.stdout)["refusal_reasons"]
+        self.assertTrue(any("disagrees on agent_source_commit" in r for r in sha_reasons), sha_reasons)
+
+        # (d) CancelledError in part 1 NOT completed in part 2 -> refuses to conclude (exit 1)
+        ia_p2_miss = make_swebv_job(
+            self.root,
+            job_name="swebv-1-p2miss__invincible-agent__deepseek-deepseek-flash__named29",
+            job_id="uuid-ia-p2-miss",
+            harness="invincible-agent",
+            tasks=SWEBV_SAMPLE[71:],  # omits task 70 which had CancelledError in p1
+            passing=ia_win & set(SWEBV_SAMPLE[71:]),
+            version=f"0.3.0 (git {NEW_IA_COMMIT[:12]})",
+            agent_commit=NEW_IA_COMMIT,
+        )
+        proc_miss = run_cli(
+            "--ia", f"{ia_p1}+{ia_p2_miss}",
+            "--droid", f"{d_p1}+{d_p2}",
+            "--claude-code", f"{c_p1}+{c_p2}",
+            "--splits", str(self.splits),
+            "--state-dir", str(self.state),
+            "--tasks-dir", str(self.root / "no-cache"),
+            "--expected-runs", "1",
+            "--json",
+        )
+        self.assertEqual(proc_miss.returncode, 1)
+        miss_reasons = json.loads(proc_miss.stdout)["refusal_reasons"]
+        self.assertTrue(any("unfinished trial" in r for r in miss_reasons), miss_reasons)
+        self.assertTrue(any("missing 1 of 100" in r for r in miss_reasons), miss_reasons)
+
 
 if __name__ == "__main__":
     unittest.main()
