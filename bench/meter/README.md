@@ -37,7 +37,7 @@ it holds the spend caps for every paid run.
   - **The fields:** exactly the fields of IA's own requests, which carry each family's normal settings
     (`test/golden/requests`; `BODY_FIELDS`, and `NESTED_FIELDS` for the keys inside object fields).
     - OpenAI-style: `model`, `messages`, `stream`, `stream_options` (`include_usage` only), `tools`, `max_tokens`,
-      `thinking` (`type` only), `reasoning_effort`.
+      `thinking` (`type` only).
     - Anthropic: `model`, `max_tokens`, `stream`, `system`, `messages`, `tools`, `output_config` (`effort` only).
 
     Any other field is refused by name, dotted when nested (`output_config.task_budget`). That covers `speed` (fast
@@ -46,12 +46,11 @@ it holds the spend caps for every paid run.
     too, until a golden request carries it. Two such fields are carried:
     - `thinking`, DeepSeek's switch (`INVINCIBLE_AGENT_THINKING`, `deepseek-thinking-off.json`): its `enabled` is
       Flash's default, and its `disabled` only shortens the reply.
-    - `reasoning_effort`, DeepSeek's effort (`INVINCIBLE_AGENT_EFFORT`, `deepseek-effort-low.json`): `none`, `low`,
-      `high` (the default) or `max`, by DeepSeek's API reference.
-
-    Neither raises the worst case: a reply, its reasoning included, is reserved at its request's `max_tokens`, which
-    bounds DeepSeek's reply with its reasoning, as its API reference has it; or, for an `opencode` run's request
-    without `max_tokens`, at the most any request may ask (below).
+    - `reasoning_effort`, DeepSeek's effort (`INVINCIBLE_AGENT_EFFORT`, `deepseek-effort-low.json`), by a rule of its
+      own (`EFFORT`): only from IA's own runs, only on the `deepseek` upstream, and only at a level that can't raise
+      the bill above DeepSeek's default: `none` (thinking off), `low`, or `high`, the default itself. `max`, `xhigh`
+      and any other value are refused by name (400, `meter: reasoning_effort "max" isn't allowed: …`). Anywhere else
+      it is refused as a field IA doesn't send.
   - **No beta headers** (`anthropic-beta`), not even an empty one: each can switch on a feature the worst case doesn't
     cover. Only `anthropic-version` is passed on.
 - **Other harnesses.** A run opened with `client` `claude-code` or `opencode` may send what that harness sends beyond
