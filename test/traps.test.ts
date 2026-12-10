@@ -38,8 +38,16 @@ const final = (f: { turns: number; summary: string }): string => `${JSON.stringi
  * proxy takes only that run's token, sending a provider key in its place; or, once the run's cap is reached, refuses
  * as the proxy does (402, its fixed text).
  */
-async function fakeMeter(upstreamUrl: string, token: string, opts: { refuse?: boolean | { status: number; message: string } } = {}) {
+interface Refusal {
+  status: number;
+  message: string;
+  /** What every request after the first gets, as when the proxy has stopped the run (it then answers 403). */
+  later?: { status: number; message: string };
+}
+
+async function fakeMeter(upstreamUrl: string, token: string, opts: { refuse?: boolean | Refusal } = {}) {
   const seen = { tokens: [] as string[] };
+  let refused = 0;
   const data = createServer(async (req, res) => {
     const given = String(req.headers.authorization ?? "").replace(/^Bearer /i, "");
     seen.tokens.push(given);
@@ -51,7 +59,8 @@ async function fakeMeter(upstreamUrl: string, token: string, opts: { refuse?: bo
       return;
     }
     if (opts.refuse) {
-      const { status, message } = opts.refuse === true ? { status: 402, message: "meter: this run's cap is reached" } : opts.refuse;
+      const refusal: Refusal = opts.refuse === true ? { status: 402, message: "meter: this run's cap is reached" } : opts.refuse;
+      const { status, message } = refused++ > 0 && refusal.later ? refusal.later : refusal;
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: { message } }));
       return;
@@ -530,9 +539,12 @@ describe("the trap runner, end to end", () => {
   });
 
   it("starts no more runs once the meter has stopped the batch's run (a reply at a speed or tier other than the standard one)", async () => {
+    const stopped = { status: 403, message: "meter: this run is stopped: a reply came at a speed or tier other than the standard one" };
     for (const refuse of [
-      { status: 403, message: "meter: this run is stopped: a reply came at a speed or tier other than the standard one" },
-      { status: 502, message: "meter: the provider replied at a speed or tier other than the standard one; this run is stopped" },
+      stopped,
+      // As the proxy answers (bench/meter/proxy.ts): the reply that stops the run is a 502, which IA retries, and every
+      // request of the run after it gets the 403 above.
+      { status: 502, message: "meter: the provider replied at a speed or tier other than the standard one; this run is stopped", later: stopped },
     ]) {
       const fake = await fakeModel(writes(types));
       const meter = await fakeMeter(fake.url, BATCH_TOKEN, { refuse });
