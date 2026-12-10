@@ -748,7 +748,9 @@ export class AgentSession {
         const batch = prepared.slice(i, j);
         // They run together; their results are told in the order of the calls, whatever order they finish in.
         const done = await Promise.all(batch.map((call) => this.execute(call, signal, deadline)));
-        done.forEach((d, k) => (outcomes[i + k] = this.report(batch[k]!, d)));
+        done.forEach((d, k) => {
+          outcomes[i + k] = this.report(batch[k]!, d);
+        });
         i = j;
       } else {
         outcomes[i] = this.report(p, await this.execute(p, signal, deadline));

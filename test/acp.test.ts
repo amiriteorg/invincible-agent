@@ -508,7 +508,7 @@ describe("ACP", () => {
       (req) => {
         const tools = (req.body.tools as { function: { name: string } }[]).map((t) => t.function.name);
         for (const name of ["mcp__calc__add", "mcp__calc__keys", "mcp__remote__echo"]) assert.ok(tools.includes(name), `${name} is offered`);
-        assert.match(String(openAIMessages(req)[0]!.content), /# MCP servers[^]*## calc\nUse add for any arithmetic\./, "the server's instructions are in the system prompt");
+        assert.match(String(openAIMessages(req)[0]!.content), /# MCP servers[\s\S]*## calc\nUse add for any arithmetic\./, "the server's instructions are in the system prompt");
         return {
           toolCalls: [
             { name: "mcp__calc__add", arguments: { a: 2, b: 3 } },
@@ -1581,7 +1581,7 @@ async function rawAcp(env: Record<string, string>, requests: { method: string; p
     });
     void exited.then((code) => reject(new Error(`the agent exited (${code}) before answering: ${err}`)));
   });
-  requests.forEach((r, i) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: i + 1, method: r.method, params: r.params })}\n`));
+  requests.forEach((r, i) => void child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: i + 1, method: r.method, params: r.params })}\n`));
   try {
     return await answers;
   } finally {
@@ -1598,7 +1598,7 @@ describe("ACP sign-in", () => {
 
   it("advertises the variables it reads as env_var methods, and an agent method, as sent", async () => {
     const [reply] = await rawAcp(claude, [init]);
-    const methods = (reply?.result as { authMethods: Record<string, unknown>[] }).authMethods;
+    const methods = (reply!.result as { authMethods: Record<string, unknown>[] }).authMethods;
     const envVar = methods.filter((m) => m.type === "env_var");
     assert.deepEqual(
       Object.fromEntries(envVar.map((m) => [m.id, (m.vars as { name: string }[]).map((v) => v.name)])),
@@ -1673,7 +1673,7 @@ describe("ACP sign-in", () => {
 
   it("answers initialize with no model set, as the ACP registry starts it, and names the model when a session needs one", async () => {
     const replies = await rawAcp({}, [init, newSession, { method: "session/load", params: { sessionId: "none", cwd: ROOT, mcpServers: [] } }, signIn("environment"), signIn("anthropic")]);
-    const methods = (replies[0]?.result as { authMethods: { id: string }[] }).authMethods.map((m) => m.id);
+    const methods = (replies[0]!.result as { authMethods: { id: string }[] }).authMethods.map((m) => m.id);
     assert.ok(methods.includes("environment"), "an agent method, for the registry");
     const session = errorOf(replies[1]);
     assert.equal(session?.code, -32000);

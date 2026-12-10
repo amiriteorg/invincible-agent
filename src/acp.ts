@@ -194,7 +194,7 @@ export function slashCommand(blocks: readonly ContentBlock[]): { name: string; i
   const first = blocks[0];
   if (first?.type !== "text") return null;
   const match = /^\s*\/([a-z]+)(\s[\s\S]*)?$/i.exec(first.text);
-  const name = match?.[1]!.toLowerCase();
+  const name = match?.[1]?.toLowerCase();
   if (!name || !COMMANDS.some((c) => c.name === name)) return null;
   return { name, input: (match![2] ?? "").trim() };
 }

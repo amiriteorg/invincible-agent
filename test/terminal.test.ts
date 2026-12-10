@@ -209,7 +209,7 @@ describe("terminal tools", { skip: noPty }, () => {
     const { id } = await start({ command: "bash --norc --noprofile", rows: 10, cols: 40 });
     const out = await call("terminal_send", { id, input: "for i in $(seq 1 30); do echo line-$i; done\n", wait_for: "line-30" });
     assert.match(out.content, /\[\d+ lines scrolled off the top since you last looked:\]\n(?:.*\n)*line-1\n/);
-    assert.match(out.content, /\[the screen now:\][^]*line-30/);
+    assert.match(out.content, /\[the screen now:\][\s\S]*line-30/);
     await call("terminal_close", { id });
   });
 

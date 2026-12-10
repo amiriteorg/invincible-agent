@@ -207,7 +207,9 @@ function untrackedLines(top: string, list: string): Line[] {
       closeSync(fd);
     }
     if (buf.subarray(0, 8192).includes(0)) continue;
-    buf.toString("utf8").split("\n").forEach((text, i) => out.push({ file, line: i + 1, text }));
+    buf.toString("utf8").split("\n").forEach((text, i) => {
+      out.push({ file, line: i + 1, text });
+    });
   }
   return out;
 }

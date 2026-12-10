@@ -108,7 +108,7 @@ describe("a patch", () => {
     refused("*** Begin Patch\n*** Delete File: a\nstray\n*** End Patch", /takes no lines after it/);
     refused("*** Begin Patch\n*** Update File: a\n*** End Patch", /has no changes/);
     refused("*** Begin Patch\n*** Add File: a\n+x\n*** Move to: b\n*** End Patch", /belongs right after an "\*\*\* Update File:" line/);
-    refused("just some text", /^No file named[^]*A patch looks like:\n\*\*\* Begin Patch\n\*\*\* Update File: path\/to\/file/);
+    refused("just some text", /^No file named[\s\S]*A patch looks like:\n\*\*\* Begin Patch\n\*\*\* Update File: path\/to\/file/);
   });
 });
 
@@ -166,7 +166,7 @@ describe("a patch's changes", () => {
     assert.equal(refused.ok, false);
     if (refused.ok) return;
     assert.match(refused.error, /^a\.py: the second change didn't fit: these lines \(kept and taken out\) weren't found:\n {2} {4}go\(42\)\n {2} {4}halt\(\)\n/);
-    assert.match(refused.error, /The lines most like them:\n[^]*6\t {4}go\(1\)\n {5}7\t {4}halt\(\)/);
+    assert.match(refused.error, /The lines most like them:\n[\s\S]*6\t {4}go\(1\)\n {5}7\t {4}halt\(\)/);
     assert.match(refused.error, /Nothing was changed\./);
   });
 });
@@ -291,7 +291,7 @@ describe("the apply_patch tool", () => {
     const { ctx } = setUp("refusals");
     const one = async (body: string): Promise<string> => (await call("apply_patch", { input: `*** Begin Patch\n${body}\n*** End Patch` }, ctx)).content;
     assert.match(await one("*** Add File: keep.txt\n+x"), /keep\.txt already exists: change it with "\*\*\* Update File: keep\.txt"\. Nothing was changed\./);
-    assert.match(await one("*** Delete File: nope.txt"), /No such file or folder: nope\.txt\.[^]*It can't be deleted\. Nothing was changed\./);
+    assert.match(await one("*** Delete File: nope.txt"), /No such file or folder: nope\.txt\.[\s\S]*It can't be deleted\. Nothing was changed\./);
     assert.match(await one("*** Update File: nope.py\n@@\n-a\n+b"), /To make it, use "\*\*\* Add File: nope\.py"\./);
     assert.match(await one("*** Update File: keep.txt\n*** Move to: old.txt\n@@\n-x\n+y"), /old\.txt already exists: the patch would move keep\.txt over it\./);
     assert.match(await one("*** Update File: ../outside.txt\n@@\n-a\n+b"), /outside/i);

@@ -46,10 +46,9 @@ jobs:
             echo "The tag $TAG is on $(git rev-parse HEAD), which isn't on main." >&2
             exit 1
           fi
-      # The build is a step of its own, so prepare needn't run, and no dependency's install script does.
+      # No dependency's install script runs; npm run check builds, so prepare needn't.
       - run: npm ci --ignore-scripts
-      - run: npm run typecheck
-      - run: npm run build
-      - run: npm test
+      # The one gate: build, lint, format check, typecheck, and the tests, the published bin's included.
+      - run: npm run check
       # With provenance, from this workflow's run. prepublishOnly builds and tests again.
       - run: npm publish --provenance --access public

@@ -1105,7 +1105,7 @@ describe("headless runs", () => {
       (req) => {
         const tools = (req.body.tools as { function: { name: string } }[]).map((t) => t.function.name);
         for (const name of ["mcp__calc__add", "mcp__calc__keys", "mcp__remote__echo"]) assert.ok(tools.includes(name), `${name} is offered`);
-        assert.match(String(openAIMessages(req)[0]!.content), /# MCP servers[^]*## calc\nUse add for any arithmetic\./, "the server's instructions are in the system prompt");
+        assert.match(String(openAIMessages(req)[0]!.content), /# MCP servers[\s\S]*## calc\nUse add for any arithmetic\./, "the server's instructions are in the system prompt");
         return {
           toolCalls: [
             { name: "mcp__calc__add", arguments: { a: 2, b: 3 } },

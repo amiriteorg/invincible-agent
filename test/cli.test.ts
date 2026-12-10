@@ -361,7 +361,10 @@ describe("the command line", () => {
 
 
   const built = join(ROOT, "dist", "cli.js");
-  it("runs from the built JavaScript too (the published bin)", { skip: existsSync(built) ? false : "dist/ isn't built: run npm run build" }, () => {
+  // npm run check builds first and sets REQUIRE_DIST: there a missing dist/ fails this test rather than skipping it.
+  const skipBin = existsSync(built) || process.env.REQUIRE_DIST === "1" ? false : "dist/ isn't built: run npm run build";
+  it("runs from the built JavaScript too (the published bin)", { skip: skipBin }, () => {
+    assert.ok(existsSync(built), "dist/cli.js is missing: npm run build makes it");
     const run = spawnSync(process.execPath, [built, "--version"], { encoding: "utf8", env: testEnv() });
     assert.equal(run.status, 0, run.stderr);
     assert.equal(run.stdout.trim(), VERSION);

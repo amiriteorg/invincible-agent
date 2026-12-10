@@ -1,5 +1,5 @@
-# The test suite on every pull request and every push to main: Linux and macOS, on the oldest Node the package
-# supports (engines: >=22.18) and the newest. A read-only token, no secrets, actions pinned by commit.
+# The quality gate (npm run check) on every pull request and every push to main: Linux and macOS, on the oldest Node
+# the package supports (engines: >=22.18) and the newest. A read-only token, no secrets, actions pinned by commit.
 name: CI
 
 on:
@@ -32,9 +32,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ matrix.node }}
-      # The build is a step of its own, so prepare needn't run, and no dependency's install script does.
+      # No dependency's install script runs; npm run check builds, so prepare needn't.
       - run: npm ci --ignore-scripts
-      - run: npm run typecheck
-      # dist/, for the test that runs the published bin.
-      - run: npm run build
-      - run: npm test
+      # The one gate: build, lint, format check, typecheck, and the tests, the published bin's included.
+      - run: npm run check

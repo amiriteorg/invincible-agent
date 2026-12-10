@@ -231,7 +231,7 @@ describe("paths a task names", () => {
   });
 });
 
-const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 describe("the end of a run", () => {
   it("names, when little time is left, the paths the task names that don't exist yet", async () => {
@@ -240,7 +240,7 @@ describe("the end of a run", () => {
     const s = session(provider);
     await s.run(`Put the moves in ${out}.`, { timeoutMs: 2 * 60_000 });
     const note = /\[turn [^\]]*\]$/.exec(String(s.messages.find((m) => m.role === "tool")?.content))?.[0] ?? "";
-    assert.match(note, new RegExp(`little budget is left; .*soon\\. The task names ${escape(out)}, which doesn't exist yet: if it's an output the task asks you to write, not one its own commands make, write your best result to it now\\.\\]$`));
+    assert.match(note, new RegExp(`little budget is left; .*soon\\. The task names ${escapeRegExp(out)}, which doesn't exist yet: if it's an output the task asks you to write, not one its own commands make, write your best result to it now\\.\\]$`));
   });
 
   it("names, before the final check, the paths the task names that don't exist and the jobs still running", async () => {
@@ -256,7 +256,7 @@ describe("the end of a run", () => {
       assert.match(
         check,
         new RegExp(
-          `^The task names ${escape(out)}, which doesn't exist\\. If the task asks you to write it, write it; if one of the task's own commands makes it \\(a build's output, say\\), leave that to the command\\. Still running in the background: ${job.id} \\(sleep 31, started [^)]*\\)\\. Stop with bash_kill any the task doesn't need running at the end\\.\\n\\nBefore you finish, check your result the way the task's checker will`,
+          `^The task names ${escapeRegExp(out)}, which doesn't exist\\. If the task asks you to write it, write it; if one of the task's own commands makes it \\(a build's output, say\\), leave that to the command\\. Still running in the background: ${job.id} \\(sleep 31, started [^)]*\\)\\. Stop with bash_kill any the task doesn't need running at the end\\.\\n\\nBefore you finish, check your result the way the task's checker will`,
         ),
       );
     } finally {
@@ -285,7 +285,7 @@ describe("the end of a run", () => {
     const check = String(s.messages.find((m) => m.role === "user" && /check your result/.test(String(m.content)))?.content);
     assert.match(
       check,
-      new RegExp(`^The task names ${escape(a)}, ${escape(b)}, which don't exist\\. Write those the task asks you to write; leave those its own commands make \\(a build's output, say\\) to the commands\\.\\n\\nBefore you finish`),
+      new RegExp(`^The task names ${escapeRegExp(a)}, ${escapeRegExp(b)}, which don't exist\\. Write those the task asks you to write; leave those its own commands make \\(a build's output, say\\) to the commands\\.\\n\\nBefore you finish`),
     );
   });
 });

@@ -532,7 +532,9 @@ export function commandsIn(command: string, depth = 0): RunCommand[] {
       });
     }
   };
-  line.commands.forEach((texts, k) => visit(texts.map((text, n) => ({ text, bare: line.bare[k]![n]! })), line.dynamic[k]!));
+  line.commands.forEach((texts, k) => {
+    visit(texts.map((text, n) => ({ text, bare: line.bare[k]![n]! })), line.dynamic[k]!);
+  });
   if (depth < 3) {
     for (const script of line.scripts) found.push(...commandsIn(script, depth + 1));
     if (line.commands.some((texts) => SHELLS.has(unwrap(texts.map(plain))[0]?.text ?? ""))) {
