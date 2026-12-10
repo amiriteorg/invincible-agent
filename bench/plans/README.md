@@ -305,8 +305,8 @@ data the task gives, one check must compare them with something the computation 
 
 **Its arms:**
 - **Step 1:** `BEFORE` is main's commit on the day. `AFTER` is this fix's head with that commit merged in, so the two
-  differ by the fix alone. `CHECKOUT` is a checkout at `AFTER`, so both arms run the 18 traps, `route-length` among
-  them.
+  differ by the fix alone. `CHECKOUT` is a checkout at `AFTER`, so both arms run every trap there, `route-length`
+  among them.
 - **Step 2:** `bench/plans/dev14-ab.sh --label gate-numbers --base-commit <BEFORE> --after-commit <AFTER>`, on the
   same two commits.
 - **Cost, estimated:** about $0.26 for step 1 (fix 4's A/B of 17 traps cost $0.243), and $1.2–1.3 an arm for step 2
