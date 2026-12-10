@@ -650,7 +650,7 @@ describe("the metering proxy", () => {
   });
 
   /** IA's own first request for a family (test/golden/requests), the request the proxy must take as it is. */
-  const golden = (name: "anthropic" | "deepseek" | "deepseek-thinking-off" | "gemini"): Record<string, unknown> =>
+  const golden = (name: "anthropic" | "deepseek" | "deepseek-thinking-off" | "deepseek-effort-low" | "gemini"): Record<string, unknown> =>
     (JSON.parse(readFileSync(join(ROOT, "test", "golden", "requests", `${name}.json`), "utf8")) as { body: Record<string, unknown> }).body;
   const anthUp = (url: string, model = "claude-haiku-5-5"): Upstream => ({
     baseUrl: url,
@@ -676,9 +676,12 @@ describe("the metering proxy", () => {
   it("N2: takes IA's own requests as they are, and its allow lists are exactly their top-level fields", async () => {
     const { BODY_FIELDS } = (await import("../bench/meter/proxy.ts")) as { BODY_FIELDS?: Record<string, readonly string[]> };
     assert.ok(BODY_FIELDS, "the proxy has allow lists");
-    // Chat Completions: the fields of every golden request in that format, DeepSeek's thinking switch among them.
-    const openai = ["deepseek", "deepseek-thinking-off", "gemini"] as const;
-    assert.deepEqual([...BODY_FIELDS.openai!].sort(), [...new Set(openai.flatMap((name) => Object.keys(golden(name))))].sort());
+    // Chat Completions: the fields of every golden request in that format, DeepSeek's thinking switch among them. Its
+    // reasoning effort isn't on the list: it is DeepSeek's alone, taken by its own rule (the test after this one).
+    const openai = ["deepseek", "deepseek-thinking-off", "deepseek-effort-low", "gemini"] as const;
+    const fields = [...new Set(openai.flatMap((name) => Object.keys(golden(name))))];
+    assert.deepEqual([...BODY_FIELDS.openai!].sort(), fields.filter((k) => k !== "reasoning_effort").sort());
+    assert.ok(fields.includes("reasoning_effort") && !Object.hasOwn(golden("gemini"), "reasoning_effort"), "only a DeepSeek golden carries it");
     assert.deepEqual([...BODY_FIELDS.anthropic!].sort(), Object.keys(golden("anthropic")).sort());
     const { NESTED_FIELDS } = (await import("../bench/meter/proxy.ts")) as { NESTED_FIELDS?: Record<string, readonly string[]> };
     assert.ok(NESTED_FIELDS, "the proxy has nested allow lists");
@@ -692,17 +695,18 @@ describe("the metering proxy", () => {
       Object.fromEntries(Object.entries(nested).map(([k, v]) => [k, [...v].sort()])),
       "nested keys: exactly the goldens'",
     );
-    const up = await fake("openai", turns(4));
+    const up = await fake("openai", turns(5));
     const upA = await fake("anthropic", turns(2));
     const m = await startMeter(
       "g",
-      { deep: deep(up.url), gem: { ...deep(up.url), models: [String(golden("gemini").model)] }, anth: anthUp(upA.url, String(golden("anthropic").model)) },
+      { deepseek: deep(up.url), gem: { ...deep(up.url), models: [String(golden("gemini").model)] }, anth: anthUp(upA.url, String(golden("anthropic").model)) },
       { dayCapUsd: 10 },
     );
     const token = await open(m.socket, "golden", 5);
     for (const [route, family, headers] of [
-      ["deep/chat/completions", "deepseek", { authorization: `Bearer ${token}` }],
-      ["deep/chat/completions", "deepseek-thinking-off", { authorization: `Bearer ${token}` }],
+      ["deepseek/chat/completions", "deepseek", { authorization: `Bearer ${token}` }],
+      ["deepseek/chat/completions", "deepseek-thinking-off", { authorization: `Bearer ${token}` }],
+      ["deepseek/chat/completions", "deepseek-effort-low", { authorization: `Bearer ${token}` }],
       ["gem/chat/completions", "gemini", { authorization: `Bearer ${token}` }],
       ["anth/v1/messages", "anthropic", { "x-api-key": token, "anthropic-version": "2023-06-01" }],
     ] as const) {
@@ -714,6 +718,56 @@ describe("the metering proxy", () => {
       [{ type: "disabled" }],
       "the switch reaches DeepSeek as IA sent it",
     );
+    assert.deepEqual(
+      up.requests.map((r) => (r.body as { reasoning_effort?: unknown }).reasoning_effort).filter(Boolean),
+      ["low"],
+      "the effort reaches DeepSeek as IA sent it",
+    );
+  });
+
+  it("takes reasoning_effort only from IA's own runs on DeepSeek's upstream, at none, low or high: none raises the bill", async () => {
+    const up = await fake("openai", turns(3));
+    const upG = await fake("openai", turns(1));
+    const m = await startMeter("effort", { deepseek: deep(up.url), gemini: { ...deep(upG.url), models: ["models/gemini-4-neon"] } }, { dayCapUsd: 10 });
+    const ia = await open(m.socket, "ia-effort", 5);
+    const opened = await control(m.socket, "POST", "/runs", { run: "opencode-effort", capUsd: 5, client: "opencode" });
+    assert.equal(opened.status, 200, JSON.stringify(opened.json));
+    const opencode = String(opened.json.token);
+    const body = (effort: unknown, model = "deepseek-flash") => JSON.stringify({ ...golden("deepseek-effort-low"), model, reasoning_effort: effort });
+    const ask = (route: string, token: string, effort: unknown, model?: string) =>
+      post(`${m.base}/${route}/chat/completions`, { authorization: `Bearer ${token}` }, body(effort, model));
+    // Thinking off, DeepSeek's low, and its default (high): taken from IA's own runs, as sent.
+    for (const effort of ["none", "low", "high"]) assert.equal((await ask("deepseek", ia, effort)).status, 200, effort);
+    assert.deepEqual(
+      up.requests.map((r) => (r.body as { reasoning_effort?: unknown }).reasoning_effort),
+      ["none", "low", "high"],
+    );
+    // Any other level, max and xhigh among them, is refused by name, and goes nowhere.
+    for (const effort of ["max", "xhigh", "medium", "minimal", "HIGH", 3]) {
+      const r = await ask("deepseek", ia, effort);
+      assert.deepEqual(
+        [r.status, message(r)],
+        [
+          400,
+          `meter: reasoning_effort ${JSON.stringify(String(effort))} isn't allowed: only none, low or high, which can't raise the bill above DeepSeek's default (high)`,
+        ],
+        String(effort),
+      );
+    }
+    // Only on DeepSeek's upstream, and only in IA's own runs: elsewhere it is a field like any other IA doesn't send.
+    for (const [route, token, model] of [
+      ["gemini", ia, "models/gemini-4-neon"],
+      ["deepseek", opencode, "deepseek-flash"],
+    ] as const) {
+      const r = await ask(route, token, "low", model);
+      assert.deepEqual(
+        [r.status, message(r)],
+        [400, 'meter: the request field "reasoning_effort" isn\'t allowed'],
+        `${route}, ${token === ia ? "IA" : "OpenCode"}`,
+      );
+    }
+    assert.equal(up.requests.length, 3, "nothing refused reached DeepSeek");
+    assert.equal(upG.requests.length, 0, "nor Gemini");
   });
 
   it("N2: refuses every other top-level field, n above 1, speed and beta headers, forwarding none of them", async () => {

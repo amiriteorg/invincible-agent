@@ -83,12 +83,20 @@ const ALLOWED: Record<Upstream["format"], string> = { openai: "/chat/completions
  * provider: no other field goes out, so none can raise a request's price past its worst case (a speed, a service tier,
  * fallbacks, a data region, a server feature). IA sends more only when told to by its flags (temperature, thinking,
  * other efforts), and those are refused here until the golden requests carry them. One does: DeepSeek's thinking switch
- * (INVINCIBLE_AGENT_THINKING), whose "enabled" is Flash's default and whose "disabled" only shortens the reply.
+ * (INVINCIBLE_AGENT_THINKING), whose "enabled" is Flash's default and whose "disabled" only shortens the reply. DeepSeek's
+ * reasoning effort, which a golden request carries too, has a rule of its own: EFFORT.
  */
 export const BODY_FIELDS: Record<Upstream["format"], readonly string[]> = {
   openai: ["model", "messages", "stream", "stream_options", "tools", "max_tokens", "thinking"],
   anthropic: ["model", "max_tokens", "stream", "system", "messages", "tools", "output_config"],
 };
+
+/**
+ * DeepSeek's reasoning effort (INVINCIBLE_AGENT_EFFORT, deepseek-effort-low.json), taken only from IA's own runs, only
+ * on DeepSeek's Chat Completions upstream, and only at a level that can't raise the bill above DeepSeek's default (high):
+ * none (thinking off), low, or high itself. max (longer reasoning), xhigh and any other value are refused by name.
+ */
+export const EFFORT = { upstream: "deepseek", levels: ["none", "low", "high"] } as const;
 
 /** Inside those fields that are objects, the keys IA's golden requests use, and no others. */
 export const NESTED_FIELDS: Readonly<Record<string, readonly string[]>> = {
@@ -177,10 +185,18 @@ function strayEdit(profile: ClientProfile | null, parsed: Record<string, unknown
   return null;
 }
 
-/** The first field (dotted when nested) a request carries that IA's own requests, or its client's, don't, else null. */
-function strayField(format: Upstream["format"], parsed: Record<string, unknown>, profile: ClientProfile | null = null): string | null {
+/**
+ * The first field (dotted when nested) a request carries that IA's own requests, or its client's, don't, else null. `more`:
+ * fields taken by a rule of their own on this request (EFFORT).
+ */
+function strayField(
+  format: Upstream["format"],
+  parsed: Record<string, unknown>,
+  profile: ClientProfile | null = null,
+  more: readonly string[] = [],
+): string | null {
   for (const [k, v] of Object.entries(parsed)) {
-    if (!BODY_FIELDS[format].includes(k) && !profile?.fields?.includes(k)) return k;
+    if (!BODY_FIELDS[format].includes(k) && !profile?.fields?.includes(k) && !more.includes(k)) return k;
     const inner = profile?.nested?.[k] ?? NESTED_FIELDS[k];
     if (!inner) continue;
     if (!v || typeof v !== "object" || Array.isArray(v)) return k;
@@ -910,7 +926,18 @@ export class Meter {
       // What could raise the price past the worst case is refused by name first, then every field IA doesn't send.
       if (parsed.speed !== undefined) return fail(res, "speed");
       if (parsed.n !== undefined && parsed.n !== 1) return fail(res, "n");
-      const stray = strayField(upstream.format, parsed, profile) ?? strayEdit(profile, parsed);
+      // DeepSeek's reasoning effort: from IA's own runs on DeepSeek's upstream, at a level that can't raise the bill.
+      const effortTaken = profile === null && name === EFFORT.upstream;
+      const effort = parsed.reasoning_effort;
+      if (effortTaken && effort !== undefined && !(EFFORT.levels as readonly unknown[]).includes(effort)) {
+        const given = capped(String(effort).replace(/[^\w.-]/g, "?"));
+        return send(
+          res,
+          400,
+          `meter: reasoning_effort "${given}" isn't allowed: only none, low or high, which can't raise the bill above DeepSeek's default (high)`,
+        );
+      }
+      const stray = strayField(upstream.format, parsed, profile, effortTaken ? ["reasoning_effort"] : []) ?? strayEdit(profile, parsed);
       if (stray !== null) return send(res, 400, `meter: the request field "${capped(stray.replace(/[^\w.-]/g, "?"))}" isn't allowed`);
       const tools = Array.isArray(parsed.tools) ? (parsed.tools as Record<string, unknown>[]) : [];
       const serverTools =

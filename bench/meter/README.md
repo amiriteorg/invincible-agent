@@ -43,10 +43,15 @@ it holds the spend caps for every paid run.
 
     Any other field is refused by name, dotted when nested (`output_config.task_budget`). That covers `speed` (fast
     mode, twice the price), `n` above 1, `service_tier`, `inference_geo`, `fallbacks`, `context_management` and
-    top-level `cache_control`. IA's optional `temperature` and `reasoning_effort`, which it sends only when its flags
-    say so, are refused too, until the golden requests carry them. `thinking` is carried by one: DeepSeek's switch
-    (`INVINCIBLE_AGENT_THINKING`, `deepseek-thinking-off.json`), whose `enabled` is Flash's default and whose
-    `disabled` only shortens the reply, so neither raises the worst case.
+    top-level `cache_control`. IA's optional `temperature`, which it sends only when its flags say so, is refused
+    too, until a golden request carries it. Two such fields are carried:
+    - `thinking`, DeepSeek's switch (`INVINCIBLE_AGENT_THINKING`, `deepseek-thinking-off.json`): its `enabled` is
+      Flash's default, and its `disabled` only shortens the reply.
+    - `reasoning_effort`, DeepSeek's effort (`INVINCIBLE_AGENT_EFFORT`, `deepseek-effort-low.json`), by a rule of its
+      own (`EFFORT`): only from IA's own runs, only on the `deepseek` upstream, and only at a level that can't raise
+      the bill above DeepSeek's default: `none` (thinking off), `low`, or `high`, the default itself. `max`, `xhigh`
+      and any other value are refused by name (400, `meter: reasoning_effort "max" isn't allowed: …`). Anywhere else
+      it is refused as a field IA doesn't send.
   - **No beta headers** (`anthropic-beta`), not even an empty one: each can switch on a feature the worst case doesn't
     cover. Only `anthropic-version` is passed on.
 - **Other harnesses.** A run opened with `client` `claude-code` or `opencode` may send what that harness sends beyond

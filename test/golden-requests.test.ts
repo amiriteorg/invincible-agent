@@ -57,12 +57,13 @@ function pinned(r: RecordedRequest): unknown {
 
 /**
  * The study's own models (docs/cross-model.md): each family's golden file pins what that model is sent. And DeepSeek with
- * its thinking switched off (INVINCIBLE_AGENT_THINKING=off), a field the metering proxy takes because a golden file
- * carries it (bench/meter).
+ * its thinking switched off (INVINCIBLE_AGENT_THINKING=off) or its reasoning effort at low (INVINCIBLE_AGENT_EFFORT=low),
+ * fields the metering proxy takes because a golden file carries them (bench/meter).
  */
 const CASES: { family: string; file?: string; style: "openai" | "anthropic"; model: string; env?: Record<string, string> }[] = [
   { family: "deepseek", style: "openai", model: "deepseek-flash" },
   { family: "deepseek", file: "deepseek-thinking-off", style: "openai", model: "deepseek-flash", env: { INVINCIBLE_AGENT_THINKING: "off" } },
+  { family: "deepseek", file: "deepseek-effort-low", style: "openai", model: "deepseek-flash", env: { INVINCIBLE_AGENT_EFFORT: "low" } },
   { family: "gemini", style: "openai", model: "models/gemini-4-neon" },
   { family: "anthropic", style: "anthropic", model: "claude-opus-5-5" },
 ];
