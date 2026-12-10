@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The done-gate's checklist gains one line, for numbers computed from data the task gives: one check must compare
+  them with something the computation didn't produce (a value or range the task states, a property any correct answer
+  has, or a second method that reads the data its own way). Computing them the same way again checks nothing.
+
 ## 0.3.0
 
 The done-gate and three fixes after it. On 15 Terminal-Bench 2 tasks, three samples each, DeepSeek Flash: 41/45 against

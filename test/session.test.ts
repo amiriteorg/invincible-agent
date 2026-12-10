@@ -377,10 +377,11 @@ describe("the done-gate", () => {
     );
   });
 
-  it("asks as 0.3.0 does (6a2a2a5): the three lines fix 4 added did worse on the traps, and were taken out", () => {
+  it("asks as 0.3.0 does (6a2a2a5), plus one line for numbers computed from data: fix 4's three broader lines did worse", () => {
     // The done-gate's request, pinned whole. Fix 4 (#113) added three checklist lines (examples as formats,
     // independent answers, checks that disagree); the traps A/B went from 46/51 to 44/51, and from 4/6 to 2/6 on the
-    // two traps made for them. Those traps stay, to measure the next try.
+    // two traps made for them, so they were taken out (#117). The one line here is narrower: only for numbers computed
+    // from given data, where the gate passed self-confirming checks (10 Dec), and it is measured before it merges.
     const task = "Write a.c, under 100 bytes, that prints hi.";
     assert.equal(
       gateRequest(task),
@@ -397,6 +398,7 @@ List each requirement in it that a command can check: every file or path it name
 - Fresh inputs: if the checker may run your program on inputs of its own, run it on a few new ones you make, not only on the examples.
 - Defaults kept: don't silence a program's output or change options the task didn't ask you to change; a checker may rely on them.
 - Nothing copied by hand: rebuild or compare by code any data you typed in from earlier output (values, tables, lists).
+- Numbers from data: if your result is numbers you computed from data the task gives, one check must compare them with something your computation didn't produce: a value or range the task states, a property any correct answer has, or a second method that reads the data its own way. Computing them your way again checks nothing.
 Fix whatever fails and run verify again. Finish when every check passes; if a requirement can't be met, say which and why in your final summary.`,
     );
   });
