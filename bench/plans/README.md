@@ -215,3 +215,34 @@ python3 -I bench/plans/effort_rule.py tb2 /srv/invincible-bench/jobs/effort-base
 **Tests:**
 - `bench/tests/test_effort_low.py`, for the script, in the rig's sandbox as `heldout-donegate.sh`'s;
 - `bench/tests/test_effort_rule.py`, for the rule.
+
+### Measured, not a lever (10 Dec 2026)
+
+Two "do less" levers were measured from the recorded runs and closed. Don't reopen them without new data.
+- **The data:** IA's TB2 development trials in the five main runs (6 Dec full, repeat 1, and the 9 Dec before, gate and
+  fixes arms), 300 trials, read-only.
+- **The dollars** are inferred, at $2.14e-7 an output character (the fixes arm's non-reasoning output, off-peak).
+
+**`verify`'s repeated checks.**
+- **How much `verify` costs:** about 5.9% of the bill. In the gate and fixes arms, it ran 2.4–2.5 calls a trial,
+  7.3–7.6 checks a call, about 414 characters a check.
+- **Checks that repeat an earlier one in the same trial:** 9–10% of the checks, 8–10% of `verify`'s characters, about
+  $0.00015 a trial in all.
+  - Most come after a change, which the done-gate requires: a run ends only when its last `verify`, after the last
+    change, passes every check.
+  - Pure repeats, with nothing between or twice in one call, are $0.00003–0.00007 a trial.
+- **The volume is in new checks:** a trial's largest call runs a median of about 4× the task's hidden tests (median 3,
+  1–7). One test can check several requirements, so the ratio isn't proof of excess.
+- **The only lever** is fewer or merged checks, which is a done-gate prompt change: an A/B (`bench/traps`). At half the
+  checks, it would save about $0.0008 a trial.
+
+**Bash heredoc file writes instead of `write`.**
+- **How common:** 1,091 heredoc file writes against 350 `write` calls.
+- **IA doesn't steer to them.** The system prompt and `write`'s description say to use `write` for a new file. The one
+  heredoc hint, in the error for a `write` or `edit` call cut off at the output limit, fired at most once a run.
+- **They write and run in one call.** 97% have more in the same command (a run 56%, file commands 9%, `cd` 8%,
+  other 24%), and 90% name the written file again.
+- **Their failures come from the run, not from quoting.** They fail 14% when a run follows, 4% after file commands.
+  Bash syntax failures: 1 in 1,091. Unclosed: 2.
+- **Moving them to `write`** would cost the same characters and split each write-and-run in two: about 3.3 more requests
+  a trial, about +10% (inferred). Not a lever.
