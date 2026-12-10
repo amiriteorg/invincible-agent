@@ -296,3 +296,25 @@ Merge the fix only if both hold:
 2026, before any of these runs.
 
 **Tests:** `bench/tests/test_dev14_ab.py`, for the script; `bench/tests/test_quality_rule.py`, for the rule.
+
+### The container's limits: `container-limits`
+
+**The fix** (`src/util/cpus.ts`, `src/util/memory.ts`, `src/agent/prompt.ts`): the system prompt's CPU line counts what
+`nproc` counts, the affinity mask, so its warning about a container's CPU quota shows again. A container's memory limit
+below what `free` reports gets a line of its own. Both lines appear only in a container with such a limit. There's no
+new trap: the traps run without container limits.
+
+**Its arms:**
+- **Step 1, the traps A/B: not run.** The traps' host has no container limits: the runner sets none, and IA reads them
+  at the root of `/sys/fs/cgroup`, where a host has no `cpu.max` or `memory.max`. So both commits give the traps the
+  same system prompt, and the A/B would be an A/A (inferred from the code). Before step 2 is scheduled, that's checked
+  on the traps' host: `ls /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max` finds neither file. If it finds one, step 1
+  runs as for the other fixes.
+- **Step 2:** `bench/plans/dev14-ab.sh --label container-limits --base-commit <BEFORE> --after-commit <AFTER>`, where
+  `BEFORE` is main's commit on the day and `AFTER` is this fix's head with that commit merged in. TB2's containers have
+  limits: the recorded trials' prompts said "CPUs: 1" or "CPUs: 2" where `nproc` said 32. So the arms differ there.
+- **Cost, estimated:** $1.2–1.3 an arm (the 9 Dec arms).
+
+**Fixed before any run.** The rule is `quality_rule.py` as fixed in cc6d97693d6d377a43e7bfcb42986c1cea809515 (#140) on
+10 Dec 2026; step 2's part of it decides. These arms were set in this fix's pull request on 10 Dec 2026, before any run:
+that commit is this A/B's pre-registration. The fix doesn't merge before step 2 holds.

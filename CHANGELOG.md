@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- In a container whose CPU quota is below what `nproc` reports, the system prompt says so again (`- CPUs: 1 usable (a
+  container limit; nproc and the like report 32): …`). It had compared the quota with Node's `availableParallelism()`,
+  which applies the quota itself since libuv 1.49, so the line never showed, and runs sized their builds by `nproc`.
+- A container's memory limit below what `free` reports gets a line of its own in the system prompt (`- Memory: 2 GiB
+  usable (a container limit; free and the like report 181 GiB): …`).
+
 ## 0.3.0
 
 The done-gate and three fixes after it. On 15 Terminal-Bench 2 tasks, three samples each, DeepSeek Flash: 41/45 against
