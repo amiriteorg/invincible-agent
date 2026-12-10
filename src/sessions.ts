@@ -4,7 +4,21 @@
  * command output and file contents, like a transcript. They are listed (session/list) from the head of each file, and
  * the ones not written to in a while are removed when the agent starts.
  */
-import { chmodSync, closeSync, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  fchmodSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
@@ -146,8 +160,15 @@ export class SessionStore {
     const why = this.notOwn(stat.mode, stat.uid);
     if (why !== null) {
       // Neither swept nor tightened: what's in it, and who may read it, isn't the agent's to decide.
-      if (loose) return { removed: 0, warning: `the sessions folder ${this.dir} is open to others (mode ${(stat.mode & 0o777).toString(8)}), and was left so: ${why}. Each session's file is its owner's only, and none is removed from it when old.` };
-      return { removed: 0, warning: keepDays > 0 ? `the sessions folder ${this.dir} isn't the agent's own (${why}): no session is removed from it when old.` : null };
+      if (loose)
+        return {
+          removed: 0,
+          warning: `the sessions folder ${this.dir} is open to others (mode ${(stat.mode & 0o777).toString(8)}), and was left so: ${why}. Each session's file is its owner's only, and none is removed from it when old.`,
+        };
+      return {
+        removed: 0,
+        warning: keepDays > 0 ? `the sessions folder ${this.dir} isn't the agent's own (${why}): no session is removed from it when old.` : null,
+      };
     }
     const removed = this.sweep(keepDays, now);
     if (loose) chmodSync(this.dir, 0o700);
@@ -246,7 +267,20 @@ export class SessionStore {
     const temp = `${path}.${process.pid}.tmp`;
     // In this order, whatever the caller's: session/list reads what comes before the history.
     const { version, id, cwd, mode, model, created, updated, title, usage, running, history, updates } = session;
-    const ordered = { version, id, cwd, mode, ...(model !== undefined ? { model } : {}), created, updated, ...(title !== undefined ? { title } : {}), ...(usage !== undefined ? { usage } : {}), ...(running ? { running } : {}), history, updates };
+    const ordered = {
+      version,
+      id,
+      cwd,
+      mode,
+      ...(model !== undefined ? { model } : {}),
+      created,
+      updated,
+      ...(title !== undefined ? { title } : {}),
+      ...(usage !== undefined ? { usage } : {}),
+      ...(running ? { running } : {}),
+      history,
+      updates,
+    };
     const fd = openSync(temp, "w", 0o600);
     try {
       fchmodSync(fd, 0o600);
@@ -274,7 +308,15 @@ export class SessionStore {
       throw new Error(`the file of session ${id} is damaged`);
     }
     const history = session?.history;
-    if (session?.version !== 1 || session.id !== id || typeof session.cwd !== "string" || !Array.isArray(session.updates) || !Array.isArray(history?.messages) || !Array.isArray(history.requests) || !Array.isArray(history.plan)) {
+    if (
+      session?.version !== 1 ||
+      session.id !== id ||
+      typeof session.cwd !== "string" ||
+      !Array.isArray(session.updates) ||
+      !Array.isArray(history?.messages) ||
+      !Array.isArray(history.requests) ||
+      !Array.isArray(history.plan)
+    ) {
       throw new Error(`the file of session ${id} isn't one this agent wrote`);
     }
     return session;

@@ -65,7 +65,10 @@ describe("the MCP client", () => {
       );
       assert.equal(contentText(await mcp.callTool("echo", { text: "hi" })), "echo: hi");
       await mcp.close();
-      assert.ok(server.requests.every((r) => r.headers.authorization === "Bearer test-token"), "the client's headers go on every request");
+      assert.ok(
+        server.requests.every((r) => r.headers.authorization === "Bearer test-token"),
+        "the client's headers go on every request",
+      );
       assert.deepEqual(
         server.requests.map((r) => (r.method === "DELETE" ? "DELETE" : String(r.body?.method))),
         ["initialize", "notifications/initialized", "tools/list", "tools/call", "DELETE"],
@@ -78,7 +81,13 @@ describe("the MCP client", () => {
   });
 
   it("puts a stdio message that arrives in pieces back together, a character cut between them too", async () => {
-    const mcp = await McpConnection.connect({ name: "pieces", transport: "stdio", command: process.execPath, args: [STDIO_FIXTURE], env: { ...process.env, MCP_FIXTURE_SPLIT: "100000" } });
+    const mcp = await McpConnection.connect({
+      name: "pieces",
+      transport: "stdio",
+      command: process.execPath,
+      args: [STDIO_FIXTURE],
+      env: { ...process.env, MCP_FIXTURE_SPLIT: "100000" },
+    });
     try {
       assert.equal(mcp.instructions, "é".repeat(100_000));
     } finally {
@@ -92,7 +101,10 @@ describe("the MCP client", () => {
         res.writeHead(202).end();
         return;
       }
-      const result = body.method === "initialize" ? { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, serverInfo: { name: "pieces" }, instructions: "é".repeat(100_000) } : { tools: [] };
+      const result =
+        body.method === "initialize"
+          ? { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, serverInfo: { name: "pieces" }, instructions: "é".repeat(100_000) }
+          : { tools: [] };
       const bytes = Buffer.from(`data: ${JSON.stringify({ jsonrpc: "2.0", id: body.id, result })}\n\n`);
       const cut = bytes.indexOf(0xc3, bytes.length >> 1) + 1;
       res.writeHead(200, { "content-type": "text/event-stream" });
@@ -113,7 +125,10 @@ describe("the MCP client", () => {
       McpConnection.connect({ name: "broken", transport: "stdio", command: "/no/such/mcp-server" }),
       /MCP server "broken" didn't start: could not run \/no\/such\/mcp-server/,
     );
-    await assert.rejects(McpConnection.connect({ name: "nobody", transport: "http", url: "http://127.0.0.1:9/mcp" }), /MCP server "nobody" didn't start: could not reach/);
+    await assert.rejects(
+      McpConnection.connect({ name: "nobody", transport: "http", url: "http://127.0.0.1:9/mcp" }),
+      /MCP server "nobody" didn't start: could not reach/,
+    );
   });
 });
 
@@ -168,7 +183,13 @@ describe("an MCP server that misbehaves", () => {
   it("fails a stdio server's connection when a line runs past the limit", async () => {
     await assert.rejects(
       McpConnection.connect(
-        { name: "flood", transport: "stdio", command: process.execPath, args: [STDIO_FIXTURE], env: { ...process.env, MCP_FIXTURE_FLOOD: String(1024 * 1024) } },
+        {
+          name: "flood",
+          transport: "stdio",
+          command: process.execPath,
+          args: [STDIO_FIXTURE],
+          env: { ...process.env, MCP_FIXTURE_FLOOD: String(1024 * 1024) },
+        },
         limit,
       ),
       /MCP server "flood" didn't start: the server sent a message over 64 KB, so the connection was closed/,
@@ -181,7 +202,10 @@ describe("an MCP server that misbehaves", () => {
         res.writeHead(202).end();
         return;
       }
-      const result = body.method === "initialize" ? { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, serverInfo: { name: "big" }, instructions: "x".repeat(1024 * 1024) } : { tools: [] };
+      const result =
+        body.method === "initialize"
+          ? { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, serverInfo: { name: "big" }, instructions: "x".repeat(1024 * 1024) }
+          : { tools: [] };
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }));
     });
     try {
@@ -239,7 +263,8 @@ describe("an MCP server that misbehaves", () => {
         return;
       }
       if (body.method !== "tools/call") {
-        const result = body.method === "initialize" ? { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, serverInfo: { name: "stalling" } } : { tools: [] };
+        const result =
+          body.method === "initialize" ? { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, serverInfo: { name: "stalling" } } : { tools: [] };
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }));
         return;
       }

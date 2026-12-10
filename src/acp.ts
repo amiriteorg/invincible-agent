@@ -67,10 +67,23 @@ import type { ImageBlock } from "./providers/types.ts";
 import { NAME, VERSION } from "./version.ts";
 
 const MODES: SessionModeState["availableModes"] = [
-  { id: "auto", name: "Auto", description: "Edits and commands run without asking, but for destructive ones that reach past the folder (git push --force, rm -r outside it, disks)." },
-  { id: "accept-edits", name: "Accept edits", description: "Edits, and commands that only read inside the folder, run without asking; other commands ask first." },
+  {
+    id: "auto",
+    name: "Auto",
+    description: "Edits and commands run without asking, but for destructive ones that reach past the folder (git push --force, rm -r outside it, disks).",
+  },
+  {
+    id: "accept-edits",
+    name: "Accept edits",
+    description: "Edits, and commands that only read inside the folder, run without asking; other commands ask first.",
+  },
   { id: "ask", name: "Ask", description: "Edits and commands ask first." },
-  { id: "plan", name: "Plan", description: "Only reading runs: the agent studies the task and replies with a plan. Edits, and commands that change anything, are refused. Switch to another mode to have it carried out." },
+  {
+    id: "plan",
+    name: "Plan",
+    description:
+      "Only reading runs: the agent studies the task and replies with a plan. Edits, and commands that change anything, are refused. Switch to another mode to have it carried out.",
+  },
 ];
 
 /** Before each request in plan mode: what the model may do, and how the plan becomes the work. */
@@ -288,7 +301,9 @@ export function promptParts(blocks: readonly ContentBlock[], showImages: boolean
       }
       case "resource": {
         const resource = block.resource as { uri: string; text?: string };
-        parts.push(typeof resource.text === "string" ? `<attached uri="${resource.uri}">\n${resource.text}\n</attached>` : `[Attached binary content: ${resource.uri}]`);
+        parts.push(
+          typeof resource.text === "string" ? `<attached uri="${resource.uri}">\n${resource.text}\n</attached>` : `[Attached binary content: ${resource.uri}]`,
+        );
         break;
       }
       case "image": {
@@ -373,7 +388,12 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       if ("type" in server && server.type === "sse") {
         left.push(sseNotice(server.name));
       } else if ("type" in server && server.type === "http") {
-        specs.push({ name: server.name, transport: "http", url: server.url, headers: Object.fromEntries((server.headers ?? []).map((h) => [h.name, h.value])) });
+        specs.push({
+          name: server.name,
+          transport: "http",
+          url: server.url,
+          headers: Object.fromEntries((server.headers ?? []).map((h) => [h.name, h.value])),
+        });
       } else {
         const stdio = server as McpServerStdio;
         const extra = Object.fromEntries((stdio.env ?? []).map((e) => [e.name, e.value]));
@@ -394,7 +414,10 @@ export async function runAcp(config: AgentConfig): Promise<number> {
     try {
       const { removed, warning } = store.prepare(config.sessionsKeepDays);
       if (warning) process.stderr.write(`invincible-agent: ${warning}\n`);
-      if (removed) process.stderr.write(`invincible-agent: removed ${removed} kept session${removed === 1 ? "" : "s"} not used in ${config.sessionsKeepDays} days (INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS).\n`);
+      if (removed)
+        process.stderr.write(
+          `invincible-agent: removed ${removed} kept session${removed === 1 ? "" : "s"} not used in ${config.sessionsKeepDays} days (INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS).\n`,
+        );
     } catch (error) {
       process.stderr.write(`invincible-agent: couldn't tidy the sessions folder ${store.dir}: ${(error as Error).message}\n`);
     }
@@ -407,7 +430,10 @@ export async function runAcp(config: AgentConfig): Promise<number> {
   const setUp = (): void => {
     const unset = config.unset ?? [];
     if (unset.length > 0) {
-      throw RequestError.authRequired({ missing: unset }, `Invincible-agent isn't set up: it reads its model, endpoint and API key from its environment. Set ${named(unset)} there, and start it again.`);
+      throw RequestError.authRequired(
+        { missing: unset },
+        `Invincible-agent isn't set up: it reads its model, endpoint and API key from its environment. Set ${named(unset)} there, and start it again.`,
+      );
     }
   };
   /** Saves the session for session/load. A failure is said once, on stderr; the session goes on. */
@@ -551,7 +577,9 @@ export async function runAcp(config: AgentConfig): Promise<number> {
         case "tool_result": {
           const full = s.agent.lastResults.get(event.id);
           const content: ToolCallContent[] = [];
-          if (!event.is_error) for (const d of full?.diffs ?? (full?.diff ? [full.diff] : [])) content.push({ type: "diff", path: d.path, oldText: d.oldText, newText: d.newText });
+          if (!event.is_error)
+            for (const d of full?.diffs ?? (full?.diff ? [full.diff] : []))
+              content.push({ type: "diff", path: d.path, oldText: d.oldText, newText: d.newText });
           content.push({ type: "content", content: { type: "text", text: event.content } });
           // A command's output goes in its raw output too: clients that show commands as such (Invincible Wrangler's
           // command cards) read it from there, not from the content.
@@ -562,7 +590,11 @@ export async function runAcp(config: AgentConfig): Promise<number> {
             status: event.is_error ? "failed" : "completed",
             content,
             ...(full?.locations?.length ? { locations: full.locations } : {}),
-            rawOutput: { is_error: event.is_error, ...(event.exit_code !== undefined ? { exit_code: event.exit_code } : {}), ...(command ? { output: event.content } : {}) },
+            rawOutput: {
+              is_error: event.is_error,
+              ...(event.exit_code !== undefined ? { exit_code: event.exit_code } : {}),
+              ...(command ? { output: event.content } : {}),
+            },
           });
           break;
         }
@@ -570,7 +602,10 @@ export async function runAcp(config: AgentConfig): Promise<number> {
           send(s, { sessionUpdate: "plan", entries: event.items.map((i) => ({ content: i.text, priority: "medium", status: i.status })) });
           break;
         case "retry":
-          send(s, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: `\n[retrying in ${formatDuration(event.wait_ms)}: ${preview(event.reason, 160)}]\n` } });
+          send(s, {
+            sessionUpdate: "agent_thought_chunk",
+            content: { type: "text", text: `\n[retrying in ${formatDuration(event.wait_ms)}: ${preview(event.reason, 160)}]\n` },
+          });
           break;
         case "notice":
           send(s, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: `\n[${event.message}]\n` } });
@@ -636,11 +671,15 @@ export async function runAcp(config: AgentConfig): Promise<number> {
             sessionId: s.id,
             toolCall: {
               toolCallId: request.toolCallId,
-              title: danger ? `${request.title} (destructive: ${danger.what}${danger.beyond ? ", past the session's folder" : danger.history ? ", the repository's history" : ""})` : request.title,
+              title: danger
+                ? `${request.title} (destructive: ${danger.what}${danger.beyond ? ", past the session's folder" : danger.history ? ", the repository's history" : ""})`
+                : request.title,
               kind: request.toolKind,
               status: "pending",
               rawInput: request.rawInput,
-              ...(request.diff ? { content: [{ type: "diff" as const, path: request.diff.path, oldText: request.diff.oldText, newText: request.diff.newText }] } : {}),
+              ...(request.diff
+                ? { content: [{ type: "diff" as const, path: request.diff.path, oldText: request.diff.oldText, newText: request.diff.newText }] }
+                : {}),
             },
             options: [
               { optionId: "allow_once", name: "Allow", kind: "allow_once" },
@@ -792,7 +831,8 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       if (cap !== undefined) live.maxBudgetUsd = cap;
       return { modes: { currentModeId: live.mode, availableModes: MODES }, configOptions: [modelOption(live)] };
     }
-    if (live || loading.has(id)) throw RequestError.invalidRequest({ sessionId: id }, live && !replay ? `session ${id} is open in ${live.cwd}` : "this session is already open");
+    if (live || loading.has(id))
+      throw RequestError.invalidRequest({ sessionId: id }, live && !replay ? `session ${id} is open in ${live.cwd}` : "this session is already open");
     let stored: StoredSession | null;
     try {
       stored = store.load(id);
@@ -817,7 +857,10 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       s.interrupted = true;
       notify(s, {
         sessionUpdate: "agent_thought_chunk",
-        content: { type: "text", text: "\n[This session's last prompt was interrupted: the agent stopped before it ended. It goes on from where it was kept, as its last tool call started or ended.]\n" },
+        content: {
+          type: "text",
+          text: "\n[This session's last prompt was interrupted: the agent stopped before it ended. It goes on from where it was kept, as its last tool call started or ended.]\n",
+        },
       });
     }
     if (s.usage.used > 0) notify(s, usageUpdate(s));
@@ -960,7 +1003,9 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       const requestsBefore = s.usage.requests?.length ?? 0;
       const uncountedBefore = s.agent.uncountedRequests;
       const reply = (stop: StopReason): { stopReason: StopReason; usage?: TurnUsage } =>
-        s.agent.uncountedRequests > uncountedBefore ? { stopReason: stop } : { stopReason: stop, usage: turnUsage((s.usage.requests ?? []).slice(requestsBefore)) };
+        s.agent.uncountedRequests > uncountedBefore
+          ? { stopReason: stop }
+          : { stopReason: stop, usage: turnUsage((s.usage.requests ?? []).slice(requestsBefore)) };
       // A prompt may set the session's spend ceiling anew (raise it, say, after a prompt that stopped at it).
       const cap = budgetFrom(params._meta);
       if (cap !== undefined) s.maxBudgetUsd = cap;
@@ -994,12 +1039,26 @@ export async function runAcp(config: AgentConfig): Promise<number> {
           ...(images.length ? { images } : {}),
           ...(left !== undefined ? { maxBudgetUsd: left } : {}),
         });
-        transcript?.emit(tagged({ type: "notice", turn: result.turns, kind: "prompt_done", message: `${result.status}${result.error ? `: ${result.error}` : ""}` }, s.id));
+        transcript?.emit(
+          tagged({ type: "notice", turn: result.turns, kind: "prompt_done", message: `${result.status}${result.error ? `: ${result.error}` : ""}` }, s.id),
+        );
         if (result.status === "error" || result.status === "timeout") {
-          send(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `\n\n[${result.status === "timeout" ? "Stopped: time limit" : "Stopped by an error"}: ${result.error ?? "unknown"}]` } });
+          send(s, {
+            sessionUpdate: "agent_message_chunk",
+            content: {
+              type: "text",
+              text: `\n\n[${result.status === "timeout" ? "Stopped: time limit" : "Stopped by an error"}: ${result.error ?? "unknown"}]`,
+            },
+          });
         } else if (result.status === "max_budget") {
           const spent = s.usage.costUsd === null ? "an amount not known" : formatUsd(s.usage.costUsd);
-          send(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `\n\n[Stopped: the next model request could take this session past its spend ceiling (${formatUsd(s.maxBudgetUsd!)}); it has cost ${spent}.]` } });
+          send(s, {
+            sessionUpdate: "agent_message_chunk",
+            content: {
+              type: "text",
+              text: `\n\n[Stopped: the next model request could take this session past its spend ceiling (${formatUsd(s.maxBudgetUsd!)}); it has cost ${spent}.]`,
+            },
+          });
         }
         await s.updates;
         return reply(stopReason(result.status));

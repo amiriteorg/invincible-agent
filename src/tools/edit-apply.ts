@@ -127,7 +127,12 @@ function looseMatch(text: string, old: string, next: string, replaceAll: boolean
     }
   }
   if (!found.length) return null;
-  if (found.length > 1 && !replaceAll) return manyPlaces(text, found.map((i) => spans[i]!.start), true);
+  if (found.length > 1 && !replaceAll)
+    return manyPlaces(
+      text,
+      found.map((i) => spans[i]!.start),
+      true,
+    );
   // The match ends where its last line does (its line break stays), so a replacement given with a final line break
   // loses it; and it takes the file's indentation where old_string had another.
   let put = /\r?\n$/.test(old) ? next.replace(/\r?\n$/, "") : next;
@@ -144,7 +149,14 @@ function looseMatch(text: string, old: string, next: string, replaceAll: boolean
     found.map((i): [number, number] => [spans[i]!.start, spans[i + wanted.length - 1]!.end]),
     put,
   );
-  return { ok: true, text: replaced.text, count: found.length, lines: replaced.lines, how: "matched ignoring differences in whitespace", size: countLines(put) };
+  return {
+    ok: true,
+    text: replaced.text,
+    count: found.length,
+    lines: replaced.lines,
+    how: "matched ignoring differences in whitespace",
+    size: countLines(put),
+  };
 }
 
 const tokens = (line: string): Set<string> => new Set(line.toLowerCase().match(/[a-z0-9_]+/g) ?? []);
@@ -192,7 +204,12 @@ export function applyEdit(text: string, oldString: string, newString: string, re
   const exact = (o: string, n: string, how: string | null): EditApplied | EditRefused | null => {
     const spans = exactSpans(text, o);
     if (!spans.length) return null;
-    if (spans.length > 1 && !replaceAll) return manyPlaces(text, spans.map(([s]) => s), false);
+    if (spans.length > 1 && !replaceAll)
+      return manyPlaces(
+        text,
+        spans.map(([s]) => s),
+        false,
+      );
     const replaced = replaceSpans(text, spans, n);
     return { ok: true, text: replaced.text, count: spans.length, lines: replaced.lines, how, size: countLines(n) };
   };

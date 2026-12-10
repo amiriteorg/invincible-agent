@@ -8,7 +8,12 @@ import { describe, it } from "node:test";
 import { resolveConfig, UsageError } from "../src/config.ts";
 
 const ANTHROPIC = { model: "claude-sonnet-5-5", provider: "anthropic", "base-url": "https://api.anthropic.com", "api-key-env": "TEST_KEY" };
-const GEMINI = { model: "models/gemini-4-neon", provider: "openai", "base-url": "https://generativelanguage.googleapis.com/v1beta/openai", "api-key-env": "TEST_KEY" };
+const GEMINI = {
+  model: "models/gemini-4-neon",
+  provider: "openai",
+  "base-url": "https://generativelanguage.googleapis.com/v1beta/openai",
+  "api-key-env": "TEST_KEY",
+};
 const DEEPSEEK = { model: "deepseek-flash", provider: "openai", "base-url": "https://api.deepseek.com", "api-key-env": "TEST_KEY" };
 
 const refused = (values: Record<string, string>, key: string, why: RegExp): void => {
@@ -45,7 +50,10 @@ describe("credentials: API keys only", () => {
   it("refuses a sign-in token found in a host's own variable too (no --api-key-env)", () => {
     const { "api-key-env": _unused, ...values } = ANTHROPIC;
     const key = "sk-ant-oat01-placeholder-in-a-host-variable";
-    assert.throws(() => resolveConfig(values, { ANTHROPIC_API_KEY: key }), (e: unknown) => e instanceof UsageError && /Claude sign-in token/.test(e.message) && !e.message.includes(key));
+    assert.throws(
+      () => resolveConfig(values, { ANTHROPIC_API_KEY: key }),
+      (e: unknown) => e instanceof UsageError && /Claude sign-in token/.test(e.message) && !e.message.includes(key),
+    );
   });
 
   it("takes API keys: Anthropic's, a Gemini key from AI Studio, DeepSeek's", () => {

@@ -11,7 +11,17 @@
  * - read-only calls of a turn run in parallel, everything else in order;
  * - the history is compacted before it outgrows the window, when the provider says it has, or when the user asks.
  */
-import { addUsage, emptyUsage, promptTokens, ProviderError, type ChatMessage, type ModelResponse, type Provider, type Usage, type ImageBlock } from "../providers/types.ts";
+import {
+  addUsage,
+  emptyUsage,
+  promptTokens,
+  ProviderError,
+  type ChatMessage,
+  type ModelResponse,
+  type Provider,
+  type Usage,
+  type ImageBlock,
+} from "../providers/types.ts";
 import { costOf, type Price } from "../providers/models.ts";
 import { openItems } from "../tools/plan.ts";
 import type { PreparedCall, ToolRegistry, ToolSpec } from "../tools/registry.ts";
@@ -20,7 +30,17 @@ import { fail, newWorkState, type FileAccess, type PermissionGate, type PlanItem
 import { extractTextToolCalls } from "../util/textcalls.ts";
 import { formatDuration, formatInt, formatUsd, plural, preview, truncateMiddle } from "../util/text.ts";
 import { missingPaths } from "./task-paths.ts";
-import { COMPACTED, dropOldImages, historyChars, isGarbled, keepFrom, pruneToolResults, renderTranscript, REQUEST_KEPT_CHARS, TokenEstimator } from "./context.ts";
+import {
+  COMPACTED,
+  dropOldImages,
+  historyChars,
+  isGarbled,
+  keepFrom,
+  pruneToolResults,
+  renderTranscript,
+  REQUEST_KEPT_CHARS,
+  TokenEstimator,
+} from "./context.ts";
 import { newCounters, type CheckSummary, type Counters, type EventSink, type RunStatus, type UsageTotals } from "./events.ts";
 import { isUnifiedDiff, patchInCommand } from "../tools/patch-apply.ts";
 import { replayedReasoningChars } from "../providers/openai.ts";
@@ -259,10 +279,13 @@ export class AgentSession {
     external?.addEventListener("abort", onCancel, { once: true });
     if (external?.aborted) controller.abort();
     const timer = options.timeoutMs
-      ? setTimeout(() => {
-          this.timedOut = true;
-          controller.abort();
-        }, Math.max(0, options.timeoutMs - (Date.now() - (options.startedAt ?? Date.now()))))
+      ? setTimeout(
+          () => {
+            this.timedOut = true;
+            controller.abort();
+          },
+          Math.max(0, options.timeoutMs - (Date.now() - (options.startedAt ?? Date.now()))),
+        )
       : undefined;
     this.timedOut = false;
     try {
@@ -315,7 +338,8 @@ export class AgentSession {
 
     for (;;) {
       if (signal.aborted) return finish("cancelled");
-      if (deadline !== undefined && Date.now() >= deadline) return finish("timeout", { error: `The time limit (${formatDuration(options.timeoutMs!)}) was reached.` });
+      if (deadline !== undefined && Date.now() >= deadline)
+        return finish("timeout", { error: `The time limit (${formatDuration(options.timeoutMs!)}) was reached.` });
       if (this.turn >= maxTurns) return finish("max_turns", { error: `The turn limit (${maxTurns}) was reached.` });
       this.turn++;
       // Under a spend ceiling, no request starts whose worst case could cross it: a compaction's summary, then the
@@ -340,7 +364,8 @@ export class AgentSession {
           if (stop) return finish(stop.status, { error: stop.error });
           continue;
         }
-        if (deadline !== undefined && Date.now() >= deadline) return finish("timeout", { error: `The time limit was reached during a model call: ${(error as Error).message}` });
+        if (deadline !== undefined && Date.now() >= deadline)
+          return finish("timeout", { error: `The time limit was reached during a model call: ${(error as Error).message}` });
         return finish("error", { error: (error as Error).message });
       }
       this.recordUsage(response.usage);
@@ -362,7 +387,11 @@ export class AgentSession {
         const found = extractTextToolCalls(text, this.options.tools.isTool);
         if (found.calls.length) {
           // (As JSON text, like any call: the registry reads and repairs it.)
-          rawCalls = found.calls.map((c, i) => ({ id: `call_text_${this.turn}_${i + 1}`, name: c.name, arguments: typeof c.arguments === "string" ? c.arguments : JSON.stringify(c.arguments) }));
+          rawCalls = found.calls.map((c, i) => ({
+            id: `call_text_${this.turn}_${i + 1}`,
+            name: c.name,
+            arguments: typeof c.arguments === "string" ? c.arguments : JSON.stringify(c.arguments),
+          }));
           text = found.text;
           this.counters.text_tool_calls += found.calls.length;
           this.notice("text_tool_calls", `Read ${plural(found.calls.length, "tool call")} the model wrote as text (${found.formats.join(", ")}).`);
@@ -375,7 +404,11 @@ export class AgentSession {
           lengthStreak++;
           this.counters.length_continuations++;
           this.notice("length", "The reply reached the output limit before saying anything: asking the model to act.");
-          this.messages.push({ role: "user", content: "Your reply reached the output token limit before you wrote anything (it all went to reasoning). Reason less, and act now: make your next tool call, or give your final answer." });
+          this.messages.push({
+            role: "user",
+            content:
+              "Your reply reached the output token limit before you wrote anything (it all went to reasoning). Reason less, and act now: make your next tool call, or give your final answer.",
+          });
           continue;
         }
         const garbled = text.trim() !== "";
@@ -403,7 +436,16 @@ export class AgentSession {
       const assistant: ChatMessage = {
         role: "assistant",
         content: text,
-        ...(prepared.length ? { toolCalls: prepared.map((p, i) => ({ id: p.id, name: p.ok ? p.tool.name : safeName(p.name), arguments: p.canonicalArgs, ...(rawCalls[i]?.extra ? { extra: rawCalls[i]!.extra } : {}) })) } : {}),
+        ...(prepared.length
+          ? {
+              toolCalls: prepared.map((p, i) => ({
+                id: p.id,
+                name: p.ok ? p.tool.name : safeName(p.name),
+                arguments: p.canonicalArgs,
+                ...(rawCalls[i]?.extra ? { extra: rawCalls[i]!.extra } : {}),
+              })),
+            }
+          : {}),
         ...(response.reasoning ? { reasoning: response.reasoning } : {}),
         ...(response.reasoningField ? { reasoningField: response.reasoningField } : {}),
         ...(response.thinking.length ? { thinking: response.thinking } : {}),
@@ -428,7 +470,14 @@ export class AgentSession {
         }
         outcomes.forEach((o, i) => {
           const note = i === outcomes.length - 1 ? this.jobEndNotes() + this.budgetNote(deadline, options.timeoutMs, request) : "";
-          this.messages.push({ role: "tool", toolCallId: o.id, name: o.name, content: `${o.content}${note}`, ...(o.isError ? { isError: true } : {}), ...(o.images?.length ? { images: o.images } : {}) });
+          this.messages.push({
+            role: "tool",
+            toolCallId: o.id,
+            name: o.name,
+            content: `${o.content}${note}`,
+            ...(o.isError ? { isError: true } : {}),
+            ...(o.images?.length ? { images: o.images } : {}),
+          });
         });
         // Dropping an older image edits the history before every later thinking block: those can't be sent back.
         if (outcomes.some((o) => o.images?.length) && dropOldImages(this.messages, IMAGES_KEPT, IMAGE_BYTES_KEPT, IMAGES_HELD) > 0) this.historyEdited();
@@ -439,7 +488,10 @@ export class AgentSession {
         lengthStreak++;
         this.counters.length_continuations++;
         this.notice("length", "The reply was cut off by the output limit: asking the model to continue.");
-        this.messages.push({ role: "user", content: "Your reply was cut off by the output token limit. Continue exactly where it stopped. To write a long file, write it in parts." });
+        this.messages.push({
+          role: "user",
+          content: "Your reply was cut off by the output token limit. Continue exactly where it stopped. To write a long file, write it in parts.",
+        });
         continue;
       }
       if (response.finishReason === "refusal" || response.finishReason === "content_filter") {
@@ -484,7 +536,13 @@ export class AgentSession {
       turns: this.turn,
       usage: this.usage,
       costUsd: this.costUnknown ? null : this.cost,
-      costSource: this.costUnknown ? "unknown" : this.costFromProvider ? "provider" : this.options.priceSource === "none" ? "unknown" : this.options.priceSource,
+      costSource: this.costUnknown
+        ? "unknown"
+        : this.costFromProvider
+          ? "provider"
+          : this.options.priceSource === "none"
+            ? "unknown"
+            : this.options.priceSource,
       counters: this.counters,
       toolErrorsBy: Object.fromEntries(Object.entries(this.errorKinds).sort(([a, x], [b, y]) => y - x || a.localeCompare(b))),
       checks: this.checkSummary(),
@@ -509,10 +567,14 @@ export class AgentSession {
       };
     }
     const v = this.state.lastVerify;
-    if (!v || v.seq <= gateSeq) return { message: GATE_NO_VERIFY, notice: "The model means to finish without having run verify since it was asked: asking again." };
+    if (!v || v.seq <= gateSeq)
+      return { message: GATE_NO_VERIFY, notice: "The model means to finish without having run verify since it was asked: asking again." };
     if (v.seq <= this.state.lastEditSeq) {
       const files = [...this.state.editedSinceVerify];
-      return { message: gateStale(files), notice: `Files changed after the last verify (${files.length ? files.slice(0, 8).join(", ") : "files"}): asking the model to run it again.` };
+      return {
+        message: gateStale(files),
+        notice: `Files changed after the last verify (${files.length ? files.slice(0, 8).join(", ") : "files"}): asking the model to run it again.`,
+      };
     }
     if (v.failed.length || v.unchecked.length) {
       return {
@@ -541,7 +603,13 @@ export class AgentSession {
         `You changed ${unchecked.slice(0, 8).join(", ")}${unchecked.length > 8 ? ` and ${unchecked.length - 8} more` : ""} but haven't run anything since to check the change.`,
       );
     }
-    if (open.length) parts.push(`Your plan still has ${plural(open.length, "open step")}: ${open.slice(0, 8).map((i) => `"${i.text}"`).join(", ")}.`);
+    if (open.length)
+      parts.push(
+        `Your plan still has ${plural(open.length, "open step")}: ${open
+          .slice(0, 8)
+          .map((i) => `"${i.text}"`)
+          .join(", ")}.`,
+      );
     parts.push(
       "If the task isn't finished, continue working on it. If it is, verify it now (run the tests or the program and check the output against the task), mark the plan's steps completed, and then give your final summary. If something can't be verified, say why in your summary.",
     );
@@ -630,7 +698,8 @@ export class AgentSession {
     if (half) {
       // Midway, a run still polishing (or still exploring) is steered to have something that passes first.
       this.halfNoted = true;
-      const advice = "half your time is used. If you don't have a working result yet, get the simplest version that meets the task in place now, where the task wants it, and check it; improve it after that";
+      const advice =
+        "half your time is used. If you don't have a working result yet, get the simplest version that meets the task in place now, where the task wants it, and check it; improve it after that";
       this.notice("half_time", `Half the time limit is used: ${parts[1]}.`);
       return `\n\n[${parts.join(", ")}: ${advice}]`;
     }
@@ -691,7 +760,13 @@ export class AgentSession {
     this.options.sink.emit({ type: "usage", turn: this.turn, ...usageTotals(usage), cost_usd: cost });
   }
 
-  private async callModel(signal: AbortSignal, deadline: number | undefined, messages: readonly ChatMessage[] = this.messages, system = this.system, tools: readonly ToolSpec[] = this.specs): Promise<ModelResponse> {
+  private async callModel(
+    signal: AbortSignal,
+    deadline: number | undefined,
+    messages: readonly ChatMessage[] = this.messages,
+    system = this.system,
+    tools: readonly ToolSpec[] = this.specs,
+  ): Promise<ModelResponse> {
     const chars = system.length + JSON.stringify(tools).length + historyChars(messages);
     this.options.sink.emit({ type: "model_request", turn: this.turn, messages: messages.length, estimated_tokens: this.estimator.tokens(chars) });
     // Reasoning sent back with the history (Chat Completions): paid for as input in every request that carries it.
@@ -834,7 +909,12 @@ export class AgentSession {
     const mask = this.options.maskSecrets;
     if (mask) {
       const masked = (d: NonNullable<ToolResult["diff"]>) => ({ ...d, oldText: d.oldText === null ? null : mask(d.oldText), newText: mask(d.newText) });
-      result = { ...result, content: mask(result.content), ...(result.diff ? { diff: masked(result.diff) } : {}), ...(result.diffs ? { diffs: result.diffs.map(masked) } : {}) };
+      result = {
+        ...result,
+        content: mask(result.content),
+        ...(result.diff ? { diff: masked(result.diff) } : {}),
+        ...(result.diffs ? { diffs: result.diffs.map(masked) } : {}),
+      };
     }
     let content = this.fitted(result.content);
     // The same call with the same result, again and again: say so, so the model tries something else.
@@ -860,7 +940,14 @@ export class AgentSession {
       ms: Date.now() - started,
     });
     if (this.inFlight) {
-      this.inFlight.done.set(p.id, { role: "tool", toolCallId: p.id, name, content, ...(result.isError ? { isError: true } : {}), ...(result.images?.length ? { images: result.images } : {}) });
+      this.inFlight.done.set(p.id, {
+        role: "tool",
+        toolCallId: p.id,
+        name,
+        content,
+        ...(result.isError ? { isError: true } : {}),
+        ...(result.images?.length ? { images: result.images } : {}),
+      });
       this.options.onCheckpoint?.();
     }
     return { id: p.id, name, content, isError: result.isError, ...(result.images?.length ? { images: result.images } : {}) };
@@ -904,7 +991,10 @@ export class AgentSession {
     const afterPrune = this.estimatedTokens();
     if (!force && afterPrune <= budget * 0.6) {
       this.counters.compactions++;
-      this.notice("compaction", `Context at about ${formatInt(before)} of ${formatInt(budget)} tokens: removed ${plural(pruned.pruned, "old tool output")} (now about ${formatInt(afterPrune)}).`);
+      this.notice(
+        "compaction",
+        `Context at about ${formatInt(before)} of ${formatInt(budget)} tokens: removed ${plural(pruned.pruned, "old tool output")} (now about ${formatInt(afterPrune)}).`,
+      );
       return null;
     }
     const keepChars = this.estimator.chars(budget * 0.25);
@@ -938,7 +1028,10 @@ export class AgentSession {
       start < this.messages.length ? "The latest turns follow. Continue the task from where it stands." : "Continue the task from where it stands.",
     );
     this.counters.compactions++;
-    this.notice("compaction", `Context at about ${formatInt(before)} of ${formatInt(budget)} tokens: summarized ${plural(older.length, "older message")} (now about ${formatInt(this.estimatedTokens())}).`);
+    this.notice(
+      "compaction",
+      `Context at about ${formatInt(before)} of ${formatInt(budget)} tokens: summarized ${plural(older.length, "older message")} (now about ${formatInt(this.estimatedTokens())}).`,
+    );
     return null;
   }
 
@@ -1007,7 +1100,10 @@ export class AgentSession {
    */
   private async summarizeInPlace(messages: readonly ChatMessage[], ask: string, signal: AbortSignal): Promise<string | null> {
     try {
-      const response = await this.options.provider.complete({ system: this.system, messages: [...messages, { role: "user", content: ask }], tools: this.specs, signal }, {});
+      const response = await this.options.provider.complete(
+        { system: this.system, messages: [...messages, { role: "user", content: ask }], tools: this.specs, signal },
+        {},
+      );
       this.recordUsage(response.usage);
       return response.toolCalls.length ? null : response.text.trim() || null;
     } catch {
@@ -1037,7 +1133,9 @@ export class AgentSession {
     const content = [
       why,
       `The request${requests.length > 1 ? "s" : ""}:\n${asked}`,
-      summary ? `Summary of the work so far:\n${summary}` : `${plural(start, "earlier message")} were dropped without a summary. Check the current state of the files before continuing.`,
+      summary
+        ? `Summary of the work so far:\n${summary}`
+        : `${plural(start, "earlier message")} were dropped without a summary. Check the current state of the files before continuing.`,
       ...(files ? [files] : []),
       next,
     ].join("\n\n");
@@ -1074,4 +1172,3 @@ function countEditFormat(c: Counters, tool: string, args: Record<string, unknown
 
 /** A tool name as history may carry it (OpenAI-compatible endpoints refuse other characters). */
 const safeName = (name: string): string => name.replace(/[^\w-]/g, "_").slice(0, 64) || "unknown";
-

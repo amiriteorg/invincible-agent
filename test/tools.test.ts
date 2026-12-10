@@ -239,7 +239,17 @@ describe("plan", () => {
   it("keeps the checklist and reports it", async () => {
     const plans: unknown[] = [];
     const ctx = context({ onPlan: (items) => plans.push(items) });
-    const r = await call("plan", { items: [{ text: "explore", status: "completed" }, { text: "fix", status: "in_progress" }, { text: "test", status: "pending" }] }, ctx);
+    const r = await call(
+      "plan",
+      {
+        items: [
+          { text: "explore", status: "completed" },
+          { text: "fix", status: "in_progress" },
+          { text: "test", status: "pending" },
+        ],
+      },
+      ctx,
+    );
     assert.equal(r.content, "Plan (1 of 3 done):\n[x] explore\n[>] fix\n[ ] test");
     assert.equal(ctx.state.plan.length, 3);
     assert.equal(plans.length, 1);
@@ -283,7 +293,12 @@ describe("verify", () => {
       ctx,
     );
     assert.match(r.content, /^4 checks: 1 passed, 0 failed, 3 unchecked\./);
-    for (const [n, req] of [[1, "a"], [2, "b"], [3, "c"]]) assert.match(r.content, new RegExp(`^${n}\\. UNCHECKED: ${req} \\(it can't fail`, "m"));
+    for (const [n, req] of [
+      [1, "a"],
+      [2, "b"],
+      [3, "c"],
+    ])
+      assert.match(r.content, new RegExp(`^${n}\\. UNCHECKED: ${req} \\(it can't fail`, "m"));
     assert.match(r.content, /^4\. PASS: d$/m);
     assert.deepEqual(ctx.state.lastVerify?.unchecked, ["a", "b", "c"]);
   });

@@ -35,7 +35,16 @@ const request = (messages: ChatMessage[] = [{ role: "user", content: "hi" }]): M
 describe("OpenAI-compatible provider", () => {
   it("streams text, reasoning and tool calls, and reads usage", async () => {
     const model = await startFakeModel("openai", [
-      { reasoning: "think", text: "Hello there", toolCalls: [{ id: "c1", name: "bash", arguments: { command: "ls" } }, { name: "bash", arguments: '{"command": "pwd"}' }], chunk: 2, usage: { input: 500, output: 20, cached: 400 } },
+      {
+        reasoning: "think",
+        text: "Hello there",
+        toolCalls: [
+          { id: "c1", name: "bash", arguments: { command: "ls" } },
+          { name: "bash", arguments: '{"command": "pwd"}' },
+        ],
+        chunk: 2,
+        usage: { input: 500, output: 20, cached: 400 },
+      },
     ]);
     try {
       const deltas: string[] = [];
@@ -80,7 +89,14 @@ describe("OpenAI-compatible provider", () => {
 
   it("reads deltas without an index, and arguments sent as objects", async () => {
     const model = await startFakeModel("openai", [
-      { noIndex: true, chunk: 3, toolCalls: [{ id: "a", name: "bash", arguments: { command: "one" } }, { id: "b", name: "bash", arguments: { command: "two" } }] },
+      {
+        noIndex: true,
+        chunk: 3,
+        toolCalls: [
+          { id: "a", name: "bash", arguments: { command: "one" } },
+          { id: "b", name: "bash", arguments: { command: "two" } },
+        ],
+      },
       { argsAsObject: true, toolCalls: [{ id: "o", name: "bash", arguments: { command: "obj" } }] },
     ]);
     try {
@@ -156,7 +172,9 @@ describe("OpenAI-compatible provider", () => {
   it("reads a context overflow sent inside a 200 stream as one", async () => {
     const server = createServer((_req, res) => {
       res.writeHead(200, { "content-type": "text/event-stream" });
-      res.end('data: {"error":{"code":400,"message":"This endpoint\'s maximum context length is 131072 tokens. Please reduce the length of the messages."}}\n\n');
+      res.end(
+        'data: {"error":{"code":400,"message":"This endpoint\'s maximum context length is 131072 tokens. Please reduce the length of the messages."}}\n\n',
+      );
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     try {
@@ -201,7 +219,8 @@ describe("OpenAI-compatible provider", () => {
     try {
       await assert.rejects(
         new OpenAIProvider(config(model.url)).complete(request()),
-        (e: unknown) => e instanceof ProviderError && e.kind === "auth" && !e.message.includes("sk-provider-test-key-123456") && e.message.includes("[redacted]"),
+        (e: unknown) =>
+          e instanceof ProviderError && e.kind === "auth" && !e.message.includes("sk-provider-test-key-123456") && e.message.includes("[redacted]"),
       );
     } finally {
       await model.close();
@@ -236,14 +255,25 @@ describe("OpenAI-compatible provider", () => {
   it("sends history the way Chat Completions wants it", () => {
     const messages = toOpenAIMessages("sys", [
       { role: "user", content: "go" },
-      { role: "assistant", content: "", reasoning: "r", reasoningField: "reasoning_content", toolCalls: [{ id: "c1", name: "bash", arguments: '{"command":"ls"}' }] },
+      {
+        role: "assistant",
+        content: "",
+        reasoning: "r",
+        reasoningField: "reasoning_content",
+        toolCalls: [{ id: "c1", name: "bash", arguments: '{"command":"ls"}' }],
+      },
       { role: "tool", toolCallId: "c1", name: "bash", content: "" },
       { role: "assistant", content: "done", reasoning: "r2", reasoningField: "reasoning_content" },
     ]);
     assert.deepEqual(messages, [
       { role: "system", content: "sys" },
       { role: "user", content: "go" },
-      { role: "assistant", content: null, reasoning_content: "r", tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: '{"command":"ls"}' } }] },
+      {
+        role: "assistant",
+        content: null,
+        reasoning_content: "r",
+        tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: '{"command":"ls"}' } }],
+      },
       { role: "tool", tool_call_id: "c1", content: "(no output)" },
       // Its reasoning too, though it called no tool: DeepSeek's docs want it back on every turn when tools are sent.
       { role: "assistant", content: "done", reasoning_content: "r2" },
@@ -260,7 +290,11 @@ describe("OpenAI-compatible provider", () => {
         { type: "text", text: "what's in it?" },
       ],
     });
-    assert.deepEqual(toOpenAIMessages("sys", [{ role: "user", content: "plain" }])[1], { role: "user", content: "plain" }, "a request without images: plain text, as before");
+    assert.deepEqual(
+      toOpenAIMessages("sys", [{ role: "user", content: "plain" }])[1],
+      { role: "user", content: "plain" },
+      "a request without images: plain text, as before",
+    );
   });
 
   it("sends a tool result's images as image parts after its text", () => {
@@ -281,7 +315,13 @@ describe("OpenAI-compatible provider", () => {
   });
 
   it("reads usage in its several dialects", () => {
-    assert.deepEqual(openAIUsage({ prompt_tokens: 100, completion_tokens: 10, prompt_cache_hit_tokens: 60 }), { inputTokens: 40, cacheReadTokens: 60, cacheWriteTokens: 0, outputTokens: 10, reasoningTokens: 0 });
+    assert.deepEqual(openAIUsage({ prompt_tokens: 100, completion_tokens: 10, prompt_cache_hit_tokens: 60 }), {
+      inputTokens: 40,
+      cacheReadTokens: 60,
+      cacheWriteTokens: 0,
+      outputTokens: 10,
+      reasoningTokens: 0,
+    });
     assert.deepEqual(openAIUsage({ prompt_tokens: 100, completion_tokens: 10, completion_tokens_details: { reasoning_tokens: 4 }, cost: 0.0012 }), {
       inputTokens: 100,
       cacheReadTokens: 0,
@@ -296,7 +336,15 @@ describe("OpenAI-compatible provider", () => {
 
 describe("Anthropic provider", () => {
   it("streams thinking, text and tool use, and reads usage", async () => {
-    const model = await startFakeModel("anthropic", [{ reasoning: "hmm", text: "Doing it", toolCalls: [{ id: "t1", name: "bash", arguments: { command: "ls" } }], chunk: 2, usage: { input: 50, output: 9, cached: 900 } }]);
+    const model = await startFakeModel("anthropic", [
+      {
+        reasoning: "hmm",
+        text: "Doing it",
+        toolCalls: [{ id: "t1", name: "bash", arguments: { command: "ls" } }],
+        chunk: 2,
+        usage: { input: 50, output: 9, cached: 900 },
+      },
+    ]);
     try {
       const r = await new AnthropicProvider(config(model.url)).complete(request());
       assert.equal(r.text, "Doing it");
@@ -351,7 +399,15 @@ describe("Anthropic provider", () => {
   it("sends history in alternating turns, tool results first, thinking unchanged", () => {
     const out = toAnthropicMessages([
       { role: "user", content: "go" },
-      { role: "assistant", content: "", thinking: [{ type: "thinking", thinking: "t", signature: "s" }], toolCalls: [{ id: "a", name: "bash", arguments: '{"command":"ls"}' }, { id: "b", name: "bash", arguments: "{}" }] },
+      {
+        role: "assistant",
+        content: "",
+        thinking: [{ type: "thinking", thinking: "t", signature: "s" }],
+        toolCalls: [
+          { id: "a", name: "bash", arguments: '{"command":"ls"}' },
+          { id: "b", name: "bash", arguments: "{}" },
+        ],
+      },
       { role: "tool", toolCallId: "a", name: "bash", content: "x", isError: true },
       { role: "tool", toolCallId: "b", name: "bash", content: "y" },
       { role: "user", content: "[nudge]" },
@@ -394,7 +450,13 @@ describe("Anthropic provider", () => {
     const out = toAnthropicMessages([
       { role: "user", content: "look" },
       { role: "assistant", content: "", toolCalls: [{ id: "a", name: "read", arguments: '{"path":"a.jpg"}' }] },
-      { role: "tool", toolCallId: "a", name: "read", content: "a.jpg: a 2×2 JPEG image", images: [{ mediaType: "image/jpeg", data: "/9j/4AAQ", width: 2, height: 2 }] },
+      {
+        role: "tool",
+        toolCallId: "a",
+        name: "read",
+        content: "a.jpg: a 2×2 JPEG image",
+        images: [{ mediaType: "image/jpeg", data: "/9j/4AAQ", width: 2, height: 2 }],
+      },
     ]);
     assert.deepEqual(out[2]!.content, [
       {
@@ -411,7 +473,9 @@ describe("Anthropic provider", () => {
   it("reads a prompt too long, sent inside the stream, as a context overflow", async () => {
     const server = createServer((_req, res) => {
       res.writeHead(200, { "content-type": "text/event-stream" });
-      res.end('event: error\ndata: {"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}\n\n');
+      res.end(
+        'event: error\ndata: {"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}\n\n',
+      );
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     try {
@@ -516,11 +580,13 @@ describe("a key kept in a file (apiKeyFile)", () => {
       writeFileSync(file, "first-key-0123456789\n");
       const sent = (r: RecordedRequest) => String(keySent(style, r.headers)).replace(/^Bearer /, "");
       // The endpoint knows only the new key: the proxy restarted, and its token reached the file after this request left.
-      const refuses = (status: number) => (r: RecordedRequest): FakeTurn => {
-        if (sent(r) === "second-key-0123456789") return { text: "in" };
-        writeFileSync(file, "second-key-0123456789\n");
-        return { status, body: "unknown token" };
-      };
+      const refuses =
+        (status: number) =>
+        (r: RecordedRequest): FakeTurn => {
+          if (sent(r) === "second-key-0123456789") return { text: "in" };
+          writeFileSync(file, "second-key-0123456789\n");
+          return { status, body: "unknown token" };
+        };
       const model = await startFakeModel(style, [refuses(401), refuses(401), refuses(403), refuses(403)]);
       try {
         const retries: string[] = [];
@@ -543,18 +609,24 @@ describe("a key kept in a file (apiKeyFile)", () => {
     writeFileSync(file, "first-key-0123456789\n");
     let n = 0;
     // Every key refused; the second time, the file changes again before the refusal.
-    const model = await startFakeModel("openai", Array.from({ length: 4 }, () => () => {
-      n++;
-      if (n >= 2) writeFileSync(file, `key-${n}-0123456789\n`);
-      return { status: 401, body: "unknown token" };
-    }));
+    const model = await startFakeModel(
+      "openai",
+      Array.from({ length: 4 }, () => () => {
+        n++;
+        if (n >= 2) writeFileSync(file, `key-${n}-0123456789\n`);
+        return { status: 401, body: "unknown token" };
+      }),
+    );
     try {
       const p = new OpenAIProvider(config(model.url, { apiKey: undefined, apiKeyFile: file }));
       await assert.rejects(p.complete(request()), (e: unknown) => e instanceof ProviderError && e.status === 401);
       assert.equal(model.requests.length, 1, "the file's key unchanged: not sent again");
       await assert.rejects(p.complete(request()), (e: unknown) => e instanceof ProviderError && e.status === 401);
       assert.equal(model.requests.length, 3, "changed: sent again once, not again after a second refusal");
-      assert.deepEqual(model.requests.map((r) => r.headers.authorization), ["Bearer first-key-0123456789", "Bearer first-key-0123456789", "Bearer key-2-0123456789"]);
+      assert.deepEqual(
+        model.requests.map((r) => r.headers.authorization),
+        ["Bearer first-key-0123456789", "Bearer first-key-0123456789", "Bearer key-2-0123456789"],
+      );
     } finally {
       await model.close();
       rmSync(dir, { recursive: true, force: true });
@@ -635,7 +707,10 @@ describe("HTTP helpers and model info", () => {
     assert.equal(lowerMaxTokens("Invalid max_tokens value, the valid range of max_tokens is [1, 8192]", 32000), 8192);
     assert.equal(lowerMaxTokens("max_tokens is too large", 32000), 16000);
     assert.equal(lowerMaxTokens("model not found", 32000), null);
-    assert.equal(fittingMaxTokens("maximum context length is 131072 tokens. However, you requested 140000 tokens (120000 in the messages, 20000 in the completion)"), 11008);
+    assert.equal(
+      fittingMaxTokens("maximum context length is 131072 tokens. However, you requested 140000 tokens (120000 in the messages, 20000 in the completion)"),
+      11008,
+    );
   });
 
   it("redacts keys", () => {
@@ -654,7 +729,10 @@ describe("HTTP helpers and model info", () => {
     assert.deepEqual(priceFromEnv("0.5,2,0.05"), { input: 0.5, output: 2, cacheRead: 0.05 });
     assert.equal(modelInfo("some-new-model", { INVINCIBLE_AGENT_PRICE: "1,2" }).priceSource, "env");
     assert.equal(priceFromEnv("x"), null);
-    const cost = costOf({ inputTokens: 1_000_000, cacheReadTokens: 1_000_000, cacheWriteTokens: 0, outputTokens: 500_000 }, { input: 0.28, output: 0.42, cacheRead: 0.028 });
+    const cost = costOf(
+      { inputTokens: 1_000_000, cacheReadTokens: 1_000_000, cacheWriteTokens: 0, outputTokens: 500_000 },
+      { input: 0.28, output: 0.42, cacheRead: 0.028 },
+    );
     assert.ok(Math.abs(cost! - (0.28 + 0.028 + 0.21)) < 1e-9);
     // DeepSeek's prices double in its peak hours, on weekdays.
     const flash = modelInfo("deepseek-flash", {});
@@ -667,8 +745,14 @@ describe("HTTP helpers and model info", () => {
 
   it("bills a longer Claude Haiku 5.5 prompt on its second rate card, the whole request", () => {
     const haiku = modelInfo("claude-haiku-5-5", {}).price;
-    const near = (cost: number | null, expected: number, what: string): void => assert.ok(cost !== null && Math.abs(cost - expected) < 1e-12, `${what}: ${cost} for ${expected}`);
-    const call = (inputTokens: number, cacheReadTokens: number, cacheWriteTokens: number, outputTokens: number) => ({ inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens });
+    const near = (cost: number | null, expected: number, what: string): void =>
+      assert.ok(cost !== null && Math.abs(cost - expected) < 1e-12, `${what}: ${cost} for ${expected}`);
+    const call = (inputTokens: number, cacheReadTokens: number, cacheWriteTokens: number, outputTokens: number) => ({
+      inputTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
+      outputTokens,
+    });
     near(costOf(call(100_000, 0, 0, 1_000), haiku), (100_000 * 0.1 + 1_000 * 0.5) / 1e6, "100K prompt tokens: $0.10 / $0.50");
     near(costOf(call(100_001, 0, 0, 1_000), haiku), (100_001 * 0.5 + 1_000 * 2.5) / 1e6, "one more: $0.50 / $2.50 for all of it");
     // The prompt is everything sent in, cache reads and writes too, billed at that card's 0.1x and 1.25x of input.

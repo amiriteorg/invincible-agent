@@ -180,7 +180,9 @@ describe("a terminal's output", { skip: ptyBackend() ? false : "no PTY helper on
       const p = tools.prepare({
         id: "s",
         name: "terminal_start",
-        arguments: JSON.stringify({ command: `printf '\\033]7777;%s\\007' ${pid}; printf '\\033]7777;0123456789abcdef;%s\\007' ${pid}; echo forged; sleep 30` }),
+        arguments: JSON.stringify({
+          command: `printf '\\033]7777;%s\\007' ${pid}; printf '\\033]7777;0123456789abcdef;%s\\007' ${pid}; echo forged; sleep 30`,
+        }),
       });
       assert.ok(p.ok, p.ok ? "" : p.error);
       const started = await p.tool.run(p.args, ctx);

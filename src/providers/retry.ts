@@ -75,9 +75,15 @@ export async function withRetries<T>(call: (attempt: number) => Promise<T>, poli
     } catch (error) {
       if (!(error instanceof ProviderError) || !error.retryable) throw error;
       if (hooks.signal?.aborted) throw new ProviderError("cancelled", "Cancelled.", { retryable: false });
-      const asked = error.retryAfterMs !== undefined ? ` (the server asked to wait ${formatDuration(error.retryAfterMs)}${error.retryAfterMs > policy.maxDelayMs ? `, capped at ${formatDuration(policy.maxDelayMs)}` : ""})` : "";
+      const asked =
+        error.retryAfterMs !== undefined
+          ? ` (the server asked to wait ${formatDuration(error.retryAfterMs)}${error.retryAfterMs > policy.maxDelayMs ? `, capped at ${formatDuration(policy.maxDelayMs)}` : ""})`
+          : "";
       if (attempt >= policy.maxAttempts) {
-        throw new RetriesExhaustedError(`Gave up after ${attempt} attempts over ${formatDuration(waited)} of waiting. Last error: ${error.message}${asked}`, error);
+        throw new RetriesExhaustedError(
+          `Gave up after ${attempt} attempts over ${formatDuration(waited)} of waiting. Last error: ${error.message}${asked}`,
+          error,
+        );
       }
       const delay = backoff(policy, attempt, error, random);
       if (waited + delay > policy.maxTotalWaitMs) {
@@ -87,7 +93,10 @@ export async function withRetries<T>(call: (attempt: number) => Promise<T>, poli
         );
       }
       if (hooks.deadline !== undefined && Date.now() + delay > hooks.deadline) {
-        throw new RetriesExhaustedError(`Gave up after ${attempt} attempts: the run's time is up before the next retry. Last error: ${error.message}${asked}`, error);
+        throw new RetriesExhaustedError(
+          `Gave up after ${attempt} attempts: the run's time is up before the next retry. Last error: ${error.message}${asked}`,
+          error,
+        );
       }
       hooks.onRetry?.({ attempt, waitMs: delay, reason: error.message, kind: error.kind, ...(error.status !== undefined ? { status: error.status } : {}) });
       await wait(delay, hooks.signal);

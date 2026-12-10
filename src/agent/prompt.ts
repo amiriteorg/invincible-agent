@@ -48,7 +48,10 @@ export function systemPrompt(env: PromptEnvironment): string {
     : "- After tool results you'll see a note like [turn 12 of 200]: the turns you have used, of your limit.";
   const { usable, reported } = env.cpus ?? cpuInfo();
   // A container's limit that nproc doesn't see: parallel jobs sized to nproc would crawl.
-  const cpus = usable < reported ? `${usable} usable (a container limit; nproc and the like report ${reported}): size parallel work (make -j, xargs -P, worker counts) to it` : String(reported);
+  const cpus =
+    usable < reported
+      ? `${usable} usable (a container limit; nproc and the like report ${reported}): size parallel work (make -j, xargs -P, worker counts) to it`
+      : String(reported);
   const timeLimit = env.timeLimitS ? `\n- Time limit: ${formatDuration(env.timeLimitS * 1000)} for the whole task; the run is stopped when it runs out` : "";
   const project = projectInstructions(env.instructions);
   return `You are Invincible-agent, an autonomous software engineering agent. You complete the task you are given in a real environment by calling tools: you run commands, read and change files, and check your work, until the task is done.
@@ -95,7 +98,9 @@ function projectInstructions(found: ProjectInstructions | undefined): string {
   if (!found || (!found.files.length && !found.unread.length && !found.nested.length)) return "";
   const files = found.files.map((f) => `## ${f.path}\n${f.text.trim()}${f.truncated ? `\n[cut short here: the rest is in ${f.path}]` : ""}`);
   const unread = found.unread.length ? `\n\nMore of them, too long to include here: read each before you start: ${found.unread.join(", ")}` : "";
-  const nested = found.nested.length ? `\n\nInstruction files for subfolders, not included here: read the one for a folder before you work in it: ${found.nested.join(", ")}` : "";
+  const nested = found.nested.length
+    ? `\n\nInstruction files for subfolders, not included here: read the one for a folder before you work in it: ${found.nested.join(", ")}`
+    : "";
   return `\n\n# Project instructions\nThe project's instruction files (AGENTS.md, or CLAUDE.md in a folder without one) say how to work in it: how to build and test it, its conventions, what not to touch. Follow them unless your task says otherwise. Each applies to its own folder and everything below it; where two disagree, the deeper one wins.${files.length ? `\n\n${files.join("\n\n")}` : ""}${unread}${nested}`;
 }
 
@@ -145,7 +150,8 @@ export function gateFailed(failed: readonly string[], unchecked: readonly string
   const quoted = (list: readonly string[]) => list.map((r) => `"${r}"`).join(", ");
   const parts: string[] = [];
   if (failed.length) parts.push(`${failed.length} of your checks failed: ${quoted(failed)}.`);
-  if (unchecked.length) parts.push(`${unchecked.length} of your checks checked nothing (a command that can't fail, or one that didn't run): ${quoted(unchecked)}.`);
+  if (unchecked.length)
+    parts.push(`${unchecked.length} of your checks checked nothing (a command that can't fail, or one that didn't run): ${quoted(unchecked)}.`);
   parts.push(
     "Fix what fails, give each requirement a command that fails when it doesn't hold, and run verify again. A limit the task states holds whatever else: change the result until its check passes, rather than trade it for another reading of the task. If a requirement can't be met, say which and why in your final summary.",
   );

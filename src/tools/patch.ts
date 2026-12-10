@@ -27,7 +27,9 @@ interface Planned {
 }
 
 const where = (lines: readonly number[]): string =>
-  lines.length ? ` (${plural(lines.length, "change")}, at line${lines.length === 1 ? "" : "s"} ${lines.slice(0, 8).join(", ")}${lines.length > 8 ? ", …" : ""})` : "";
+  lines.length
+    ? ` (${plural(lines.length, "change")}, at line${lines.length === 1 ? "" : "s"} ${lines.slice(0, 8).join(", ")}${lines.length > 8 ? ", …" : ""})`
+    : "";
 
 function described(p: Planned): string {
   if (p.verb === "Add") return `added ${p.path.display} (${plural(p.after!.split("\n").length - (p.after!.endsWith("\n") ? 1 : 0), "line")})`;
@@ -56,7 +58,8 @@ export async function applyPatch(text: string, ctx: ToolContext, base = ctx.root
     const path = at(op.path);
     const denied = await checkAccess(ctx, path, true);
     if (denied) return fail(`${denied}${unchanged}`, { errorKind: "path_denied" });
-    if (named.has(path.abs)) return fail(`${path.display} is named twice in the patch: give all its changes under one "*** Update File:".${unchanged}`, { errorKind: "patch_format" });
+    if (named.has(path.abs))
+      return fail(`${path.display} is named twice in the patch: give all its changes under one "*** Update File:".${unchanged}`, { errorKind: "patch_format" });
     named.add(path.abs);
     if (isDirectory(path.abs)) return fail(`${path.display} is a folder, not a file.${unchanged}`, { errorKind: "is_folder" });
     const before = await readExisting(ctx, path);
@@ -81,7 +84,8 @@ export async function applyPatch(text: string, ctx: ToolContext, base = ctx.root
       const deniedTo = await checkAccess(ctx, to, true);
       if (deniedTo) return fail(`${deniedTo}${unchanged}`, { errorKind: "path_denied" });
       if (to.abs === path.abs) to = null;
-      else if (named.has(to.abs) || (await readExisting(ctx, to)) !== null) return fail(`${to.display} already exists: the patch would move ${path.display} over it.${unchanged}`, { errorKind: "exists" });
+      else if (named.has(to.abs) || (await readExisting(ctx, to)) !== null)
+        return fail(`${to.display} already exists: the patch would move ${path.display} over it.${unchanged}`, { errorKind: "exists" });
       else named.add(to.abs);
     }
     planned.push({ verb: to ? "Move" : "Update", path, to, before, after: applied.text, lines: applied.lines, how: applied.how });
@@ -102,7 +106,9 @@ export async function applyPatch(text: string, ctx: ToolContext, base = ctx.root
       if (p.after !== null) await ctx.files.writeText((p.to ?? p.path).abs, p.after);
       if (p.verb === "Delete" || p.verb === "Move") unlinkSync(p.path.abs);
     } catch (error) {
-      return fail(`${p.path.display} could not be written: ${(error as Error).message}.${done.length ? ` Already done: ${done.join("; ")}.` : unchanged}`, { errorKind: "write_failed" });
+      return fail(`${p.path.display} could not be written: ${(error as Error).message}.${done.length ? ` Already done: ${done.join("; ")}.` : unchanged}`, {
+        errorKind: "write_failed",
+      });
     }
     noteEdit(ctx, (p.to ?? p.path).display);
     if (p.to) noteEdit(ctx, p.path.display);

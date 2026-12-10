@@ -130,7 +130,14 @@ export class McpError extends Error {
   }
 }
 
-type Message = { jsonrpc: "2.0"; id?: number | string | null; method?: string; params?: unknown; result?: unknown; error?: { code: number; message: string; data?: unknown } };
+type Message = {
+  jsonrpc: "2.0";
+  id?: number | string | null;
+  method?: string;
+  params?: unknown;
+  result?: unknown;
+  error?: { code: number; message: string; data?: unknown };
+};
 
 /**
  * Sends one message; replies (and the server's own messages) come back through `receive`. `abandoned` aborts when its
@@ -289,7 +296,10 @@ export class McpConnection {
     if (message.method === undefined && message.id !== undefined && message.id !== null) {
       const pending = this.pending.get(Number(message.id));
       if (!pending) return;
-      if (message.error) pending.reject(new McpError(`${message.error.message ?? "error"}${message.error.code !== undefined ? ` (code ${message.error.code})` : ""}`, message.error.code));
+      if (message.error)
+        pending.reject(
+          new McpError(`${message.error.message ?? "error"}${message.error.code !== undefined ? ` (code ${message.error.code})` : ""}`, message.error.code),
+        );
       else pending.resolve(message.result);
       return;
     }
@@ -316,7 +326,12 @@ export class McpConnection {
     let closedReason: string | null = null;
     // Detached, the server leads a process group of its own, which its pid names: stopping the group stops what the
     // server started too (a server run through npx or a shell is several processes).
-    const child: ChildProcess = spawn(spec.command!, spec.args ?? [], { cwd: spec.cwd, env: spec.env ?? process.env, stdio: ["pipe", "pipe", "pipe"], detached: true });
+    const child: ChildProcess = spawn(spec.command!, spec.args ?? [], {
+      cwd: spec.cwd,
+      env: spec.env ?? process.env,
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: true,
+    });
     const group = child.pid;
     let stopping: Promise<void> | undefined;
     /** Stops the server's process group: SIGTERM, then SIGKILL for whatever is still there 2 s later. */
@@ -453,7 +468,10 @@ export class McpConnection {
           try {
             response = await fetch(spec.url!, { method: "POST", headers: headers(), body: JSON.stringify(message), signal, redirect: "error" });
           } catch (error) {
-            if (redirected(error)) throw new McpError(`${where} answered with a redirect, which isn't followed (an MCP endpoint doesn't redirect, and the request's headers would go along)`);
+            if (redirected(error))
+              throw new McpError(
+                `${where} answered with a redirect, which isn't followed (an MCP endpoint doesn't redirect, and the request's headers would go along)`,
+              );
             throw new McpError(`could not reach ${where}: ${scrub((error as Error).message)}`);
           }
           const id = response.headers.get("mcp-session-id");

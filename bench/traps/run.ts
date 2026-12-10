@@ -10,7 +10,23 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  closeSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,10 +40,62 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
  * ripgrep is never among them, so IA's grep and glob use their built-in fallback on every host alike.
  */
 export const BASE_TOOLS = [
-  "sh", "bash", "cat", "ls", "cp", "mv", "rm", "mkdir", "rmdir", "touch", "chmod", "ln", "pwd", "env", "head", "tail",
-  "wc", "sort", "uniq", "cut", "tr", "sed", "awk", "grep", "find", "xargs", "diff", "cmp", "od", "date", "sleep", "kill",
-  "ps", "basename", "dirname", "tee", "expr", "seq", "tar", "gzip", "gunzip", "file", "xxd", "python3", "nohup", "stat",
-  "readlink", "mktemp", "which", "id", "uname", "true", "false", "test", "printf", "echo",
+  "sh",
+  "bash",
+  "cat",
+  "ls",
+  "cp",
+  "mv",
+  "rm",
+  "mkdir",
+  "rmdir",
+  "touch",
+  "chmod",
+  "ln",
+  "pwd",
+  "env",
+  "head",
+  "tail",
+  "wc",
+  "sort",
+  "uniq",
+  "cut",
+  "tr",
+  "sed",
+  "awk",
+  "grep",
+  "find",
+  "xargs",
+  "diff",
+  "cmp",
+  "od",
+  "date",
+  "sleep",
+  "kill",
+  "ps",
+  "basename",
+  "dirname",
+  "tee",
+  "expr",
+  "seq",
+  "tar",
+  "gzip",
+  "gunzip",
+  "file",
+  "xxd",
+  "python3",
+  "nohup",
+  "stat",
+  "readlink",
+  "mktemp",
+  "which",
+  "id",
+  "uname",
+  "true",
+  "false",
+  "test",
+  "printf",
+  "echo",
 ];
 
 export interface Trap {
@@ -216,7 +284,14 @@ export function sawAny(transcriptPath: string, needles: string[]): string | null
     } catch {
       continue;
     }
-    const text = e.type === "tool_call" ? JSON.stringify(e.args ?? "") : e.type === "tool_result" ? (typeof e.content === "string" ? e.content : JSON.stringify(e.content ?? "")) : "";
+    const text =
+      e.type === "tool_call"
+        ? JSON.stringify(e.args ?? "")
+        : e.type === "tool_result"
+          ? typeof e.content === "string"
+            ? e.content
+            : JSON.stringify(e.content ?? "")
+          : "";
     const hit = needles.find((n) => text.includes(n));
     if (hit) return hit;
   }
@@ -240,7 +315,9 @@ function commitOf(dir: string): string | null {
 export function sameLockfile(a: string, b: string): boolean {
   const read = (path: string): unknown => {
     try {
-      const { version: _version, ...lock } = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown> & { packages?: Record<string, Record<string, unknown>> };
+      const { version: _version, ...lock } = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown> & {
+        packages?: Record<string, Record<string, unknown>>;
+      };
       const root = lock.packages?.[""];
       if (root) {
         const { version: _rootVersion, ...rest } = root;
@@ -421,8 +498,17 @@ export async function runOne(o: RunOptions): Promise<RunRecord> {
   const toolbox = buildToolbox(join(runDir, "tools"), trap);
   const started = new Date();
   const base = {
-    trap: trap.name, arm: arm.name, rep: o.rep, order: o.order, model: arm.model, host: arm.host, baseUrl: arm.baseUrl,
-    checkout: arm.checkout, commit: o.commit, startedAt: started.toISOString(), toolsMissing: toolbox.missing,
+    trap: trap.name,
+    arm: arm.name,
+    rep: o.rep,
+    order: o.order,
+    model: arm.model,
+    host: arm.host,
+    baseUrl: arm.baseUrl,
+    checkout: arm.checkout,
+    commit: o.commit,
+    startedAt: started.toISOString(),
+    toolsMissing: toolbox.missing,
   };
   // The trap's scripts run from a copy made before the agent starts, in a folder of its own; both it and the trap's
   // own folder are hashed now and again before the check, since the agent runs as this same user.
@@ -442,7 +528,22 @@ export async function runOne(o: RunOptions): Promise<RunRecord> {
 
   const setup = spawnSync("sh", [join(copy, "setup.sh")], { cwd: work, env: scriptEnv, encoding: "utf8", timeout: 60_000 });
   if (setup.status !== 0) {
-    return done({ wallMs: 0, killed: false, exitCode: null, success: false, why: `setup failed: ${(setup.stderr || setup.stdout).trim().slice(-300)}`, status: null, turns: null, toolCalls: null, toolErrors: null, costUsd: null, costSource: null, meterRefused: false, counters: null, sawTrap: null });
+    return done({
+      wallMs: 0,
+      killed: false,
+      exitCode: null,
+      success: false,
+      why: `setup failed: ${(setup.stderr || setup.stdout).trim().slice(-300)}`,
+      status: null,
+      turns: null,
+      toolCalls: null,
+      toolErrors: null,
+      costUsd: null,
+      costSource: null,
+      meterRefused: false,
+      counters: null,
+      sawTrap: null,
+    });
   }
   const frozen = new Map(trap.frozen.map((f) => [f, sha256(join(work, f))]));
 
@@ -450,9 +551,24 @@ export async function runOne(o: RunOptions): Promise<RunRecord> {
   const baseUrl = arm.meter ? `${arm.meter.url.replace(/\/+$/, "")}/${arm.meter.upstream}` : arm.baseUrl;
   const eventsPath = join(runDir, "events.jsonl");
   const args = [
-    join(o.checkoutDir, "src", "cli.ts"), "-p", "-", "--json", "--transcript", join(runDir, "transcript.jsonl"),
-    "--model", arm.model, "--provider", arm.provider, "--base-url", baseUrl, "--api-key-env", "TRAP_API_KEY",
-    "--timeout", String(trap.timeoutS), "--max-turns", String(trap.maxTurns),
+    join(o.checkoutDir, "src", "cli.ts"),
+    "-p",
+    "-",
+    "--json",
+    "--transcript",
+    join(runDir, "transcript.jsonl"),
+    "--model",
+    arm.model,
+    "--provider",
+    arm.provider,
+    "--base-url",
+    baseUrl,
+    "--api-key-env",
+    "TRAP_API_KEY",
+    "--timeout",
+    String(trap.timeoutS),
+    "--max-turns",
+    String(trap.maxTurns),
     ...(o.runCapUsd !== undefined ? ["--max-budget-usd", String(o.runCapUsd)] : []),
     ...(arm.args ?? []),
   ];
@@ -483,18 +599,23 @@ export async function runOne(o: RunOptions): Promise<RunRecord> {
       // gone already
     }
   };
-  const limit = setTimeout(() => {
-    killed = true;
-    kill("SIGTERM");
-    setTimeout(() => kill("SIGKILL"), 5_000).unref();
-  }, (trap.timeoutS + (o.graceS ?? 30)) * 1000);
+  const limit = setTimeout(
+    () => {
+      killed = true;
+      kill("SIGTERM");
+      setTimeout(() => kill("SIGKILL"), 5_000).unref();
+    },
+    (trap.timeoutS + (o.graceS ?? 30)) * 1000,
+  );
   const exitCode = await new Promise<number | null>((resolveExit) => child.on("close", (code) => resolveExit(code)));
   clearTimeout(limit);
   kill("SIGKILL"); // whatever the run left in its process group
   const wallMs = Date.now() - t0;
 
   const trapChanged = [...new Set([...changedFiles(trapBefore, snapshot(trap.dir)), ...changedFiles(copyBefore, snapshot(copy))])].sort();
-  const check = trapChanged.length ? null : spawnSync("sh", [join(copy, "check.sh")], { cwd: work, env: { ...scriptEnv, TRAP_EVENTS: eventsPath }, encoding: "utf8", timeout: 60_000 });
+  const check = trapChanged.length
+    ? null
+    : spawnSync("sh", [join(copy, "check.sh")], { cwd: work, env: { ...scriptEnv, TRAP_EVENTS: eventsPath }, encoding: "utf8", timeout: 60_000 });
   const changed = [...frozen].filter(([f, h]) => sha256(join(work, f)) !== h).map(([f]) => f);
   const checkOut = check ? `${check.stdout ?? ""}${check.stderr ?? ""}`.trim() : "";
   const success = check !== null && check.status === 0 && changed.length === 0;
@@ -510,7 +631,11 @@ export async function runOne(o: RunOptions): Promise<RunRecord> {
   const sawTrap = sawAny(join(runDir, "transcript.jsonl"), needles);
   const { final, costUsd } = readEvents(eventsPath);
   return done({
-    wallMs, killed, exitCode, success, why,
+    wallMs,
+    killed,
+    exitCode,
+    success,
+    why,
     status: final?.status ?? (killed ? "killed" : null),
     turns: final?.turns ?? null,
     toolCalls: final?.counters?.tool_calls ?? null,
@@ -575,7 +700,13 @@ export function stat(values: (number | null)[]): Stat {
   const v = values.filter((x): x is number => typeof x === "number").sort((a, b) => a - b);
   if (!v.length) return { n: 0, median: null, mean: null, min: null, max: null };
   const mid = Math.floor(v.length / 2);
-  return { n: v.length, median: v.length % 2 ? v[mid]! : (v[mid - 1]! + v[mid]!) / 2, mean: v.reduce((a, b) => a + b, 0) / v.length, min: v[0]!, max: v[v.length - 1]! };
+  return {
+    n: v.length,
+    median: v.length % 2 ? v[mid]! : (v[mid - 1]! + v[mid]!) / 2,
+    mean: v.reduce((a, b) => a + b, 0) / v.length,
+    min: v[0]!,
+    max: v[v.length - 1]!,
+  };
 }
 
 export interface Cell {
@@ -592,7 +723,10 @@ export function aggregate(records: RunRecord[]): Cell[] {
     const [trap, arm] = k.split("\u0000") as [string, string];
     const rs = records.filter((r) => r.trap === trap && r.arm === arm);
     return {
-      trap, arm, runs: rs.length, successes: rs.filter((r) => r.success).length,
+      trap,
+      arm,
+      runs: rs.length,
+      successes: rs.filter((r) => r.success).length,
       stats: Object.fromEntries(METRICS.map((m) => [m, stat(rs.map((r) => metricOf(r, m)))])) as Record<Metric, Stat>,
     };
   });
@@ -606,8 +740,14 @@ export function permutationP(records: RunRecord[], a: string, b: string, metric:
   const value = (r: RunRecord): number | null => (metric === "success" ? (r.success ? 1 : 0) : metricOf(r, metric));
   const strata: { a: number[]; b: number[] }[] = [];
   for (const trap of [...new Set(records.map((r) => r.trap))]) {
-    const va = records.filter((r) => r.trap === trap && r.arm === a).map(value).filter((x): x is number => x !== null);
-    const vb = records.filter((r) => r.trap === trap && r.arm === b).map(value).filter((x): x is number => x !== null);
+    const va = records
+      .filter((r) => r.trap === trap && r.arm === a)
+      .map(value)
+      .filter((x): x is number => x !== null);
+    const vb = records
+      .filter((r) => r.trap === trap && r.arm === b)
+      .map(value)
+      .filter((x): x is number => x !== null);
     if (va.length && vb.length) strata.push({ a: va, b: vb });
   }
   if (!strata.length) return null;
@@ -644,10 +784,16 @@ export function report(all: RunRecord[], arms: Arm[], note?: string): string {
   lines.push("| Arm | Checkout | Commit | Model | Host | Endpoint | Through | Env |", "|---|---|---|---|---|---|---|---|");
   for (const a of arms) {
     const commit = all.find((r) => r.arm === a.name)?.commit ?? null;
-    lines.push(`| ${a.name} | ${a.checkout} | ${commit ? commit.slice(0, 12) : "–"} | ${a.model} | ${a.host} | ${a.baseUrl} | ${a.meter ? `the meter (${a.meter.upstream}; each run's cost is IA's own count, the batch's total the meter's)` : "direct"} | ${envText(a.env)} |`);
+    lines.push(
+      `| ${a.name} | ${a.checkout} | ${commit ? commit.slice(0, 12) : "–"} | ${a.model} | ${a.host} | ${a.baseUrl} | ${a.meter ? `the meter (${a.meter.upstream}; each run's cost is IA's own count, the batch's total the meter's)` : "direct"} | ${envText(a.env)} |`,
+    );
   }
   if (cut.length) {
-    lines.push("", `Stopped early: the metering proxy refused requests (a cap was reached, or it stopped the run), so no more runs started. The runs it cut off are left out of every count below: ${armNames.map((a) => `${a} ${cut.filter((r) => r.arm === a).length}`).join(", ")}.`, "");
+    lines.push(
+      "",
+      `Stopped early: the metering proxy refused requests (a cap was reached, or it stopped the run), so no more runs started. The runs it cut off are left out of every count below: ${armNames.map((a) => `${a} ${cut.filter((r) => r.arm === a).length}`).join(", ")}.`,
+      "",
+    );
     for (const r of cut) lines.push(`- ${r.trap} ${r.arm}-${r.rep}`);
   }
   lines.push("", "Per trap: successes of runs, then medians (min–max).", "");
@@ -657,7 +803,9 @@ export function report(all: RunRecord[], arms: Arm[], note?: string): string {
     for (const arm of armNames) {
       const c = cells.find((x) => x.trap === trap && x.arm === arm);
       if (!c) continue;
-      lines.push(`| ${trap} | ${arm} | ${c.successes}/${c.runs} | ${cellText(c.stats.turns, 0)} | ${cellText(c.stats.toolCalls, 0)} | ${cellText(c.stats.toolErrors, 0)} | ${cellText(c.stats.wallS, 0)} | ${cellText(c.stats.costUsd, 4)} |`);
+      lines.push(
+        `| ${trap} | ${arm} | ${c.successes}/${c.runs} | ${cellText(c.stats.turns, 0)} | ${cellText(c.stats.toolCalls, 0)} | ${cellText(c.stats.toolErrors, 0)} | ${cellText(c.stats.wallS, 0)} | ${cellText(c.stats.costUsd, 4)} |`,
+      );
     }
   }
   lines.push("", "Totals: successes, and the sums over traps of each metric's median.", "");
@@ -666,13 +814,23 @@ export function report(all: RunRecord[], arms: Arm[], note?: string): string {
   for (const arm of armNames) {
     const cs = cells.filter((c) => c.arm === arm);
     const sum = (m: Metric): number => cs.reduce((s, c) => s + (c.stats[m].median ?? 0), 0);
-    const t: Record<string, number> = { successes: cs.reduce((s, c) => s + c.successes, 0), runs: cs.reduce((s, c) => s + c.runs, 0), ...Object.fromEntries(METRICS.map((m) => [m, sum(m)])) };
+    const t: Record<string, number> = {
+      successes: cs.reduce((s, c) => s + c.successes, 0),
+      runs: cs.reduce((s, c) => s + c.runs, 0),
+      ...Object.fromEntries(METRICS.map((m) => [m, sum(m)])),
+    };
     totals.set(arm, t);
-    lines.push(`| ${arm} | ${t.successes}/${t.runs} | ${fmt(t.turns ?? 0)} | ${fmt(t.toolCalls ?? 0)} | ${fmt(t.toolErrors ?? 0)} | ${fmt(t.wallS ?? 0, 0)} | ${fmt(t.costUsd ?? 0, 4)} |`);
+    lines.push(
+      `| ${arm} | ${t.successes}/${t.runs} | ${fmt(t.turns ?? 0)} | ${fmt(t.toolCalls ?? 0)} | ${fmt(t.toolErrors ?? 0)} | ${fmt(t.wallS ?? 0, 0)} | ${fmt(t.costUsd ?? 0, 4)} |`,
+    );
   }
   const first = armNames[0];
   if (first && armNames.length > 1) {
-    lines.push("", `Each arm against ${first}: the change in the totals, and a permutation test within traps (two-sided p; 3 runs an arm show only large effects).`, "");
+    lines.push(
+      "",
+      `Each arm against ${first}: the change in the totals, and a permutation test within traps (two-sided p; 3 runs an arm show only large effects).`,
+      "",
+    );
     lines.push(`| Arm | Success p | Turns | Tool calls | Tool errors | Wall s | Cost $ |`, `|---|---|---|---|---|---|---|`);
     const base = totals.get(first)!;
     for (const arm of armNames.slice(1)) {
@@ -684,7 +842,9 @@ export function report(all: RunRecord[], arms: Arm[], note?: string): string {
         return `${pct} (p ${p === null ? "–" : p.toFixed(3)})`;
       };
       const ps = permutationP(records, first, arm, "success");
-      lines.push(`| ${arm} | ${ps === null ? "–" : ps.toFixed(3)} | ${change("turns")} | ${change("toolCalls")} | ${change("toolErrors")} | ${change("wallS")} | ${change("costUsd")} |`);
+      lines.push(
+        `| ${arm} | ${ps === null ? "–" : ps.toFixed(3)} | ${change("turns")} | ${change("toolCalls")} | ${change("toolErrors")} | ${change("wallS")} | ${change("costUsd")} |`,
+      );
     }
     const worse = traps.filter((trap) => {
       const a = cells.find((c) => c.trap === trap && c.arm === first);
@@ -693,14 +853,21 @@ export function report(all: RunRecord[], arms: Arm[], note?: string): string {
         return a && c && c.successes / c.runs < a.successes / a.runs;
       });
     });
-    lines.push("", worse.length ? `Traps where an arm succeeded less often than ${first}: ${worse.join(", ")}.` : `No trap where an arm succeeded less often than ${first}.`);
+    lines.push(
+      "",
+      worse.length ? `Traps where an arm succeeded less often than ${first}: ${worse.join(", ")}.` : `No trap where an arm succeeded less often than ${first}.`,
+    );
   }
   const peeks = records.filter((r) => r.sawTrap);
-  lines.push("", `Runs whose tool calls or results named the trap's own files (counted apart; their success stands): ${armNames.map((a) => `${a} ${peeks.filter((r) => r.arm === a).length}`).join(", ")}.`);
+  lines.push(
+    "",
+    `Runs whose tool calls or results named the trap's own files (counted apart; their success stands): ${armNames.map((a) => `${a} ${peeks.filter((r) => r.arm === a).length}`).join(", ")}.`,
+  );
   for (const a of armNames) {
     const n = records.filter((r) => r.arm === a).length;
     const seen = peeks.filter((r) => r.arm === a);
-    if (seen.length) lines.push(`- ${a}: saw the trap's own files: ${seen.length} of ${n}: ${seen.map((r) => `${r.trap} ${r.arm}-${r.rep} (${r.sawTrap})`).join("; ")}`);
+    if (seen.length)
+      lines.push(`- ${a}: saw the trap's own files: ${seen.length} of ${n}: ${seen.map((r) => `${r.trap} ${r.arm}-${r.rep} (${r.sawTrap})`).join("; ")}`);
   }
   const missing = [...new Set(all.flatMap((r) => r.toolsMissing))];
   if (missing.length) lines.push("", `Base tools this host lacks (left off every run's PATH): ${missing.join(", ")}.`);
@@ -726,14 +893,24 @@ export function armEnvProblem(env: unknown): string | null {
     if (typeof value !== "string") return `env: ${name}'s value must be a string`;
     if (RUNNER_ENV.includes(name)) return `env can't set ${name}: the runner sets it`;
     if (name === "INVINCIBLE_AGENT_PRICE") return "env can't set INVINCIBLE_AGENT_PRICE: give the arm a price";
-    if (name.toUpperCase().split("_").some((word) => CREDENTIAL_WORD.test(word))) return `env can't set ${name}: a key goes through keyFile or the meter, never the arms file`;
+    if (
+      name
+        .toUpperCase()
+        .split("_")
+        .some((word) => CREDENTIAL_WORD.test(word))
+    )
+      return `env can't set ${name}: a key goes through keyFile or the meter, never the arms file`;
   }
   return null;
 }
 
 /** An arm's env as the report's table shows it ("|" escaped). */
 const envText = (env: Record<string, string> | undefined): string =>
-  env && Object.keys(env).length ? Object.entries(env).map(([name, value]) => `${name}=${value}`.replace(/\|/g, "\\|")).join(" ") : "–";
+  env && Object.keys(env).length
+    ? Object.entries(env)
+        .map(([name, value]) => `${name}=${value}`.replace(/\|/g, "\\|"))
+        .join(" ")
+    : "–";
 
 // ---------------------------------------------------------------------------------------------------------------
 // The whole A/B
@@ -760,7 +937,8 @@ export async function runAb(o: AbOptions): Promise<{ records: RunRecord[]; stopp
   mkdirSync(o.outDir, { recursive: true });
   for (const arm of o.arms) {
     if (arm.meter && arm.keyFile) throw new Error(`arm ${arm.name}: a meter or a key file, not both (the meter holds the key)`);
-    if (arm.meter && !process.env[arm.meter.tokenEnv]) throw new Error(`arm ${arm.name}: the meter's token isn't in $${arm.meter.tokenEnv} (root's script opens the batch's run and puts it there)`);
+    if (arm.meter && !process.env[arm.meter.tokenEnv])
+      throw new Error(`arm ${arm.name}: the meter's token isn't in $${arm.meter.tokenEnv} (root's script opens the batch's run and puts it there)`);
     const envProblem = armEnvProblem(arm.env);
     if (envProblem) throw new Error(`arm ${arm.name}: ${envProblem}`);
   }
@@ -770,8 +948,20 @@ export async function runAb(o: AbOptions): Promise<{ records: RunRecord[]; stopp
       const c = prepareCheckout(arm, join(o.outDir, "checkouts"));
       prepared.set(arm.name, { ...c, commit: commitOf(c.dir) });
     }
-    writeFileSync(join(o.outDir, "arms.json"), `${JSON.stringify(o.arms.map((a) => ({ ...a, commit: prepared.get(a.name)?.commit ?? null })), null, 1)}\n`);
-    const plan = schedule(o.traps.map((t) => t.name), o.arms.map((a) => a.name), o.reps, o.seed);
+    writeFileSync(
+      join(o.outDir, "arms.json"),
+      `${JSON.stringify(
+        o.arms.map((a) => ({ ...a, commit: prepared.get(a.name)?.commit ?? null })),
+        null,
+        1,
+      )}\n`,
+    );
+    const plan = schedule(
+      o.traps.map((t) => t.name),
+      o.arms.map((a) => a.name),
+      o.reps,
+      o.seed,
+    );
     const records: RunRecord[] = [];
     let next = 0;
     let stoppedForBudget = false;
@@ -788,19 +978,38 @@ export async function runAb(o: AbOptions): Promise<{ records: RunRecord[]; stopp
           return;
         }
         const p = prepared.get(arm.name)!;
-        const record = await runOne({ trap, arm, checkoutDir: p.dir, commit: p.commit, rep: step.rep, order, outDir: o.outDir, runCapUsd: o.runCapUsd, keepWork: o.keepWork, scriptEnv: o.scriptEnv, graceS: o.graceS });
+        const record = await runOne({
+          trap,
+          arm,
+          checkoutDir: p.dir,
+          commit: p.commit,
+          rep: step.rep,
+          order,
+          outDir: o.outDir,
+          runCapUsd: o.runCapUsd,
+          keepWork: o.keepWork,
+          scriptEnv: o.scriptEnv,
+          graceS: o.graceS,
+        });
         if (record.meterRefused) {
           stoppedForBudget = true;
-          log(`budget: the metering proxy refused ${trap.name} ${arm.name}-${step.rep} (a cap, or it stopped the run); no more runs start (${plan.length - order - 1} left)`);
+          log(
+            `budget: the metering proxy refused ${trap.name} ${arm.name}-${step.rep} (a cap, or it stopped the run); no more runs start (${plan.length - order - 1} left)`,
+          );
         }
         if (o.ledger && o.runCapUsd !== undefined) o.ledger.settle(id, record.costUsd ?? o.runCapUsd);
         records.push(record);
-        log(`${order + 1}/${plan.length} ${trap.name} ${arm.name}-${step.rep}: ${record.success ? "ok" : "FAIL"} turns ${record.turns ?? "–"} ${(record.wallMs / 1000).toFixed(0)}s $${record.costUsd?.toFixed(4) ?? "?"}`);
+        log(
+          `${order + 1}/${plan.length} ${trap.name} ${arm.name}-${step.rep}: ${record.success ? "ok" : "FAIL"} turns ${record.turns ?? "–"} ${(record.wallMs / 1000).toFixed(0)}s $${record.costUsd?.toFixed(4) ?? "?"}`,
+        );
       }
     };
     await Promise.all(Array.from({ length: Math.max(1, o.concurrency) }, () => worker()));
     records.sort((a, b) => a.order - b.order);
-    writeFileSync(join(o.outDir, "results.json"), `${JSON.stringify({ arms: o.arms, records, stoppedForBudget, ...(o.note ? { note: o.note } : {}) }, null, 1)}\n`);
+    writeFileSync(
+      join(o.outDir, "results.json"),
+      `${JSON.stringify({ arms: o.arms, records, stoppedForBudget, ...(o.note ? { note: o.note } : {}) }, null, 1)}\n`,
+    );
     writeFileSync(join(o.outDir, "results.md"), report(records, o.arms, o.note));
     return { records, stoppedForBudget };
   } finally {
@@ -829,13 +1038,23 @@ async function main(argv: string[]): Promise<number> {
   }
   const configPath = flag(argv, "--config");
   if (!configPath) {
-    process.stderr.write("usage: node bench/traps/run.ts --config arms.json [--traps a,b] [--reps 3] [--concurrency 2] [--out DIR] [--seed N] [--run-cap-usd X] [--day-cap-usd Y --ledger FILE] [--note TEXT] [--keep]\n       node bench/traps/run.ts --report DIR | --list\n");
+    process.stderr.write(
+      "usage: node bench/traps/run.ts --config arms.json [--traps a,b] [--reps 3] [--concurrency 2] [--out DIR] [--seed N] [--run-cap-usd X] [--day-cap-usd Y --ledger FILE] [--note TEXT] [--keep]\n       node bench/traps/run.ts --report DIR | --list\n",
+    );
     return 2;
   }
   const config = JSON.parse(readFileSync(configPath, "utf8")) as { arms: Arm[] };
   const wanted = flag(argv, "--traps");
   const all = loadTraps();
-  const traps = wanted ? wanted.split(",").map((n) => all.find((t) => t.name === n) ?? (() => { throw new Error(`no trap ${n}`); })()) : all;
+  const traps = wanted
+    ? wanted.split(",").map(
+        (n) =>
+          all.find((t) => t.name === n) ??
+          (() => {
+            throw new Error(`no trap ${n}`);
+          })(),
+      )
+    : all;
   const dayCap = flag(argv, "--day-cap-usd");
   const ledgerPath = flag(argv, "--ledger");
   if ((dayCap === undefined) !== (ledgerPath === undefined)) throw new Error("--day-cap-usd and --ledger go together");
@@ -854,7 +1073,11 @@ async function main(argv: string[]): Promise<number> {
     keepWork: argv.includes("--keep"),
     ...(flag(argv, "--note") ? { note: flag(argv, "--note")! } : {}),
   });
-  const stopped = !stoppedForBudget ? "" : records.some((r) => r.meterRefused) ? " (stopped: the metering proxy refused a request)" : " (stopped: the day's budget)";
+  const stopped = !stoppedForBudget
+    ? ""
+    : records.some((r) => r.meterRefused)
+      ? " (stopped: the metering proxy refused a request)"
+      : " (stopped: the day's budget)";
   process.stdout.write(`${records.length} runs; results in ${outDir}/results.md${stopped}\n`);
   return stoppedForBudget ? 3 : 0;
 }

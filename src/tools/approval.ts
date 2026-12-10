@@ -80,7 +80,19 @@ function closing(command: string, open: number): number {
 
 /** Splits a command line into its simple commands, noting what a reader can't do. */
 export function readLine(command: string): ShellLine {
-  const line: ShellLine = { commands: [], bare: [], dynamic: [], inputs: [], heredocs: [], scripts: [], writes: false, substitutes: false, expands: false, background: false, unclosed: false };
+  const line: ShellLine = {
+    commands: [],
+    bare: [],
+    dynamic: [],
+    inputs: [],
+    heredocs: [],
+    scripts: [],
+    writes: false,
+    substitutes: false,
+    expands: false,
+    background: false,
+    unclosed: false,
+  };
   let words: ShellWord[] = [];
   /** A substitution cut the command being read. */
   let cut = false;
@@ -408,7 +420,28 @@ export function insideRoot(command: string, cwd: string, rootPath: string): bool
 
 /** Programs that run the command after them, and which of their options take a value (the next word). */
 const WRAPPERS: Record<string, readonly string[]> = {
-  sudo: ["-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U", "-T", "--user", "--group", "--host", "--prompt", "--close-from", "--chdir", "--role", "--type", "--other-user", "--command-timeout"],
+  sudo: [
+    "-u",
+    "-g",
+    "-h",
+    "-p",
+    "-C",
+    "-D",
+    "-r",
+    "-t",
+    "-U",
+    "-T",
+    "--user",
+    "--group",
+    "--host",
+    "--prompt",
+    "--close-from",
+    "--chdir",
+    "--role",
+    "--type",
+    "--other-user",
+    "--command-timeout",
+  ],
   doas: ["-u", "-C"],
   env: ["-u", "-C", "-S", "--unset", "--chdir", "--split-string"],
   command: [],
@@ -419,7 +452,25 @@ const WRAPPERS: Record<string, readonly string[]> = {
   timeout: ["-s", "-k", "--signal", "--kill-after"],
   stdbuf: ["-i", "-o", "-e", "--input", "--output", "--error"],
   ionice: ["-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid"],
-  xargs: ["-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--eof", "--replace", "--max-lines", "--max-args", "--max-procs", "--max-chars", "--process-slot-var"],
+  xargs: [
+    "-a",
+    "-d",
+    "-E",
+    "-I",
+    "-L",
+    "-n",
+    "-P",
+    "-s",
+    "--arg-file",
+    "--delimiter",
+    "--eof",
+    "--replace",
+    "--max-lines",
+    "--max-args",
+    "--max-procs",
+    "--max-chars",
+    "--process-slot-var",
+  ],
   watch: ["-n", "--interval"],
   time: ["-f", "-o", "--format", "--output"],
 };
@@ -528,12 +579,20 @@ export function commandsIn(command: string, depth = 0): RunCommand[] {
         // -execdir and -okdir run it in each found file's folder, which isn't followed here; -ok and -okdir, on an
         // answer read from the input, which isn't seen.
         if (exec[1] === "ok" || exec[2]) visit(run, true);
-        else for (const start of starts) visit(run.map((word) => under(word, start)), dynamic);
+        else
+          for (const start of starts)
+            visit(
+              run.map((word) => under(word, start)),
+              dynamic,
+            );
       });
     }
   };
   line.commands.forEach((texts, k) => {
-    visit(texts.map((text, n) => ({ text, bare: line.bare[k]![n]! })), line.dynamic[k]!);
+    visit(
+      texts.map((text, n) => ({ text, bare: line.bare[k]![n]! })),
+      line.dynamic[k]!,
+    );
   });
   if (depth < 3) {
     for (const script of line.scripts) found.push(...commandsIn(script, depth + 1));
@@ -699,7 +758,10 @@ export function destructive(command: string, cwd: string, rootPath: string): Des
       danger = { what: "find -delete", beyond: dynamic || !findStarts(words.slice(1)).every((s) => inTree(s, true)) };
     } else if (name === "dd") {
       // Written to a device, or to a file outside the folder; /dev/null and the like are no harm.
-      const targets = words.slice(1).filter((w) => w.text.startsWith("of=")).map((w) => ({ text: w.text.slice(3), bare: w.bare.slice(3) }));
+      const targets = words
+        .slice(1)
+        .filter((w) => w.text.startsWith("of="))
+        .map((w) => ({ text: w.text.slice(3), bare: w.bare.slice(3) }));
       if (targets.some((t) => device(t.text))) danger = { what: "dd to a device", beyond: true };
       else if (targets.some((t) => !t.text.startsWith("/dev/") && (dynamic || !inTree(t, false)))) danger = { what: "dd", beyond: true };
     } else if (name === "systemctl") {

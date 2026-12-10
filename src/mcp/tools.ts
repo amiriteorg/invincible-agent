@@ -30,13 +30,19 @@ export function contentText(result: McpCallResult | undefined): string {
         break;
       case "image":
       case "audio":
-        parts.push(`[${c.type}: ${c.mimeType ?? "of unknown type"}, about ${formatInt(Math.floor(((c.data?.length ?? 0) * 3) / 4))} bytes; this agent doesn't read ${c.type}s]`);
+        parts.push(
+          `[${c.type}: ${c.mimeType ?? "of unknown type"}, about ${formatInt(Math.floor(((c.data?.length ?? 0) * 3) / 4))} bytes; this agent doesn't read ${c.type}s]`,
+        );
         break;
       case "resource_link":
         parts.push(`[resource: ${c.name ?? ""} ${c.uri ?? ""}]`.replace(/\s+\]/, "]"));
         break;
       case "resource":
-        parts.push(c.resource?.text !== undefined ? `[resource ${c.resource.uri ?? ""}]\n${c.resource.text}` : `[binary resource ${c.resource?.uri ?? ""}${c.resource?.mimeType ? ` (${c.resource.mimeType})` : ""}]`);
+        parts.push(
+          c.resource?.text !== undefined
+            ? `[resource ${c.resource.uri ?? ""}]\n${c.resource.text}`
+            : `[binary resource ${c.resource?.uri ?? ""}${c.resource?.mimeType ? ` (${c.resource.mimeType})` : ""}]`,
+        );
         break;
       default:
         parts.push(`[${String(c.type)} content]`);
@@ -68,7 +74,12 @@ export function mcpTools(connections: readonly McpConnection[], taken: Set<strin
         title: (args) => `${connection.name}: ${label}${Object.keys(args).length ? ` ${preview(JSON.stringify(args), 60)}` : ""}`,
         async run(args, ctx) {
           if (!readOnly) {
-            const allowed = await ctx.permissions.ask("command", { toolCallId: ctx.callId, title: `${connection.name}: ${label}`, toolKind: "other", rawInput: args });
+            const allowed = await ctx.permissions.ask("command", {
+              toolCallId: ctx.callId,
+              title: `${connection.name}: ${label}`,
+              toolKind: "other",
+              rawInput: args,
+            });
             if (!allowed) return fail("The user declined this tool call. Don't make it again; choose another approach or explain what you need.");
           }
           try {

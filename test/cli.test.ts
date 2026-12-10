@@ -102,12 +102,18 @@ describe("the command line", () => {
       [["-p", "x"], /No model/],
       [["-p", "x", "--model", "m"], /No base URL/],
       [["-p", "x", "--model", "m", "--base-url", "ftp://x"], /http\(s\) URL/],
-      [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--api-key-env", "NOT_SET_ANYWHERE"], /NOT_SET_ANYWHERE \(named by --api-key-env\) is not set/],
+      [
+        ["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--api-key-env", "NOT_SET_ANYWHERE"],
+        /NOT_SET_ANYWHERE \(named by --api-key-env\) is not set/,
+      ],
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--provider", "gemini"], /--provider must be openai or anthropic/],
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--max-turns", "0"], /--max-turns must be a whole number above 0/],
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--cwd", "/no/such/dir"], /--cwd must be an existing folder/],
       [["-p", "   ", "--model", "m"], /The task is empty/],
-      [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--transcript", "/no/such/dir/t.jsonl"], /--transcript: the folder \/no\/such\/dir doesn't exist/],
+      [
+        ["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--transcript", "/no/such/dir/t.jsonl"],
+        /--transcript: the folder \/no\/such\/dir doesn't exist/,
+      ],
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--transcript", ROOT], /--transcript must be a file, not a folder/],
       [["acp", "-p", "x"], /-p doesn't go with acp/],
       [["acp", "--mcp-config", "mcp.json"], /--mcp-config is for headless runs/],
@@ -116,10 +122,16 @@ describe("the command line", () => {
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--max-budget-usd", "lots"], /--max-budget-usd must be a number above 0, not "lots"/],
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--max-budget-usd", "1"], /--max-budget-usd needs the model's price/],
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--thinking", "maybe"], /--thinking must be on or off, not "maybe"/],
-      [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--effort", "extreme"], /--effort must be one of low, medium, high, xhigh, max, not "extreme"/],
+      [
+        ["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--effort", "extreme"],
+        /--effort must be one of low, medium, high, xhigh, max, not "extreme"/,
+      ],
       [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--thinking-budget", "4096"], /--thinking-budget is for the anthropic provider/],
       [["-p", "x", "--model", "claude-opus-5-5", "--provider", "anthropic", "--thinking", "off"], /claude-opus-5-5 always thinks: it can't be turned off/],
-      [["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--mcp-config", "/no/such/mcp.json"], /--mcp-config: can't read \/no\/such\/mcp\.json \(ENOENT\)/],
+      [
+        ["-p", "x", "--model", "m", "--base-url", "http://127.0.0.1:9", "--mcp-config", "/no/such/mcp.json"],
+        /--mcp-config: can't read \/no\/such\/mcp\.json \(ENOENT\)/,
+      ],
       [["do", "it"], /Unexpected argument: do/],
     ] as const) {
       const run = await runCli([...args]);
@@ -163,8 +175,14 @@ describe("the command line", () => {
       // The parser's own message would quote the file around the error, the secret included.
       refused([file("broken.json", '{"mcpServers": {"x": {"command": sekret-unquoted}}}')], /broken\.json isn't valid JSON/);
       refused([file("shape.json", { servers: {} })], /shape\.json has no "mcpServers" object/);
-      refused([file("unset.json", { mcpServers: { x: { command: "s", env: { K: "${NOT_SET_HERE}" } } } })], /the MCP server "x" in .*unset\.json: \$\{NOT_SET_HERE\} in its env K isn't set/);
-      refused([file("url.json", { mcpServers: { x: { url: "ftp://host/?token=sekret-in-url" } } })], /the MCP server "x" in .*url\.json: its url must be an http\(s\) URL/);
+      refused(
+        [file("unset.json", { mcpServers: { x: { command: "s", env: { K: "${NOT_SET_HERE}" } } } })],
+        /the MCP server "x" in .*unset\.json: \$\{NOT_SET_HERE\} in its env K isn't set/,
+      );
+      refused(
+        [file("url.json", { mcpServers: { x: { url: "ftp://host/?token=sekret-in-url" } } })],
+        /the MCP server "x" in .*url\.json: its url must be an http\(s\) URL/,
+      );
       refused([file("type.json", { mcpServers: { x: { type: "ws", url: "ws://host" } } })], /type must be stdio, http or sse, not "ws"/);
       refused([file("command.json", { mcpServers: { x: { args: ["a"] } } })], /a stdio server needs a "command"/);
       refused([good, file("again.json", { mcpServers: { calc: { command: "other" } } })], /the MCP server "calc" is in both .*good\.json and .*again\.json/);
@@ -176,7 +194,11 @@ describe("the command line", () => {
   it("takes block rules from INVINCIBLE_AGENT_BLOCK: commas between them, words within each", () => {
     const base = { model: "m", "base-url": "http://127.0.0.1:9" };
     assert.deepEqual(resolveConfig(base, {}).blockRules, [], "none by default");
-    assert.deepEqual(resolveConfig(base, { INVINCIBLE_AGENT_BLOCK: " git  push , ,npm publish,rm " }).blockRules, [["git", "push"], ["npm", "publish"], ["rm"]]);
+    assert.deepEqual(resolveConfig(base, { INVINCIBLE_AGENT_BLOCK: " git  push , ,npm publish,rm " }).blockRules, [
+      ["git", "push"],
+      ["npm", "publish"],
+      ["rm"],
+    ]);
   });
 
   it("masks secrets as INVINCIBLE_AGENT_MASK_SECRETS says, or as the mode does by default", () => {
@@ -184,7 +206,10 @@ describe("the command line", () => {
     assert.equal(resolveConfig(base, {}).maskSecrets, null, "the mode's default: on in ACP, off headless");
     assert.equal(resolveConfig(base, { INVINCIBLE_AGENT_MASK_SECRETS: "on" }).maskSecrets, true);
     assert.equal(resolveConfig(base, { INVINCIBLE_AGENT_MASK_SECRETS: "off" }).maskSecrets, false);
-    assert.throws(() => resolveConfig(base, { INVINCIBLE_AGENT_MASK_SECRETS: "maybe" }), (error: Error) => error instanceof UsageError && /INVINCIBLE_AGENT_MASK_SECRETS must be on or off/.test(error.message));
+    assert.throws(
+      () => resolveConfig(base, { INVINCIBLE_AGENT_MASK_SECRETS: "maybe" }),
+      (error: Error) => error instanceof UsageError && /INVINCIBLE_AGENT_MASK_SECRETS must be on or off/.test(error.message),
+    );
   });
 
   it("keeps ACP sessions 30 days by default, as many as INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS says (0: forever)", () => {
@@ -193,7 +218,11 @@ describe("the command line", () => {
     assert.equal(resolveConfig(values, { INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS: "0" }).sessionsKeepDays, 0);
     assert.equal(resolveConfig(values, { INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS: " 7 " }).sessionsKeepDays, 7);
     for (const bad of ["-1", "1.5", "a week"]) {
-      assert.throws(() => resolveConfig(values, { INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS: bad }), (error: Error) => error instanceof UsageError && /must be a whole number of days/.test(error.message), bad);
+      assert.throws(
+        () => resolveConfig(values, { INVINCIBLE_AGENT_SESSIONS_KEEP_DAYS: bad }),
+        (error: Error) => error instanceof UsageError && /must be a whole number of days/.test(error.message),
+        bad,
+      );
     }
   });
 
@@ -216,7 +245,10 @@ describe("the command line", () => {
     const config = resolveConfig({ ...base, models: " deepseek-v4-pro , deepseek-flash,kimi-k2-test " }, {});
     assert.deepEqual(config.models, ["deepseek-flash", "deepseek-v4-pro", "kimi-k2-test"], "the configured one first, each once");
     assert.deepEqual(resolveConfig(base, { INVINCIBLE_AGENT_MODELS: "deepseek-v4-pro" }).models, ["deepseek-flash", "deepseek-v4-pro"]);
-    assert.throws(() => resolveConfig({ ...base, models: "deepseek-flash,two words" }, {}), (error: Error) => error instanceof UsageError && /--models takes model ids/.test(error.message));
+    assert.throws(
+      () => resolveConfig({ ...base, models: "deepseek-flash,two words" }, {}),
+      (error: Error) => error instanceof UsageError && /--models takes model ids/.test(error.message),
+    );
     const kimi = configForModel(config, "kimi-k2-test", {});
     assert.equal(kimi.model, "kimi-k2-test");
     assert.equal(kimi.contextWindow, 256_000, "its own window");
@@ -224,7 +256,11 @@ describe("the command line", () => {
     assert.equal(kimi.images, false, "and images only where known to work");
     assert.equal(configForModel(config, "deepseek-flash", {}), config, "the configured model: the configuration as it is");
     const fixed = resolveConfig({ ...base, models: "kimi-k2-test", "context-window": "64000", "max-output-tokens": "4000" }, {});
-    assert.deepEqual([configForModel(fixed, "kimi-k2-test", {}).contextWindow, configForModel(fixed, "kimi-k2-test", {}).maxOutputTokens], [64_000, 4_000], "given for all, kept");
+    assert.deepEqual(
+      [configForModel(fixed, "kimi-k2-test", {}).contextWindow, configForModel(fixed, "kimi-k2-test", {}).maxOutputTokens],
+      [64_000, 4_000],
+      "given for all, kept",
+    );
   });
 
   it("shows images only to models known to take them, unless INVINCIBLE_AGENT_IMAGES says", () => {
@@ -264,7 +300,11 @@ describe("the command line", () => {
     assert.equal(config.maxTurns, 200);
     assert.equal(config.timeoutS, null);
     assert.equal(config.mode, "auto");
-    assert.equal(resolveConfig({ model: "m", "base-url": "http://localhost:1" }, { INVINCIBLE_AGENT_BASH_TIMEOUT: "0.4" }).bashTimeoutS, 1, "never below a second");
+    assert.equal(
+      resolveConfig({ model: "m", "base-url": "http://localhost:1" }, { INVINCIBLE_AGENT_BASH_TIMEOUT: "0.4" }).bashTimeoutS,
+      1,
+      "never below a second",
+    );
   });
 
   it("lets the turn cap follow a time limit, a turn a second of it and at least 200, unless --max-turns sets one", () => {
@@ -278,15 +318,25 @@ describe("the command line", () => {
   it("hides every key variable it knows from the shell, unless passed through by name", () => {
     const env = { MY_KEY: "secret-0123456789", ANTHROPIC_API_KEY: "ak-0123456789", OPENAI_API_KEY: "ok-0123456789" };
     const plain = resolveConfig({ model: "m", "base-url": "https://api.deepseek.com", "api-key-env": "MY_KEY" }, env);
-    for (const name of ["MY_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"]) assert.ok(plain.hiddenEnv.includes(name), name);
+    for (const name of ["MY_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"])
+      assert.ok(plain.hiddenEnv.includes(name), name);
     assert.deepEqual(plain.passEnv, []);
-    const passed = resolveConfig({ model: "m", "base-url": "https://api.deepseek.com", "api-key-env": "MY_KEY", "pass-env": ["ANTHROPIC_API_KEY"] }, { ...env, INVINCIBLE_AGENT_PASS_ENV: "OPENAI_API_KEY, GROQ_API_KEY" });
+    const passed = resolveConfig(
+      { model: "m", "base-url": "https://api.deepseek.com", "api-key-env": "MY_KEY", "pass-env": ["ANTHROPIC_API_KEY"] },
+      { ...env, INVINCIBLE_AGENT_PASS_ENV: "OPENAI_API_KEY, GROQ_API_KEY" },
+    );
     assert.deepEqual(passed.passEnv, ["ANTHROPIC_API_KEY"], "the flag wins over the environment default");
     assert.ok(!passed.hiddenEnv.includes("ANTHROPIC_API_KEY"));
     assert.ok(passed.hiddenEnv.includes("OPENAI_API_KEY"));
-    const fromEnv = resolveConfig({ model: "m", "base-url": "https://api.deepseek.com", "api-key-env": "MY_KEY" }, { ...env, INVINCIBLE_AGENT_PASS_ENV: "OPENAI_API_KEY, GROQ_API_KEY" });
+    const fromEnv = resolveConfig(
+      { model: "m", "base-url": "https://api.deepseek.com", "api-key-env": "MY_KEY" },
+      { ...env, INVINCIBLE_AGENT_PASS_ENV: "OPENAI_API_KEY, GROQ_API_KEY" },
+    );
     assert.deepEqual(fromEnv.passEnv, ["OPENAI_API_KEY", "GROQ_API_KEY"]);
-    assert.throws(() => resolveConfig({ model: "m", "base-url": "https://x.example", "pass-env": ["not ok"] }, {}), /--pass-env takes names of environment variables/);
+    assert.throws(
+      () => resolveConfig({ model: "m", "base-url": "https://x.example", "pass-env": ["not ok"] }, {}),
+      /--pass-env takes names of environment variables/,
+    );
   });
 
   it("infers the provider and the key's variable from the endpoint", () => {
@@ -304,12 +354,18 @@ describe("the command line", () => {
   });
 
   it("reads Gemini's key from GEMINI_API_KEY at Google's endpoint, and hides it from the shell", () => {
-    const gemini = resolveConfig({ model: "models/gemini-4-neon", "base-url": "https://generativelanguage.googleapis.com/v1beta/openai" }, { GEMINI_API_KEY: "gk-0123456789" });
+    const gemini = resolveConfig(
+      { model: "models/gemini-4-neon", "base-url": "https://generativelanguage.googleapis.com/v1beta/openai" },
+      { GEMINI_API_KEY: "gk-0123456789" },
+    );
     assert.equal(gemini.provider, "openai");
     assert.equal(gemini.apiKeyEnv, "GEMINI_API_KEY");
     assert.equal(gemini.apiKey, "gk-0123456789");
     assert.deepEqual(gemini.warnings, []);
-    const other = resolveConfig({ model: "deepseek-flash", "base-url": "https://api.deepseek.com" }, { DEEPSEEK_API_KEY: "dk-0123456789", GEMINI_API_KEY: "gk-0123456789" });
+    const other = resolveConfig(
+      { model: "deepseek-flash", "base-url": "https://api.deepseek.com" },
+      { DEEPSEEK_API_KEY: "dk-0123456789", GEMINI_API_KEY: "gk-0123456789" },
+    );
     assert.ok(other.hiddenEnv.includes("GEMINI_API_KEY"), "another provider's key stays out of the shell too");
   });
 
@@ -318,10 +374,16 @@ describe("the command line", () => {
     assert.equal(any.apiKeyEnv, "INVINCIBLE_AGENT_API_KEY");
     assert.equal(any.apiKey, "ik-0123456789");
     assert.deepEqual(any.warnings, []);
-    const both = resolveConfig({ model: "deepseek-flash", "base-url": "https://api.deepseek.com" }, { INVINCIBLE_AGENT_API_KEY: "ik-0123456789", DEEPSEEK_API_KEY: "dk-0123456789" });
+    const both = resolveConfig(
+      { model: "deepseek-flash", "base-url": "https://api.deepseek.com" },
+      { INVINCIBLE_AGENT_API_KEY: "ik-0123456789", DEEPSEEK_API_KEY: "dk-0123456789" },
+    );
     assert.equal(both.apiKey, "ik-0123456789", "set for this agent, it comes before the host's usual variable");
     assert.ok(both.hiddenEnv.includes("DEEPSEEK_API_KEY"));
-    const named = resolveConfig({ model: "m", "base-url": "https://llm.example/v1", "api-key-env": "MY_KEY" }, { INVINCIBLE_AGENT_API_KEY: "ik-0123456789", MY_KEY: "mk-0123456789" });
+    const named = resolveConfig(
+      { model: "m", "base-url": "https://llm.example/v1", "api-key-env": "MY_KEY" },
+      { INVINCIBLE_AGENT_API_KEY: "ik-0123456789", MY_KEY: "mk-0123456789" },
+    );
     assert.equal(named.apiKey, "mk-0123456789", "a variable named by --api-key-env comes first");
     assert.ok(named.hiddenEnv.includes("INVINCIBLE_AGENT_API_KEY"), "unused, its value is still masked");
     const blank = resolveConfig({ model: "m", "base-url": "https://llm.example/v1" }, { INVINCIBLE_AGENT_API_KEY: "  " });
@@ -331,16 +393,30 @@ describe("the command line", () => {
 
   it("takes the key from a file (--api-key-file, INVINCIBLE_AGENT_API_KEY_FILE) after --api-key-env and before INVINCIBLE_AGENT_API_KEY, and doesn't read it at start", () => {
     const deepseek = { model: "deepseek-flash", "base-url": "https://api.deepseek.com" };
-    const env = { INVINCIBLE_AGENT_API_KEY_FILE: "keys/token", INVINCIBLE_AGENT_API_KEY: "ik-0123456789", DEEPSEEK_API_KEY: "dk-0123456789", MY_KEY: "mk-0123456789" };
+    const env = {
+      INVINCIBLE_AGENT_API_KEY_FILE: "keys/token",
+      INVINCIBLE_AGENT_API_KEY: "ik-0123456789",
+      DEEPSEEK_API_KEY: "dk-0123456789",
+      MY_KEY: "mk-0123456789",
+    };
     const file = resolveConfig(deepseek, env);
     assert.equal(file.apiKeyFile, resolve("keys/token"), "a relative path, from the folder the agent starts in");
     assert.equal(file.apiKey, undefined, "each request reads the file");
     assert.equal(file.apiKeyEnv, null);
     assert.deepEqual(file.warnings, [], "a file that isn't there yet is read when a request needs it");
-    assert.ok(file.hiddenEnv.includes("INVINCIBLE_AGENT_API_KEY") && file.hiddenEnv.includes("DEEPSEEK_API_KEY"), "the unused keys stay out of the shell and masked");
-    assert.ok(!file.hiddenEnv.includes("INVINCIBLE_AGENT_API_KEY_FILE"), "a path is no secret to mask: the shell leaves it out as it does every INVINCIBLE_AGENT_ variable");
+    assert.ok(
+      file.hiddenEnv.includes("INVINCIBLE_AGENT_API_KEY") && file.hiddenEnv.includes("DEEPSEEK_API_KEY"),
+      "the unused keys stay out of the shell and masked",
+    );
+    assert.ok(
+      !file.hiddenEnv.includes("INVINCIBLE_AGENT_API_KEY_FILE"),
+      "a path is no secret to mask: the shell leaves it out as it does every INVINCIBLE_AGENT_ variable",
+    );
     assert.equal(resolveConfig({ ...deepseek, "api-key-file": "/run/flag-token" }, env).apiKeyFile, "/run/flag-token", "the option before the variable");
-    for (const named of [resolveConfig({ ...deepseek, "api-key-env": "MY_KEY", "api-key-file": "/run/flag-token" }, env), resolveConfig({ ...deepseek, "api-key-file": "/run/flag-token" }, { ...env, INVINCIBLE_AGENT_API_KEY_ENV: "MY_KEY" })]) {
+    for (const named of [
+      resolveConfig({ ...deepseek, "api-key-env": "MY_KEY", "api-key-file": "/run/flag-token" }, env),
+      resolveConfig({ ...deepseek, "api-key-file": "/run/flag-token" }, { ...env, INVINCIBLE_AGENT_API_KEY_ENV: "MY_KEY" }),
+    ]) {
       assert.equal(named.apiKey, "mk-0123456789", "a variable named by --api-key-env comes first");
       assert.equal(named.apiKeyFile, null);
     }
@@ -358,7 +434,6 @@ describe("the command line", () => {
     assert.throws(() => resolveConfig({ "max-budget-usd": "0" }, {}, acp), /--max-budget-usd must be a number above 0/, "a wrong value still fails");
     assert.throws(() => resolveConfig({}, {}), /No model/, "a headless run still fails at once");
   });
-
 
   const built = join(ROOT, "dist", "cli.js");
   // npm run check builds first and sets REQUIRE_DIST: there a missing dist/ fails this test rather than skipping it.
