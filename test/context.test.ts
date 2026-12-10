@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { dropOldImages, historyChars, imageTokens, isGarbled, keepFrom, messageChars, pruneToolResults, renderTranscript, REQUEST_KEPT_CHARS, TokenEstimator } from "../src/agent/context.ts";
+import {
+  dropOldImages,
+  historyChars,
+  imageTokens,
+  isGarbled,
+  keepFrom,
+  messageChars,
+  pruneToolResults,
+  renderTranscript,
+  REQUEST_KEPT_CHARS,
+  TokenEstimator,
+} from "../src/agent/context.ts";
 import type { ChatMessage } from "../src/providers/types.ts";
 import { cleanTerminalOutput, collapseRepeatedLines, formatDuration, truncateMiddle } from "../src/util/text.ts";
 import { globToRegExp } from "../src/util/glob.ts";
@@ -53,7 +64,13 @@ describe("context", () => {
   it("renders an earlier compaction's summary whole, where it cuts other requests", () => {
     const earlier = `[The conversation so far was compacted to stay within the model's context window.]\n\nThe request:\ntask\n\nSummary of the work so far:\n${"a".repeat(REQUEST_KEPT_CHARS)} MIDDLE OF THE EARLIER SUMMARY ${"b".repeat(REQUEST_KEPT_CHARS)}`;
     const long = `${"c".repeat(REQUEST_KEPT_CHARS)} MIDDLE OF A LONG REQUEST ${"d".repeat(REQUEST_KEPT_CHARS)}`;
-    const text = renderTranscript([{ role: "user", content: earlier }, { role: "user", content: long }], 1_000_000);
+    const text = renderTranscript(
+      [
+        { role: "user", content: earlier },
+        { role: "user", content: long },
+      ],
+      1_000_000,
+    );
     assert.match(text, /MIDDLE OF THE EARLIER SUMMARY/, "the summary isn't cut at REQUEST_KEPT_CHARS");
     assert.doesNotMatch(text, /MIDDLE OF A LONG REQUEST/, "a long request still is");
   });
@@ -129,7 +146,13 @@ describe("durations", () => {
 
 describe("images in the history", () => {
   const image = (n: number) => ({ mediaType: "image/png" as const, data: "A".repeat(400_000 + n), width: 1000, height: 1000 });
-  const shown = (n: number): ChatMessage => ({ role: "tool", toolCallId: String(n), name: "read", content: `img${n}.png: a 1000×1000 PNG image`, images: [image(n)] });
+  const shown = (n: number): ChatMessage => ({
+    role: "tool",
+    toolCallId: String(n),
+    name: "read",
+    content: `img${n}.png: a 1000×1000 PNG image`,
+    images: [image(n)],
+  });
 
   it("count as the tokens a model bills for them, not as their base64", () => {
     const m = shown(1);
@@ -143,7 +166,10 @@ describe("images in the history", () => {
     assert.equal(dropOldImages(messages, 3), 1);
     const kept = messages.filter((m) => m.role === "tool" && m.images?.length).map((m) => (m as { toolCallId: string }).toolCallId);
     assert.deepEqual(kept, ["2", "3", "4"]);
-    assert.match(String(messages[1]!.content), /^img1\.png: a 1000×1000 PNG image\n\[the image was dropped from the conversation to save context; read the file again to see it\]$/);
+    assert.match(
+      String(messages[1]!.content),
+      /^img1\.png: a 1000×1000 PNG image\n\[the image was dropped from the conversation to save context; read the file again to see it\]$/,
+    );
     assert.equal(dropOldImages(messages, 3), 0, "nothing more to drop");
   });
 
@@ -158,10 +184,19 @@ describe("images in the history", () => {
   });
 
   it("are kept within a total size as well as a count, newest first, so a request stays far below the APIs' limits", () => {
-    const big = (n: number): ChatMessage => ({ role: "tool", toolCallId: String(n), name: "read", content: `img${n}.png`, images: [{ mediaType: "image/png", data: "A".repeat(6_000_000), width: 2000, height: 2000 }] });
+    const big = (n: number): ChatMessage => ({
+      role: "tool",
+      toolCallId: String(n),
+      name: "read",
+      content: `img${n}.png`,
+      images: [{ mediaType: "image/png", data: "A".repeat(6_000_000), width: 2000, height: 2000 }],
+    });
     const messages: ChatMessage[] = [{ role: "user", content: "task" }, big(1), big(2), big(3)];
     assert.equal(dropOldImages(messages, 4, 12_000_000), 1, "two of 6 MB fit in 12 MB; the oldest goes");
-    assert.deepEqual(messages.filter((m) => m.role === "tool" && m.images?.length).map((m) => (m as { toolCallId: string }).toolCallId), ["2", "3"]);
+    assert.deepEqual(
+      messages.filter((m) => m.role === "tool" && m.images?.length).map((m) => (m as { toolCallId: string }).toolCallId),
+      ["2", "3"],
+    );
   });
 
   it("go in batches: none while no more than the most held are, then all but the newest kept at once", () => {
@@ -185,7 +220,11 @@ describe("images in the history", () => {
   });
 
   it("count those a person attached to a request with those tools showed, and show in the summarizer's transcript", () => {
-    const attached: ChatMessage = { role: "user", content: "this screenshot", images: [{ mediaType: "image/png", data: "iVBORw0K", width: 1000, height: 1000 }] };
+    const attached: ChatMessage = {
+      role: "user",
+      content: "this screenshot",
+      images: [{ mediaType: "image/png", data: "iVBORw0K", width: 1000, height: 1000 }],
+    };
     const messages: ChatMessage[] = [attached, ...Array.from({ length: 4 }, (_, i) => shown(i + 1))];
     assert.equal(dropOldImages(messages, 4), 1, "the oldest of the five, the attached one, goes");
     assert.equal((messages[0] as { images?: unknown[] }).images, undefined);

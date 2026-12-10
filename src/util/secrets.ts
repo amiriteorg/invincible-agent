@@ -55,7 +55,9 @@ function knownValues(known: KnownSecrets, prepare: (values: readonly (string | u
  */
 export function secretMasker(known: KnownSecrets): (text: string) => string {
   // The longest first, so a value inside another isn't masked in part.
-  const values = knownValues(known, (list) => [...new Set(list.filter((v): v is string => typeof v === "string" && v.length >= 8))].sort((a, b) => b.length - a.length));
+  const values = knownValues(known, (list) =>
+    [...new Set(list.filter((v): v is string => typeof v === "string" && v.length >= 8))].sort((a, b) => b.length - a.length),
+  );
   return (text: string): string => {
     let out = text;
     for (const value of values()) if (out.includes(value)) out = out.split(value).join(masked(KNOWN_KIND));

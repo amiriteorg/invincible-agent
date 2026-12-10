@@ -203,13 +203,23 @@ export class PtySession {
     const files = [script];
     let child: ChildProcess;
     if (backend.kind === "util-linux") {
-      child = spawn("script", ["-qfec", `${q(start.shellPath)} ${q(script)}`, "/dev/null"], { cwd: start.cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+      child = spawn("script", ["-qfec", `${q(start.shellPath)} ${q(script)}`, "/dev/null"], {
+        cwd: start.cwd,
+        env,
+        detached: true,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
     } else if (backend.kind === "python") {
       child = spawn(backend.python, ["-c", PY_HELPER, start.shellPath, script], { cwd: start.cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
     } else {
       // cat turns our socket into the pipe BSD script needs. When script ends, its exit code goes out as a private
       // OSC sequence and the wrapper's process group (cat with it) ends, so the session ends when the program does.
-      child = spawn("/bin/sh", ["-c", BSD_WRAPPER, "sh", start.shellPath, script, nonce], { cwd: start.cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+      child = spawn("/bin/sh", ["-c", BSD_WRAPPER, "sh", start.shellPath, script, nonce], {
+        cwd: start.cwd,
+        env,
+        detached: true,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
     }
     const session = new PtySession(start, child, files, nonce);
     const stdin = child.stdin!;

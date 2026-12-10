@@ -113,7 +113,15 @@ describe("shell commands graded for approval", () => {
     ] as const) {
       assert.equal(blockedBy(command, rules), rule, command);
     }
-    for (const command of ["git log --grep push", "git pushx", "echo git push", "grep -r 'npm publish' .", "cat <<EOF\ngit push\nEOF", "npm run publish", "printf rm"]) {
+    for (const command of [
+      "git log --grep push",
+      "git pushx",
+      "echo git push",
+      "grep -r 'npm publish' .",
+      "cat <<EOF\ngit push\nEOF",
+      "npm run publish",
+      "printf rm",
+    ]) {
       assert.equal(blockedBy(command, rules), null, command);
     }
     assert.equal(blockedBy("rm -rf x", []), null, "no rules, nothing blocked");
@@ -332,7 +340,7 @@ describe("shell commands graded for approval", () => {
         "cd missing; cat leak",
         "cd src && wc -l < b.txt",
         `cat "$HOME/.ssh/id_rsa"`,
-        "cat \"`echo /etc`/passwd\"",
+        'cat "`echo /etc`/passwd"',
       ]) {
         assert.equal(insideRoot(command, root, root), false, command);
       }

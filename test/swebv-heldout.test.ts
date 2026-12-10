@@ -24,13 +24,21 @@ const heldout = (): Heldout => JSON.parse(read("bench", "splits", "swebv-heldout
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 /** The dataset's 500 instance IDs, from the rig's pinned order. */
 const dataset = (): string[] =>
-  read("bench", "datasets", "swe-bench-verified.order").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+  read("bench", "datasets", "swe-bench-verified.order")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("#"));
 
 describe("the SWE-bench Verified held-out sample", () => {
   it("names the pinned dataset, its seed and its rule, and that nobody reads its trials before the report", () => {
     const h = heldout();
     assert.deepEqual(Object.keys(h).sort(), ["about", "dataset", "date", "excluded", "sample", "seed"]);
-    const pin = JSON.parse(read("bench", "datasets", "swe-bench-verified.json")) as { benchmark: string; harbor_dataset: string; version: string; tasks: number };
+    const pin = JSON.parse(read("bench", "datasets", "swe-bench-verified.json")) as {
+      benchmark: string;
+      harbor_dataset: string;
+      version: string;
+      tasks: number;
+    };
     assert.deepEqual(h.dataset, { name: pin.benchmark, harbor_dataset: pin.harbor_dataset, version: pin.version, tasks: pin.tasks });
     assert.match(h.dataset.version, /^sha256:[0-9a-f]{64}$/);
     assert.match(h.date, /^\d{4}-\d{2}-\d{2}$/);
@@ -47,11 +55,23 @@ describe("the SWE-bench Verified held-out sample", () => {
     assert.equal(new Set(all).size, 500);
     assert.equal(h.sample.length, 100);
     assert.deepEqual(h.sample, [...new Set(h.sample)].sort(), "sorted, each once");
-    assert.deepEqual(h.sample.filter((t) => !all.includes(t)), [], "all in the dataset");
+    assert.deepEqual(
+      h.sample.filter((t) => !all.includes(t)),
+      [],
+      "all in the dataset",
+    );
     const excluded = Object.keys(h.excluded);
-    assert.deepEqual(excluded.filter((t) => !all.includes(t)), [], "exclusions are the dataset's tasks");
+    assert.deepEqual(
+      excluded.filter((t) => !all.includes(t)),
+      [],
+      "exclusions are the dataset's tasks",
+    );
     for (const [task, why] of Object.entries(h.excluded)) assert.ok(why.length && why.every((w) => w.trim()), `${task}: why`);
-    assert.deepEqual(h.sample.filter((t) => excluded.includes(t)), [], "disjoint from the exclusions");
+    assert.deepEqual(
+      h.sample.filter((t) => excluded.includes(t)),
+      [],
+      "disjoint from the exclusions",
+    );
   });
 
   it("is the draw its seed makes: the 100 candidates with the smallest sha256(seed + newline + task)", () => {
@@ -72,8 +92,14 @@ describe("the SWE-bench Verified held-out sample", () => {
     const files = readdirSync(join(ROOT, "bench", "results")).filter((f) => /^swebv-oracle-.*\.json$/.test(f));
     assert.ok(files.length > 0, "the oracle runs' records");
     // Harbor's task names: swe-bench/<instance id>.
-    const oracle = new Set(files.flatMap((f) => (JSON.parse(read("bench", "results", f)) as { trials: { task: string }[] }).trials.map((t) => t.task.replace(/^swe-bench\//, ""))));
+    const oracle = new Set(
+      files.flatMap((f) => (JSON.parse(read("bench", "results", f)) as { trials: { task: string }[] }).trials.map((t) => t.task.replace(/^swe-bench\//, ""))),
+    );
     assert.ok(oracle.size > 0);
-    assert.deepEqual([...oracle].filter((t) => !(t in h.excluded)), [], "each oracle task is excluded");
+    assert.deepEqual(
+      [...oracle].filter((t) => !(t in h.excluded)),
+      [],
+      "each oracle task is excluded",
+    );
   });
 });

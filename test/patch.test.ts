@@ -101,14 +101,18 @@ describe("a patch", () => {
 
   it("says what is wrong with one it can't read, and what one looks like", () => {
     const refused = (text: string, message: RegExp): void => {
-      assert.throws(() => parsePatch(text), (error: Error) => error instanceof PatchError && message.test(error.message), text);
+      assert.throws(
+        () => parsePatch(text),
+        (error: Error) => error instanceof PatchError && message.test(error.message),
+        text,
+      );
     };
     refused("*** Begin Patch\n-one\n+two\n*** End Patch", /^No file named: a patch names each file it changes/);
     refused("*** Begin Patch\nstray\n*** Update File: a\n@@\n-x\n+y\n*** End Patch", /must name a file first/);
     refused("*** Begin Patch\n*** Delete File: a\nstray\n*** End Patch", /takes no lines after it/);
     refused("*** Begin Patch\n*** Update File: a\n*** End Patch", /has no changes/);
     refused("*** Begin Patch\n*** Add File: a\n+x\n*** Move to: b\n*** End Patch", /belongs right after an "\*\*\* Update File:" line/);
-    refused("just some text", /^No file named[^]*A patch looks like:\n\*\*\* Begin Patch\n\*\*\* Update File: path\/to\/file/);
+    refused("just some text", /^No file named[\s\S]*A patch looks like:\n\*\*\* Begin Patch\n\*\*\* Update File: path\/to\/file/);
   });
 });
 
@@ -116,7 +120,11 @@ describe("a patch's changes", () => {
   const file = ["def run():", "    setup()", "    go(1)", "", "def stop():", "    go(1)", "    halt()", ""].join("\n");
 
   it("are found in order and made, the file's line endings and last newline kept", () => {
-    const applied = applyHunks(file, [hunk(["    setup()", "    go(1)"], ["    setup()", "    go(2)"]), hunk(["    go(1)", "    halt()"], ["    halt()"])], "a.py");
+    const applied = applyHunks(
+      file,
+      [hunk(["    setup()", "    go(1)"], ["    setup()", "    go(2)"]), hunk(["    go(1)", "    halt()"], ["    halt()"])],
+      "a.py",
+    );
     assert.ok(applied.ok);
     assert.equal(applied.text, ["def run():", "    setup()", "    go(2)", "", "def stop():", "    halt()", ""].join("\n"));
     assert.deepEqual(applied.lines, [3, 6], "where each change is, past the lines it keeps first");
@@ -165,8 +173,11 @@ describe("a patch's changes", () => {
     const refused = applyHunks(file, [hunk(["    setup()"], ["    begin()"]), hunk(["    go(42)", "    halt()"], ["    halt()"])], "a.py");
     assert.equal(refused.ok, false);
     if (refused.ok) return;
-    assert.match(refused.error, /^a\.py: the second change didn't fit: these lines \(kept and taken out\) weren't found:\n {2} {4}go\(42\)\n {2} {4}halt\(\)\n/);
-    assert.match(refused.error, /The lines most like them:\n[^]*6\t {4}go\(1\)\n {5}7\t {4}halt\(\)/);
+    assert.match(
+      refused.error,
+      /^a\.py: the second change didn't fit: these lines \(kept and taken out\) weren't found:\n {2} {4}go\(42\)\n {2} {4}halt\(\)\n/,
+    );
+    assert.match(refused.error, /The lines most like them:\n[\s\S]*6\t {4}go\(1\)\n {5}7\t {4}halt\(\)/);
     assert.match(refused.error, /Nothing was changed\./);
   });
 });
@@ -175,7 +186,12 @@ describe("apply_patch typed as a command", () => {
   const patch = "*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+two\n*** End Patch";
 
   it("is read from a here-document or a quoted argument, after a cd too", () => {
-    for (const command of [`apply_patch <<'EOF'\n${patch}\nEOF`, `apply_patch <<"PATCH"\n${patch}\nPATCH\n`, `apply_patch <<EOF\n${patch}\nEOF`, `apply_patch '${patch}'`]) {
+    for (const command of [
+      `apply_patch <<'EOF'\n${patch}\nEOF`,
+      `apply_patch <<"PATCH"\n${patch}\nPATCH\n`,
+      `apply_patch <<EOF\n${patch}\nEOF`,
+      `apply_patch '${patch}'`,
+    ]) {
       assert.deepEqual(patchInCommand(command), { text: patch, cd: null }, command);
     }
     assert.deepEqual(patchInCommand(`cd "my dir" && apply_patch <<'EOF'\n${patch}\nEOF`), { text: patch, cd: "my dir" });
@@ -263,7 +279,10 @@ describe("the apply_patch tool", () => {
     assert.equal(read("old.txt"), null);
     assert.equal(read("keep.txt"), null);
     assert.equal(read("kept.txt"), "y\n");
-    assert.match(result.content, /^Patched: updated src\/app\.py \(2 changes, at lines 3, 6\); added src\/new\.py \(1 line\); deleted old\.txt; moved keep\.txt to kept\.txt \(1 change, at line 1\)\.$/);
+    assert.match(
+      result.content,
+      /^Patched: updated src\/app\.py \(2 changes, at lines 3, 6\); added src\/new\.py \(1 line\); deleted old\.txt; moved keep\.txt to kept\.txt \(1 change, at line 1\)\.$/,
+    );
     assert.deepEqual(asked, ["edit: Update src/app.py", "edit: Add src/new.py", "edit: Delete old.txt", "edit: Move keep.txt to kept.txt"]);
     assert.equal(result.diffs?.length, 4, "a diff for each file, for the client");
     assert.deepEqual([...ctx.state.editedSinceRun].sort(), ["keep.txt", "kept.txt", "old.txt", "src/app.py", "src/new.py"]);
@@ -291,7 +310,7 @@ describe("the apply_patch tool", () => {
     const { ctx } = setUp("refusals");
     const one = async (body: string): Promise<string> => (await call("apply_patch", { input: `*** Begin Patch\n${body}\n*** End Patch` }, ctx)).content;
     assert.match(await one("*** Add File: keep.txt\n+x"), /keep\.txt already exists: change it with "\*\*\* Update File: keep\.txt"\. Nothing was changed\./);
-    assert.match(await one("*** Delete File: nope.txt"), /No such file or folder: nope\.txt\.[^]*It can't be deleted\. Nothing was changed\./);
+    assert.match(await one("*** Delete File: nope.txt"), /No such file or folder: nope\.txt\.[\s\S]*It can't be deleted\. Nothing was changed\./);
     assert.match(await one("*** Update File: nope.py\n@@\n-a\n+b"), /To make it, use "\*\*\* Add File: nope\.py"\./);
     assert.match(await one("*** Update File: keep.txt\n*** Move to: old.txt\n@@\n-x\n+y"), /old\.txt already exists: the patch would move keep\.txt over it\./);
     assert.match(await one("*** Update File: ../outside.txt\n@@\n-a\n+b"), /outside/i);

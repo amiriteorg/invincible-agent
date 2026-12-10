@@ -43,7 +43,11 @@ async function withAgent(
   op: (agent: ClientContext, h: Harness) => Promise<void>,
 ): Promise<void> {
   const env = testEnv({ INVINCIBLE_AGENT_SESSIONS: keptSessions.path, ...options.env });
-  const child = spawn(process.execPath, [CLI, "acp", ...modelArgs(model.url, "openai", options.key), ...(options.args ?? [])], { cwd: ROOT, env, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [CLI, "acp", ...modelArgs(model.url, "openai", options.key), ...(options.args ?? [])], {
+    cwd: ROOT,
+    env,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
   let stderr = "";
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (d: string) => (stderr += d));
@@ -152,10 +156,21 @@ describe("ACP", () => {
     writeFileSync(notes, "on disk\n");
     buffers.set(notes, "in the editor's buffer\n");
     const script: Script[] = [
-      { text: "Let me look.", toolCalls: [{ name: "read", arguments: { path: "notes.md" } }, { name: "plan", arguments: { items: [{ text: "write a.txt", status: "in_progress" }] } }] },
+      {
+        text: "Let me look.",
+        toolCalls: [
+          { name: "read", arguments: { path: "notes.md" } },
+          { name: "plan", arguments: { items: [{ text: "write a.txt", status: "in_progress" }] } },
+        ],
+      },
       (req) => {
         assert.match(toolResults(req)[0]!, /1\tin the editor's buffer/);
-        return { toolCalls: [{ name: "write", arguments: { path: "a.txt", content: "hello\n" } }, { name: "plan", arguments: { items: [{ text: "write a.txt", status: "completed" }] } }] };
+        return {
+          toolCalls: [
+            { name: "write", arguments: { path: "a.txt", content: "hello\n" } },
+            { name: "plan", arguments: { items: [{ text: "write a.txt", status: "completed" }] } },
+          ],
+        };
       },
       { text: "Wrote a.txt." },
     ];
@@ -212,7 +227,10 @@ describe("ACP", () => {
       (req) => {
         const messages = req.body.messages as { role: string; content: string }[];
         assert.ok(messages.some((m) => m.role === "user" && /Write two files/.test(m.content)));
-        assert.ok(messages.some((m) => m.role === "assistant" && m.content === "You declined; I stopped."), "the earlier turn is still there");
+        assert.ok(
+          messages.some((m) => m.role === "assistant" && m.content === "You declined; I stopped."),
+          "the earlier turn is still there",
+        );
         return { toolCalls: [{ name: "write", arguments: { path: "one.txt", content: "1\n" } }] };
       },
       { toolCalls: [{ name: "write", arguments: { path: "two.txt", content: "2\n" } }] },
@@ -352,7 +370,11 @@ describe("ACP", () => {
         assert.ok(existsSync(join(base, "x")) && existsSync(join(base, "y")), "neither ran");
 
         const strict = await agent.request("session/new", { cwd: work, mcpServers: [], _meta: { mode: "accept-edits" } });
-        assert.equal((await agent.request("session/prompt", { sessionId: strict.sessionId, prompt: [{ type: "text", text: "Clean up." }] })).stopReason, "end_turn", h.stderr());
+        assert.equal(
+          (await agent.request("session/prompt", { sessionId: strict.sessionId, prompt: [{ type: "text", text: "Clean up." }] })).stopReason,
+          "end_turn",
+          h.stderr(),
+        );
         assert.equal(h.permissions.at(-1)!.toolCall.title, "Run rm -r build2 (destructive: rm -r)", "accept-edits asks for the whole set");
         assert.ok(existsSync(join(work, "build2")));
         if (model.errors.length) throw model.errors[0];
@@ -387,8 +409,14 @@ describe("ACP", () => {
         assert.equal(result.stopReason, "end_turn", h.stderr());
         if (model.errors.length) throw model.errors[0];
         const title = `Run ${expire} (destructive: git reflog expire, the repository's history)`;
-        assert.deepEqual(h.permissions.map((p) => p.toolCall.title), [title, title]);
-        assert.ok(h.permissions.every((p) => p.options.map((o) => o.kind).join() === "allow_once,reject_once"), "no 'allow all'");
+        assert.deepEqual(
+          h.permissions.map((p) => p.toolCall.title),
+          [title, title],
+        );
+        assert.ok(
+          h.permissions.every((p) => p.options.map((o) => o.kind).join() === "allow_once,reject_once"),
+          "no 'allow all'",
+        );
       });
     } finally {
       await model.close();
@@ -398,7 +426,13 @@ describe("ACP", () => {
   it("asks before a commit that would add the API key, in auto too, with no 'allow all', never showing the key", async () => {
     const work = join(dir.path, "secret-commit");
     mkdirSync(work);
-    for (const args of [["init", "-q"], ["config", "user.email", "test@example.com"], ["config", "user.name", "Test"], ["config", "commit.gpgsign", "false"], ["config", "core.hooksPath", ".git/no-hooks"]]) {
+    for (const args of [
+      ["init", "-q"],
+      ["config", "user.email", "test@example.com"],
+      ["config", "user.name", "Test"],
+      ["config", "commit.gpgsign", "false"],
+      ["config", "core.hooksPath", ".git/no-hooks"],
+    ]) {
       execFileSync("git", args, { cwd: work });
     }
     const key = testEnv().FAKE_KEY!;
@@ -471,7 +505,10 @@ describe("ACP", () => {
       await withAgent(model, {}, async (agent, h) => {
         const { sessionId, modes } = await agent.request("session/new", { cwd: work, mcpServers: [], _meta: { mode: "plan" } });
         assert.equal(modes?.currentModeId, "plan");
-        assert.ok(modes?.availableModes.some((m) => m.id === "plan" && m.name === "Plan"), "offered as a mode");
+        assert.ok(
+          modes?.availableModes.some((m) => m.id === "plan" && m.name === "Plan"),
+          "offered as a mode",
+        );
         const planned = await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Plan the change." }] });
         assert.equal(planned.stopReason, "end_turn", h.stderr());
         assert.equal(h.permissions.length, 0, "refused without a question");
@@ -494,7 +531,12 @@ describe("ACP", () => {
         const { modes } = await agent.request("session/new", { cwd: dir.path, mcpServers: [] });
         assert.equal(modes?.currentModeId, "plan");
       });
-      const bad = spawnSync(process.execPath, [CLI, "acp", "--mode", "sideways", ...modelArgs(model.url)], { cwd: ROOT, env: testEnv(), encoding: "utf8", input: "" });
+      const bad = spawnSync(process.execPath, [CLI, "acp", "--mode", "sideways", ...modelArgs(model.url)], {
+        cwd: ROOT,
+        env: testEnv(),
+        encoding: "utf8",
+        input: "",
+      });
       assert.equal(bad.status, 2);
       assert.match(bad.stderr, /--mode must be auto, ask, accept-edits or plan, not "sideways"/);
     } finally {
@@ -508,7 +550,11 @@ describe("ACP", () => {
       (req) => {
         const tools = (req.body.tools as { function: { name: string } }[]).map((t) => t.function.name);
         for (const name of ["mcp__calc__add", "mcp__calc__keys", "mcp__remote__echo"]) assert.ok(tools.includes(name), `${name} is offered`);
-        assert.match(String(openAIMessages(req)[0]!.content), /# MCP servers[^]*## calc\nUse add for any arithmetic\./, "the server's instructions are in the system prompt");
+        assert.match(
+          String(openAIMessages(req)[0]!.content),
+          /# MCP servers[\s\S]*## calc\nUse add for any arithmetic\./,
+          "the server's instructions are in the system prompt",
+        );
         return {
           toolCalls: [
             { name: "mcp__calc__add", arguments: { a: 2, b: 3 } },
@@ -519,7 +565,10 @@ describe("ACP", () => {
         };
       },
       (req) => {
-        assert.deepEqual(toolResults(req).map((r) => r.replace(/\n\n\[turn.*\]$/, "")), ["5", "echo: hi", "hello from ACP", "none"]);
+        assert.deepEqual(
+          toolResults(req).map((r) => r.replace(/\n\n\[turn.*\]$/, "")),
+          ["5", "echo: hi", "hello from ACP", "none"],
+        );
         return { text: "2 + 3 is 5." };
       },
     ]);
@@ -547,7 +596,10 @@ describe("ACP", () => {
         assert.ok(titles.includes('calc: add {"a":2,"b":3}'), titles.join(" | "));
         assert.ok(http.requests.some((r) => r.headers.authorization === "Bearer test-token"));
       });
-      assert.ok(http.requests.some((r) => r.method === "DELETE"), "the HTTP server's session ended with the agent");
+      assert.ok(
+        http.requests.some((r) => r.method === "DELETE"),
+        "the HTTP server's session ended with the agent",
+      );
     } finally {
       await model.close();
       await http.close();
@@ -600,7 +652,17 @@ describe("ACP", () => {
         const replay = h.updates.map((n) => n.update as unknown as Record<string, unknown>);
         assert.deepEqual(
           replay.map((u) => u.sessionUpdate),
-          ["user_message_chunk", "agent_message_chunk", "tool_call", "tool_call_update", "tool_call", "tool_call_update", "agent_message_chunk", "usage_update", "available_commands_update"],
+          [
+            "user_message_chunk",
+            "agent_message_chunk",
+            "tool_call",
+            "tool_call_update",
+            "tool_call",
+            "tool_call_update",
+            "agent_message_chunk",
+            "usage_update",
+            "available_commands_update",
+          ],
         );
         assert.equal(replay[7]!.used, 1050, "the last request's prompt and reply");
         assert.deepEqual(replay[0]!.content, { type: "text", text: "Write a.txt saying hello." });
@@ -625,7 +687,8 @@ describe("ACP", () => {
     // USD per million tokens: input 1, output 2, cache reads 0.5.
     const priced = { INVINCIBLE_AGENT_SESSIONS: sessions, INVINCIBLE_AGENT_PRICE: "1,2,0.5" };
     const args = ["--context-window", "200000"];
-    const usageOf = (h: Harness) => updatesOf(h, "usage_update").map((u) => ({ used: u.used, size: u.size, cost: u.cost as { amount: number; currency: string } | undefined }));
+    const usageOf = (h: Harness) =>
+      updatesOf(h, "usage_update").map((u) => ({ used: u.used, size: u.size, cost: u.cost as { amount: number; currency: string } | undefined }));
     const near = (actual: number | undefined, expected: number, what: string): void =>
       assert.ok(actual !== undefined && Math.abs(actual - expected) < 1e-12, `${what}: ${actual} is not ${expected}`);
     const first = await startFakeModel("openai", [
@@ -638,7 +701,11 @@ describe("ACP", () => {
     try {
       await withAgent(first, { args, env: priced }, async (agent, h) => {
         id = (await agent.request("session/new", { cwd: work, mcpServers: [] })).sessionId;
-        assert.equal((await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: "Run true." }] })).stopReason, "end_turn", h.stderr());
+        assert.equal(
+          (await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: "Run true." }] })).stopReason,
+          "end_turn",
+          h.stderr(),
+        );
         let usage = usageOf(h);
         assert.deepEqual(
           usage.map((u) => [u.used, u.size, u.cost?.currency]),
@@ -749,7 +816,11 @@ describe("ACP", () => {
           /\[This session's last prompt was interrupted/,
           "the client is told",
         );
-        assert.equal((await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: "What now?" }] })).stopReason, "end_turn", h.stderr());
+        assert.equal(
+          (await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: "What now?" }] })).stopReason,
+          "end_turn",
+          h.stderr(),
+        );
         if (second.errors.length) throw second.errors[0];
       });
     } finally {
@@ -776,7 +847,11 @@ describe("ACP", () => {
         const caps = (h.init.agentCapabilities as { sessionCapabilities?: Record<string, unknown> }).sessionCapabilities;
         assert.deepEqual(caps?.resume, {}, "offered where sessions are kept");
         id = (await agent.request("session/new", { cwd: work, mcpServers: [], _meta: { mode: "accept-edits" } })).sessionId;
-        assert.equal((await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: "Write a.txt saying hello." }] })).stopReason, "end_turn", h.stderr());
+        assert.equal(
+          (await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: "Write a.txt saying hello." }] })).stopReason,
+          "end_turn",
+          h.stderr(),
+        );
         const shownBefore = h.updates.length;
         const again = await agent.request("session/resume", { sessionId: id, cwd: work, mcpServers: [] });
         assert.equal(again.modes?.currentModeId, "accept-edits", "the open session, as it is");
@@ -816,7 +891,11 @@ describe("ACP", () => {
           ["usage_update", "available_commands_update"],
           "none of the conversation is shown again: only where its usage stands, and the session's commands",
         );
-        assert.equal((await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: "What did you do?" }] })).stopReason, "end_turn", h.stderr());
+        assert.equal(
+          (await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: "What did you do?" }] })).stopReason,
+          "end_turn",
+          h.stderr(),
+        );
         if (second.errors.length) throw second.errors[0];
       });
     } finally {
@@ -876,7 +955,11 @@ describe("ACP", () => {
           );
         assert.match(await refused("model", "not-offered"), /Invalid params/, "only one of --models");
         assert.match(await refused("temperature", "1"), /Invalid params/, "only the model is an option");
-        assert.equal((await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: "Second." }] })).stopReason, "end_turn", h.stderr());
+        assert.equal(
+          (await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: "Second." }] })).stopReason,
+          "end_turn",
+          h.stderr(),
+        );
         assert.deepEqual(
           updatesOf(h, "usage_update").map((u) => u.size),
           [128_000, 256_000],
@@ -925,7 +1008,16 @@ describe("ACP", () => {
         const { sessionId } = await agent.request("session/new", { cwd: work, mcpServers: [] });
         assert.equal((await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Run true." }] })).stopReason, "end_turn", h.stderr());
         if (model.errors.length) throw model.errors[0];
-        type Request = { model: string; at: string; input_tokens: number; cache_read_tokens: number; cache_write_tokens: number; output_tokens: number; reasoning_tokens: number; cost_usd: number | null };
+        type Request = {
+          model: string;
+          at: string;
+          input_tokens: number;
+          cache_read_tokens: number;
+          cache_write_tokens: number;
+          output_tokens: number;
+          reasoning_tokens: number;
+          cost_usd: number | null;
+        };
         const tokens = (r: Request): number[] => [r.input_tokens, r.cache_read_tokens, r.cache_write_tokens, r.output_tokens, r.reasoning_tokens];
         const metas = updatesOf(h, "usage_update").map((u) => (u._meta as Record<string, Request> | undefined)?.["invincible-agent/request"]);
         assert.ok(metas.every(Boolean), "every usage_update says which request it follows");
@@ -939,10 +1031,16 @@ describe("ACP", () => {
         );
         near(metas[0]!.cost_usd!, 0.001, "the first request's cost");
         near(metas[1]!.cost_usd!, 0.0026, "the second request's own cost, not the total");
-        assert.ok(metas.every((m) => m!.model === "fake-model" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(m!.at)), "with the model that answered it, and when");
+        assert.ok(
+          metas.every((m) => m!.model === "fake-model" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(m!.at)),
+          "with the model that answered it, and when",
+        );
         // Kept with the session, so a claimed total can be recomputed from the tokens at the price.
         const kept = JSON.parse(readFileSync(join(sessions, `${sessionId}.json`), "utf8")) as { usage: { costUsd: number; requests: Request[] } };
-        assert.deepEqual(kept.usage.requests.map(tokens), metas.map((m) => tokens(m!)));
+        assert.deepEqual(
+          kept.usage.requests.map(tokens),
+          metas.map((m) => tokens(m!)),
+        );
         const recomputed = kept.usage.requests.reduce((sum, r) => sum + (r.input_tokens * 1 + r.cache_read_tokens * 0.5 + r.output_tokens * 2) / 1e6, 0);
         near(kept.usage.costUsd, recomputed, "the kept total, recomputed from the kept tokens");
       });
@@ -998,20 +1096,32 @@ describe("ACP", () => {
         const { sessionId } = await agent.request("session/new", { cwd: work, mcpServers: [] });
         const ask = async (text: string) => (await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] })) as Record<string, unknown>;
         type Usage = { inputTokens: number; outputTokens: number; cachedReadTokens: number; cachedWriteTokens: number };
-        const atPrice = (u: Usage): number => ((u.inputTokens - u.cachedReadTokens - u.cachedWriteTokens) * 1 + u.cachedReadTokens * 0.5 + u.outputTokens * 2) / 1e6;
+        const atPrice = (u: Usage): number =>
+          ((u.inputTokens - u.cachedReadTokens - u.cachedWriteTokens) * 1 + u.cachedReadTokens * 0.5 + u.outputTokens * 2) / 1e6;
         const spent = (): number => (updatesOf(h, "usage_update").at(-1)?.cost as { amount: number } | undefined)?.amount ?? 0;
-        const near = (actual: number, expected: number, what: string): void => assert.ok(Math.abs(actual - expected) < 1e-12, `${what}: ${actual} is not ${expected}`);
+        const near = (actual: number, expected: number, what: string): void =>
+          assert.ok(Math.abs(actual - expected) < 1e-12, `${what}: ${actual} is not ${expected}`);
 
         const first = await ask("Run true.");
         assert.deepEqual(
           first,
-          { stopReason: "end_turn", usage: { totalTokens: 4150, inputTokens: 4000, outputTokens: 150, thoughtTokens: 30, cachedReadTokens: 1400, cachedWriteTokens: 0 } },
+          {
+            stopReason: "end_turn",
+            usage: { totalTokens: 4150, inputTokens: 4000, outputTokens: 150, thoughtTokens: 30, cachedReadTokens: 1400, cachedWriteTokens: 0 },
+          },
           `input counts its cache reads and writes, output its reasoning, over both requests\n${h.stderr()}`,
         );
         near(atPrice(first.usage as Usage), spent(), "at the session's price, the turn's tokens cost what the session has");
         const before = spent();
         const second = await ask("Again.");
-        assert.deepEqual(second, { stopReason: "end_turn", usage: { totalTokens: 4010, inputTokens: 4000, outputTokens: 10, thoughtTokens: 0, cachedReadTokens: 3000, cachedWriteTokens: 0 } }, "the turn's own, not the session's");
+        assert.deepEqual(
+          second,
+          {
+            stopReason: "end_turn",
+            usage: { totalTokens: 4010, inputTokens: 4000, outputTokens: 10, thoughtTokens: 0, cachedReadTokens: 3000, cachedWriteTokens: 0 },
+          },
+          "the turn's own, not the session's",
+        );
         near(atPrice(second.usage as Usage), spent() - before, "and what its cost grew by");
         assert.deepEqual(await ask("Once more."), { stopReason: "end_turn" }, "a request whose usage wasn't given leaves the turn's unknown, not short");
         if (model.errors.length) throw model.errors[0];
@@ -1027,7 +1137,10 @@ describe("ACP", () => {
         const { sessionId } = await agent.request("session/new", { cwd: work, mcpServers: [] });
         assert.deepEqual(
           await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Cache it." }] }),
-          { stopReason: "end_turn", usage: { totalTokens: 1020, inputTokens: 1000, outputTokens: 20, thoughtTokens: 0, cachedReadTokens: 300, cachedWriteTokens: 500 } },
+          {
+            stopReason: "end_turn",
+            usage: { totalTokens: 1020, inputTokens: 1000, outputTokens: 20, thoughtTokens: 0, cachedReadTokens: 300, cachedWriteTokens: 500 },
+          },
           h.stderr(),
         );
         if (writer.errors.length) throw writer.errors[0];
@@ -1059,7 +1172,9 @@ describe("ACP", () => {
         assert.equal(first.stopReason, "max_turn_requests");
         assert.equal(model.requests.length, 3, "$0.0003 spent: a fourth could pass $0.00045");
         assert.match(said(h, 0), /\[Stopped: the next model request could take this session past its spend ceiling \(\$0\.00045\); it has cost \$0\.0003\.\]$/);
-        const budgets = updatesOf(h, "usage_update").map((u) => (u._meta as Record<string, { maxBudgetUsd: number; spentUsd: number }>)["invincible-agent/budget"]!);
+        const budgets = updatesOf(h, "usage_update").map(
+          (u) => (u._meta as Record<string, { maxBudgetUsd: number; spentUsd: number }>)["invincible-agent/budget"]!,
+        );
         assert.equal(budgets.length, 3, "after each model request");
         assert.ok(budgets.every((b) => b.maxBudgetUsd === 0.00045));
         assert.ok(Math.abs(budgets.at(-1)!.spentUsd - 0.0003) < 1e-8, `spent ${budgets.at(-1)!.spentUsd}`);
@@ -1067,16 +1182,25 @@ describe("ACP", () => {
         // A summary could cost more than the $0.00015 left: /compact is refused, and nothing is asked of the model.
         const shown = updatesOf(h, "agent_message_chunk").length;
         assert.equal((await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "/compact" }] })).stopReason, "end_turn");
-        assert.equal(said(h, shown), "Couldn't compact the conversation, which is as it was: the summary could cost up to $0.0002, more than the $0.00015 left under the spend ceiling");
+        assert.equal(
+          said(h, shown),
+          "Couldn't compact the conversation, which is as it was: the summary could cost up to $0.0002, more than the $0.00015 left under the spend ceiling",
+        );
 
         // A later prompt raises the ceiling in its _meta, and the session goes on.
-        const second = await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Go on." }], _meta: { "invincible-agent/maxBudgetUsd": 1 } });
+        const second = await agent.request("session/prompt", {
+          sessionId,
+          prompt: [{ type: "text", text: "Go on." }],
+          _meta: { "invincible-agent/maxBudgetUsd": 1 },
+        });
         assert.equal(second.stopReason, "end_turn", h.stderr());
         assert.equal(model.requests.length, 4);
-        const refused = await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Again." }], _meta: { "invincible-agent/maxBudgetUsd": -1 } }).then(
-          () => "ran",
-          (error: Error) => error.message,
-        );
+        const refused = await agent
+          .request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Again." }], _meta: { "invincible-agent/maxBudgetUsd": -1 } })
+          .then(
+            () => "ran",
+            (error: Error) => error.message,
+          );
         assert.match(refused, /Invalid params/, "a ceiling that isn't a number above 0");
         if (model.errors.length) throw model.errors[0];
       });
@@ -1089,7 +1213,11 @@ describe("ACP", () => {
     try {
       await withAgent(fallback, { args: ["--max-output-tokens", "100", "--max-budget-usd", "0.00025"], env }, async (agent, h) => {
         const { sessionId } = await agent.request("session/new", { cwd: work, mcpServers: [] });
-        assert.equal((await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Loop." }] })).stopReason, "max_turn_requests", h.stderr());
+        assert.equal(
+          (await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Loop." }] })).stopReason,
+          "max_turn_requests",
+          h.stderr(),
+        );
         assert.equal(fallback.requests.length, 1, "$0.0001 spent: a second could pass $0.00025");
       });
     } finally {
@@ -1109,14 +1237,22 @@ describe("ACP", () => {
           if (masked) assert.match(lastToolResult(req), /GITHUB_TOKEN=\[secret masked: GitHub token\]/);
           assert.equal(lastToolResult(req).includes(FAKE.github), !masked, "what the model is shown");
           // (A model shown the mask couldn't name the value; this script can, to make a diff that holds it.)
-          return { toolCalls: [{ name: "edit", arguments: { path: "config.env", old_string: `GITHUB_TOKEN=${FAKE.github}`, new_string: "GITHUB_TOKEN=${GITHUB_TOKEN}" } }] };
+          return {
+            toolCalls: [
+              { name: "edit", arguments: { path: "config.env", old_string: `GITHUB_TOKEN=${FAKE.github}`, new_string: "GITHUB_TOKEN=${GITHUB_TOKEN}" } },
+            ],
+          };
         },
         { text: "Done." },
       ]);
       try {
         await withAgent(model, { env: setting ? { INVINCIBLE_AGENT_MASK_SECRETS: setting } : {} }, async (agent, h) => {
           const { sessionId } = await agent.request("session/new", { cwd: work, mcpServers: [] });
-          assert.equal((await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Read config.env." }] })).stopReason, "end_turn", h.stderr());
+          assert.equal(
+            (await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Read config.env." }] })).stopReason,
+            "end_turn",
+            h.stderr(),
+          );
           if (model.errors.length) throw model.errors[0];
           const results = JSON.stringify(updatesOf(h, "tool_call_update"));
           assert.equal(results.includes(FAKE.github), !masked, "what the client is shown: the results, and the edit's diff");
@@ -1134,7 +1270,13 @@ describe("ACP", () => {
   it("refuses an attached image too large on its base64 length, before decoding it", () => {
     // Not base64 at all: decoded, it would be nothing at all, and the note would say it isn't an image.
     const huge = "!".repeat(5_100_000);
-    const { text, images } = promptParts([{ type: "text", text: "Look." }, { type: "image", mimeType: "image/png", data: huge }], true);
+    const { text, images } = promptParts(
+      [
+        { type: "text", text: "Look." },
+        { type: "image", mimeType: "image/png", data: huge },
+      ],
+      true,
+    );
     assert.deepEqual(images, []);
     assert.equal(text, "Look.\n\n[An image was attached that can't be shown: it is about 3,825,000 bytes, more than the 3,750,000 an image may be.]");
   });
@@ -1166,14 +1308,20 @@ describe("ACP", () => {
         return { text: "A small picture, and a screenshot." };
       },
       (req) => {
-        const user = openAIMessages(req).filter((m) => m.role === "user").at(-1)!;
+        const user = openAIMessages(req)
+          .filter((m) => m.role === "user")
+          .at(-1)!;
         assert.equal(user.content, "Look.\n\n[An image was attached; this agent can't see images.]", "a model not shown images gets a note, as before");
         return { text: "I can't see it." };
       },
     ]);
     try {
       await withAgent(model, { env: { INVINCIBLE_AGENT_IMAGES: "on" } }, async (agent, h) => {
-        assert.equal((h.init.agentCapabilities as { promptCapabilities?: { image?: boolean } }).promptCapabilities?.image, true, "offered where the model takes images");
+        assert.equal(
+          (h.init.agentCapabilities as { promptCapabilities?: { image?: boolean } }).promptCapabilities?.image,
+          true,
+          "offered where the model takes images",
+        );
         const { sessionId } = await agent.request("session/new", { cwd: work, mcpServers: [] });
         const result = await agent.request("session/prompt", {
           sessionId,
@@ -1188,7 +1336,13 @@ describe("ACP", () => {
       await withAgent(model, { env: { INVINCIBLE_AGENT_IMAGES: "off" } }, async (agent, h) => {
         assert.equal((h.init.agentCapabilities as { promptCapabilities?: { image?: boolean } }).promptCapabilities?.image, false);
         const { sessionId } = await agent.request("session/new", { cwd: work, mcpServers: [] });
-        const result = await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Look." }, { type: "image", mimeType: "image/png", data: picture }] });
+        const result = await agent.request("session/prompt", {
+          sessionId,
+          prompt: [
+            { type: "text", text: "Look." },
+            { type: "image", mimeType: "image/png", data: picture },
+          ],
+        });
         assert.equal(result.stopReason, "end_turn", h.stderr());
       });
       if (model.errors.length) throw model.errors[0];
@@ -1202,7 +1356,8 @@ describe("ACP", () => {
     assert.deepEqual(slashCommand(text("/compact")), { name: "compact", input: "" });
     assert.deepEqual(slashCommand(text("  /Review  the last\ncommit ")), { name: "review", input: "the last\ncommit" });
     assert.deepEqual(slashCommand([...text("/init"), { type: "resource_link", uri: "file:///a.md", name: "a.md" }]), { name: "init", input: "" });
-    for (const other of ["/reviews", "/review/x", "/usr/bin/env is missing", "please /review", "/ review", ""]) assert.equal(slashCommand(text(other)), null, other);
+    for (const other of ["/reviews", "/review/x", "/usr/bin/env is missing", "please /review", "/ review", ""])
+      assert.equal(slashCommand(text(other)), null, other);
     assert.equal(slashCommand([{ type: "resource_link", uri: "file:///a.md", name: "a.md" }, ...text("/review")]), null, "only at the prompt's start");
   });
 
@@ -1236,7 +1391,10 @@ describe("ACP", () => {
         const users = userText(req);
         assert.match(users[0]!, /^Review /);
         assert.equal(users[1], "/initialize the database");
-        assert.ok(messages.some((m) => m.role === "assistant" && m.content === "One bug, in a.ts."), "what came before the last reply is summarized");
+        assert.ok(
+          messages.some((m) => m.role === "assistant" && m.content === "One bug, in a.ts."),
+          "what came before the last reply is summarized",
+        );
         assert.ok(!messages.some((m) => m.content === "Initialized."), "the last reply isn't: it is kept");
         assert.match(users.at(-1)!, /^The conversation so far is about to be compacted[\s\S]*keep the file names/, "and the summary keeps what the user asked");
         return { text: "SUMMARY: a review found one bug, in a.ts.", usage: { input: 90_000, output: 100 } };
@@ -1258,11 +1416,13 @@ describe("ACP", () => {
       await withAgent(model, {}, async (agent, h) => {
         const { sessionId } = await agent.request("session/new", { cwd: work, mcpServers: [] });
         // Offered once the client has the session's id: just after the answer.
-        for (const until = Date.now() + 5000; !updatesOf(h, "available_commands_update").length && Date.now() < until; ) await new Promise((r) => setTimeout(r, 20));
+        for (const until = Date.now() + 5000; !updatesOf(h, "available_commands_update").length && Date.now() < until; )
+          await new Promise((r) => setTimeout(r, 20));
         const offered = h.updates.filter((n) => n.update.sessionUpdate === "available_commands_update");
         assert.equal(offered.length, 1, "offered once");
         assert.equal(offered[0]!.sessionId, sessionId);
-        const commands = (offered[0]!.update as { availableCommands: { name: string; description: string; input?: { hint: string } | null }[] }).availableCommands;
+        const commands = (offered[0]!.update as { availableCommands: { name: string; description: string; input?: { hint: string } | null }[] })
+          .availableCommands;
         assert.deepEqual(
           commands.map((c) => c.name),
           ["compact", "init", "review"],
@@ -1286,11 +1446,19 @@ describe("ACP", () => {
         assert.equal(await prompt("/initialize the database"), "Initialized.");
         assert.match(await prompt("/compact"), /^Couldn't compact the conversation, which is as it was: .*summary refused \(fake\)/);
         const usageBefore = updatesOf(h, "usage_update").length;
-        assert.match(await prompt("  /compact keep the file names"), /^Compacted: 3 earlier messages are summarized/, "the same three: the failed one changed nothing");
+        assert.match(
+          await prompt("  /compact keep the file names"),
+          /^Compacted: 3 earlier messages are summarized/,
+          "the same three: the failed one changed nothing",
+        );
         const usage = updatesOf(h, "usage_update").slice(usageBefore);
         assert.equal(usage.length, 2, "the summary's request, then the context as it is now");
         assert.equal(usage[0]!.used, 90_100);
-        assert.equal((usage[0]!._meta as Record<string, { input_tokens: number }>)["invincible-agent/request"]!.input_tokens, 90_000, "the summary's request, priced and reported as any other");
+        assert.equal(
+          (usage[0]!._meta as Record<string, { input_tokens: number }>)["invincible-agent/request"]!.input_tokens,
+          90_000,
+          "the summary's request, priced and reported as any other",
+        );
         assert.ok(!usage[1]!._meta && Number(usage[1]!.used) > 0 && Number(usage[1]!.used) < 90_100, `the compacted context: ${usage[1]!.used}`);
         assert.equal(await prompt("What next?"), "Fix the bug.");
         if (model.errors.length) throw model.errors[0];
@@ -1456,7 +1624,12 @@ describe("ACP", () => {
         assert.equal(result.stopReason, "end_turn", h.stderr());
         if (model.errors.length) throw model.errors[0];
         const call = updatesOf(h, "tool_call").find((u) => u.title === "Patch one.txt, two.txt")!;
-        assert.ok(call, updatesOf(h, "tool_call").map((u) => u.title).join(" | "));
+        assert.ok(
+          call,
+          updatesOf(h, "tool_call")
+            .map((u) => u.title)
+            .join(" | "),
+        );
         const done = updatesOf(h, "tool_call_update").find((u) => u.toolCallId === call.toolCallId)!;
         const diffs = (done.content as { type: string; path?: string; newText?: string }[]).filter((c) => c.type === "diff");
         assert.deepEqual(
@@ -1537,7 +1710,10 @@ describe("ACP", () => {
   it("cancels a running prompt, killing its command", async () => {
     const work = join(dir.path, "cancel");
     await import("node:fs").then((fs) => fs.mkdirSync(work));
-    const model = await startFakeModel("openai", [{ toolCalls: [{ name: "bash", arguments: { command: "sleep 30 && touch late-marker" } }] }, { text: "unused" }]);
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "bash", arguments: { command: "sleep 30 && touch late-marker" } }] },
+      { text: "unused" },
+    ]);
     try {
       await withAgent(model, {}, async (agent, h) => {
         const session = await agent.request("session/new", { cwd: work, mcpServers: [] });
@@ -1564,7 +1740,11 @@ describe("ACP", () => {
  * nothing sees, such as the ACP registry's check or a client's credentials form.
  */
 async function rawAcp(env: Record<string, string>, requests: { method: string; params: unknown }[]): Promise<Record<string, unknown>[]> {
-  const child = spawn(process.execPath, [CLI, "acp"], { cwd: ROOT, env: testEnv({ INVINCIBLE_AGENT_SESSIONS: keptSessions.path, ...env }), stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [CLI, "acp"], {
+    cwd: ROOT,
+    env: testEnv({ INVINCIBLE_AGENT_SESSIONS: keptSessions.path, ...env }),
+    stdio: ["pipe", "pipe", "pipe"],
+  });
   let out = "";
   let err = "";
   child.stderr.setEncoding("utf8").on("data", (d: string) => (err += d));
@@ -1581,7 +1761,7 @@ async function rawAcp(env: Record<string, string>, requests: { method: string; p
     });
     void exited.then((code) => reject(new Error(`the agent exited (${code}) before answering: ${err}`)));
   });
-  requests.forEach((r, i) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: i + 1, method: r.method, params: r.params })}\n`));
+  requests.forEach((r, i) => void child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: i + 1, method: r.method, params: r.params })}\n`));
   try {
     return await answers;
   } finally {
@@ -1598,19 +1778,19 @@ describe("ACP sign-in", () => {
 
   it("advertises the variables it reads as env_var methods, and an agent method, as sent", async () => {
     const [reply] = await rawAcp(claude, [init]);
-    const methods = (reply?.result as { authMethods: Record<string, unknown>[] }).authMethods;
+    const methods = (reply!.result as { authMethods: Record<string, unknown>[] }).authMethods;
     const envVar = methods.filter((m) => m.type === "env_var");
-    assert.deepEqual(
-      Object.fromEntries(envVar.map((m) => [m.id, (m.vars as { name: string }[]).map((v) => v.name)])),
-      {
-        deepseek: ["INVINCIBLE_AGENT_BASE_URL", "DEEPSEEK_API_KEY"],
-        anthropic: ["ANTHROPIC_API_KEY"],
-        gemini: ["INVINCIBLE_AGENT_BASE_URL", "GEMINI_API_KEY"],
-        "openai-compatible": ["INVINCIBLE_AGENT_BASE_URL", "INVINCIBLE_AGENT_API_KEY"],
-      },
-    );
+    assert.deepEqual(Object.fromEntries(envVar.map((m) => [m.id, (m.vars as { name: string }[]).map((v) => v.name)])), {
+      deepseek: ["INVINCIBLE_AGENT_BASE_URL", "DEEPSEEK_API_KEY"],
+      anthropic: ["ANTHROPIC_API_KEY"],
+      gemini: ["INVINCIBLE_AGENT_BASE_URL", "GEMINI_API_KEY"],
+      "openai-compatible": ["INVINCIBLE_AGENT_BASE_URL", "INVINCIBLE_AGENT_API_KEY"],
+    });
     // The ACP registry lists an agent only with an agent or terminal method; its check takes a method's type, else agent.
-    assert.deepEqual(methods.filter((m) => (m.type ?? "agent") === "agent").map((m) => m.id), ["environment"]);
+    assert.deepEqual(
+      methods.filter((m) => (m.type ?? "agent") === "agent").map((m) => m.id),
+      ["environment"],
+    );
     for (const m of methods) assert.ok(typeof m.id === "string" && m.id.length <= 128 && typeof m.name === "string" && m.name !== "", JSON.stringify(m));
     // Each method's variables alone give the agent its key: it names none it doesn't read.
     const examples: Record<string, { model: string; url?: string }> = {
@@ -1621,7 +1801,9 @@ describe("ACP sign-in", () => {
     };
     for (const m of envVar) {
       const example = examples[String(m.id)]!;
-      const env = Object.fromEntries((m.vars as { name: string }[]).map((v) => [v.name, v.name === "INVINCIBLE_AGENT_BASE_URL" ? example.url! : "key-0123456789"]));
+      const env = Object.fromEntries(
+        (m.vars as { name: string }[]).map((v) => [v.name, v.name === "INVINCIBLE_AGENT_BASE_URL" ? example.url! : "key-0123456789"]),
+      );
       const config = resolveConfig({ model: example.model }, env);
       assert.equal(config.apiKey, "key-0123456789", String(m.id));
       assert.deepEqual(config.warnings, [], String(m.id));
@@ -1637,7 +1819,12 @@ describe("ACP sign-in", () => {
     assert.deepEqual(environment?.data?.missing, ["ANTHROPIC_API_KEY"], "the key for its endpoint");
     assert.deepEqual(errorOf(without[2])?.data?.missing, ["INVINCIBLE_AGENT_BASE_URL", "GEMINI_API_KEY"], "that method's variables");
     assert.equal(errorOf(without[3])?.code, -32602, "an unknown method");
-    const withKey = await rawAcp({ ...claude, ANTHROPIC_API_KEY: "ak-test-0123456789" }, [init, signIn("environment"), signIn("anthropic"), signIn("deepseek")]);
+    const withKey = await rawAcp({ ...claude, ANTHROPIC_API_KEY: "ak-test-0123456789" }, [
+      init,
+      signIn("environment"),
+      signIn("anthropic"),
+      signIn("deepseek"),
+    ]);
     assert.deepEqual(withKey[1]?.result, {});
     assert.deepEqual(withKey[2]?.result, {});
     assert.deepEqual(errorOf(withKey[3])?.data?.missing, ["INVINCIBLE_AGENT_BASE_URL", "DEEPSEEK_API_KEY"]);
@@ -1672,8 +1859,14 @@ describe("ACP sign-in", () => {
   const newSession = { method: "session/new", params: { cwd: ROOT, mcpServers: [] } };
 
   it("answers initialize with no model set, as the ACP registry starts it, and names the model when a session needs one", async () => {
-    const replies = await rawAcp({}, [init, newSession, { method: "session/load", params: { sessionId: "none", cwd: ROOT, mcpServers: [] } }, signIn("environment"), signIn("anthropic")]);
-    const methods = (replies[0]?.result as { authMethods: { id: string }[] }).authMethods.map((m) => m.id);
+    const replies = await rawAcp({}, [
+      init,
+      newSession,
+      { method: "session/load", params: { sessionId: "none", cwd: ROOT, mcpServers: [] } },
+      signIn("environment"),
+      signIn("anthropic"),
+    ]);
+    const methods = (replies[0]!.result as { authMethods: { id: string }[] }).authMethods.map((m) => m.id);
     assert.ok(methods.includes("environment"), "an agent method, for the registry");
     const session = errorOf(replies[1]);
     assert.equal(session?.code, -32000);

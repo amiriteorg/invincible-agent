@@ -77,16 +77,20 @@ export function notFound(ctx: ToolContext, raw: string, path: ResolvedPath): str
     try {
       const names = readdirSync(parent).sort();
       const want = basename(path.abs).toLowerCase();
-      const alike = names.filter((n) => n.toLowerCase() === want || n.toLowerCase().includes(want.replace(/\.[^.]+$/, "")) || want.includes(n.toLowerCase().replace(/\.[^.]+$/, "")));
+      const alike = names.filter(
+        (n) => n.toLowerCase() === want || n.toLowerCase().includes(want.replace(/\.[^.]+$/, "")) || want.includes(n.toLowerCase().replace(/\.[^.]+$/, "")),
+      );
       if (alike.length && alike.length < names.length) parts.push(`Similar names there: ${alike.slice(0, 10).join(", ")}.`);
-      else if (names.length) parts.push(`${relative(ctx.root, parent) || "The working directory"} has: ${names.slice(0, 30).join(", ")}${names.length > 30 ? ", …" : ""}.`);
+      else if (names.length)
+        parts.push(`${relative(ctx.root, parent) || "The working directory"} has: ${names.slice(0, 30).join(", ")}${names.length > 30 ? ", …" : ""}.`);
     } catch {
       // unreadable folder
     }
   } else parts.push(`Its folder ${isInside(ctx.root, parent) ? relative(ctx.root, parent) || "." : parent} doesn't exist either.`);
   if (!isAbsolute(raw.trim()) && ctx.shell.cwd !== ctx.root) {
     const fromShell = resolve(ctx.shell.cwd, raw.trim());
-    if (existsSync(fromShell)) parts.push(`Relative paths start from the working directory (${ctx.root}), not the shell's (${ctx.shell.cwd}): ${fromShell} exists.`);
+    if (existsSync(fromShell))
+      parts.push(`Relative paths start from the working directory (${ctx.root}), not the shell's (${ctx.shell.cwd}): ${fromShell} exists.`);
   }
   return parts.join(" ");
 }

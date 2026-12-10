@@ -40,7 +40,15 @@ export interface CallRepairs {
 
 export type PreparedCall =
   | { ok: true; id: string; tool: Tool; args: Record<string, unknown>; repairs: CallRepairs; canonicalArgs: string }
-  | { ok: false; id: string; name: string; error: string; kind: "unknown_tool" | "bad_json" | "truncated" | "schema"; repairs: CallRepairs; canonicalArgs: string };
+  | {
+      ok: false;
+      id: string;
+      name: string;
+      error: string;
+      kind: "unknown_tool" | "bad_json" | "truncated" | "schema";
+      repairs: CallRepairs;
+      canonicalArgs: string;
+    };
 
 const normKey = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 
@@ -122,7 +130,9 @@ export class ToolRegistry {
       error,
       kind,
       repairs,
-      canonicalArgs: JSON.stringify(canonical && typeof canonical === "object" && !Array.isArray(canonical) ? canonical : { _invalid_arguments: snippet(rawText, 2000) }),
+      canonicalArgs: JSON.stringify(
+        canonical && typeof canonical === "object" && !Array.isArray(canonical) ? canonical : { _invalid_arguments: snippet(rawText, 2000) },
+      ),
     });
 
     let value: unknown;
@@ -224,7 +234,11 @@ export class ToolRegistry {
       repairs.notes.push(...checked.repairs);
     }
     if (!checked.ok) {
-      return failure("schema", `Invalid arguments for ${tool.name}: ${checked.errors.join("; ")}. ${tool.name} takes: ${summarizeSchema(tool.parameters)}.`, args);
+      return failure(
+        "schema",
+        `Invalid arguments for ${tool.name}: ${checked.errors.join("; ")}. ${tool.name} takes: ${summarizeSchema(tool.parameters)}.`,
+        args,
+      );
     }
     const final = checked.value as Record<string, unknown>;
     return { ok: true, id: call.id, tool, args: final, repairs, canonicalArgs: JSON.stringify(final) };

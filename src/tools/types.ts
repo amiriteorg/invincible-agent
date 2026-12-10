@@ -43,7 +43,18 @@ export interface VerifyRecord {
 }
 
 export function newWorkState(): WorkState {
-  return { plan: [], seq: 0, lastEditSeq: 0, lastRunSeq: 0, editedSinceRun: new Set(), edited: new Set(), lastVerify: null, editedSinceVerify: new Set(), syntaxBroken: new Set(), historyRefused: new Set() };
+  return {
+    plan: [],
+    seq: 0,
+    lastEditSeq: 0,
+    lastRunSeq: 0,
+    editedSinceRun: new Set(),
+    edited: new Set(),
+    lastVerify: null,
+    editedSinceVerify: new Set(),
+    syntaxBroken: new Set(),
+    historyRefused: new Set(),
+  };
 }
 
 /** Reads and writes text files: the local disk, or the ACP client's buffers when it offers them. */

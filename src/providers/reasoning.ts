@@ -80,20 +80,27 @@ export function checkReasoning(r: Reasoning, provider: "openai" | "anthropic", m
     if (provider === "openai") throw new Error("--thinking-budget is for the anthropic provider (the Messages API); Chat Completions endpoints take --effort.");
     if (r.thinking === "off") throw new Error("--thinking-budget goes with thinking on, not --thinking off.");
     if (r.budgetTokens < 1024) throw new Error(`--thinking-budget must be at least 1024 tokens, not ${r.budgetTokens}.`);
-    if (r.budgetTokens >= maxOutputTokens) throw new Error(`--thinking-budget (${r.budgetTokens}) must be below the reply's max_tokens (${maxOutputTokens}): raise --max-output-tokens.`);
-    if (/(^|\.)deepseek\.com$/.test(host)) notes.push("DeepSeek's Anthropic API ignores a thinking budget (budget_tokens): --thinking-budget only turns thinking on there.");
+    if (r.budgetTokens >= maxOutputTokens)
+      throw new Error(`--thinking-budget (${r.budgetTokens}) must be below the reply's max_tokens (${maxOutputTokens}): raise --max-output-tokens.`);
+    if (/(^|\.)deepseek\.com$/.test(host))
+      notes.push("DeepSeek's Anthropic API ignores a thinking budget (budget_tokens): --thinking-budget only turns thinking on there.");
   }
   if (provider !== "anthropic") return notes;
   const claude = claudeThinking(model);
   if (!claude) return notes;
-  if (r.budgetTokens !== null && !claude.budget) throw new Error(`${model} doesn't take a thinking budget (budget_tokens): set --effort (${claude.efforts.join(", ")}) instead.`);
-  if (r.thinking === "on" && r.budgetTokens === null && !claude.adaptive) throw new Error(`${model} thinks only with a budget: add --thinking-budget <tokens> (at least 1024).`);
+  if (r.budgetTokens !== null && !claude.budget)
+    throw new Error(`${model} doesn't take a thinking budget (budget_tokens): set --effort (${claude.efforts.join(", ")}) instead.`);
+  if (r.thinking === "on" && r.budgetTokens === null && !claude.adaptive)
+    throw new Error(`${model} thinks only with a budget: add --thinking-budget <tokens> (at least 1024).`);
   if (r.thinking === "off") {
     if (claude.off === null) throw new Error(`${model} always thinks: it can't be turned off. Lower --effort instead.`);
-    if (claude.offUpToHigh && (r.effort === "xhigh" || r.effort === "max")) throw new Error(`With thinking off, ${model} takes effort up to high, not ${r.effort}.`);
+    if (claude.offUpToHigh && (r.effort === "xhigh" || r.effort === "max"))
+      throw new Error(`With thinking off, ${model} takes effort up to high, not ${r.effort}.`);
   }
   if (r.effort !== null && !claude.efforts.includes(r.effort)) {
-    throw new Error(claude.efforts.length ? `${model} takes --effort ${claude.efforts.join(", ")}, not ${r.effort}.` : `${model} doesn't take an effort setting.`);
+    throw new Error(
+      claude.efforts.length ? `${model} takes --effort ${claude.efforts.join(", ")}, not ${r.effort}.` : `${model} doesn't take an effort setting.`,
+    );
   }
   return notes;
 }

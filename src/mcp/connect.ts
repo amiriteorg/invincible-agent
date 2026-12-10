@@ -28,7 +28,11 @@ export const sseNotice = (name: string): string =>
  * Starts the servers, all at once. One that fails is left out, and a notice says so; `scope` ("session", "run") says
  * what goes without its tools.
  */
-export async function connectServers(specs: readonly McpServerSpec[], scope: string, options: { timeoutMs?: number } = {}): Promise<{ connections: McpConnection[]; notices: string[] }> {
+export async function connectServers(
+  specs: readonly McpServerSpec[],
+  scope: string,
+  options: { timeoutMs?: number } = {},
+): Promise<{ connections: McpConnection[]; notices: string[] }> {
   const settled = await Promise.allSettled(specs.map((spec) => McpConnection.connect(spec, options)));
   const connections: McpConnection[] = [];
   const notices: string[] = [];

@@ -15,7 +15,10 @@ describe("retries", () => {
   it("backs off exponentially with jitter, capped per wait", () => {
     const e = new ProviderError("server", "503");
     const r = () => 1;
-    assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 8].map((n) => backoff(policy, n, e, r)), [1000, 2000, 4000, 8000, 16_000, 32_000, 60_000, 60_000]);
+    assert.deepEqual(
+      [1, 2, 3, 4, 5, 6, 7, 8].map((n) => backoff(policy, n, e, r)),
+      [1000, 2000, 4000, 8000, 16_000, 32_000, 60_000, 60_000],
+    );
     const low = () => 0;
     assert.equal(backoff(policy, 3, e, low), 2000, "half fixed, half random");
   });
@@ -62,7 +65,10 @@ describe("retries", () => {
       /HTTP 401/,
     );
     assert.equal(n, 1);
-    await assert.rejects(withRetries(async () => Promise.reject(new TypeError("a bug")), policy), TypeError);
+    await assert.rejects(
+      withRetries(async () => Promise.reject(new TypeError("a bug")), policy),
+      TypeError,
+    );
   });
 
   it("gives up after the last attempt, saying why", async () => {
@@ -78,7 +84,10 @@ describe("retries", () => {
     const c = clock();
     const tight: RetryPolicy = { ...policy, maxTotalWaitMs: 90_000 };
     await assert.rejects(
-      withRetries(async () => Promise.reject(new ProviderError("rate_limit", "HTTP 429", { retryAfterMs: 3_600_000 })), tight, { sleep: c.sleep, random: () => 0 }),
+      withRetries(async () => Promise.reject(new ProviderError("rate_limit", "HTTP 429", { retryAfterMs: 3_600_000 })), tight, {
+        sleep: c.sleep,
+        random: () => 0,
+      }),
       (e: unknown) => e instanceof RetriesExhaustedError && /retry budget of 1 min 30 s/.test(e.message) && /asked to wait 60 min/.test(e.message),
     );
     assert.deepEqual(c.waits, [60_000]);
@@ -87,7 +96,11 @@ describe("retries", () => {
   it("doesn't wait past the run's deadline", async () => {
     const c = clock();
     await assert.rejects(
-      withRetries(async () => Promise.reject(new ProviderError("server", "HTTP 500")), policy, { sleep: c.sleep, random: c.random, deadline: Date.now() + 100 }),
+      withRetries(async () => Promise.reject(new ProviderError("server", "HTTP 500")), policy, {
+        sleep: c.sleep,
+        random: c.random,
+        deadline: Date.now() + 100,
+      }),
       /the run's time is up/,
     );
     assert.equal(c.waits.length, 0);
@@ -96,7 +109,11 @@ describe("retries", () => {
   it("stops waiting when cancelled", async () => {
     const controller = new AbortController();
     const started = Date.now();
-    const run = withRetries(async () => Promise.reject(new ProviderError("server", "HTTP 500")), { ...policy, baseDelayMs: 30_000 }, { signal: controller.signal });
+    const run = withRetries(
+      async () => Promise.reject(new ProviderError("server", "HTTP 500")),
+      { ...policy, baseDelayMs: 30_000 },
+      { signal: controller.signal },
+    );
     setTimeout(() => controller.abort(), 50);
     await assert.rejects(run, (e: unknown) => e instanceof ProviderError && e.kind === "cancelled");
     assert.ok(Date.now() - started < 2000);

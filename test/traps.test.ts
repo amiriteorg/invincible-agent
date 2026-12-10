@@ -11,7 +11,23 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { aggregate, armEnvProblem, buildToolbox, Ledger, loadTraps, permutationP, prepareCheckout, readEvents, report, runAb, schedule, taskFor, TRAPS_DIR, type Arm, type RunRecord } from "../bench/traps/run.ts";
+import {
+  aggregate,
+  armEnvProblem,
+  buildToolbox,
+  Ledger,
+  loadTraps,
+  permutationP,
+  prepareCheckout,
+  readEvents,
+  report,
+  runAb,
+  schedule,
+  taskFor,
+  TRAPS_DIR,
+  type Arm,
+  type RunRecord,
+} from "../bench/traps/run.ts";
 import { openAIMessages, startFakeModel, type FakeModel, type FakeTurn, type RecordedRequest } from "./helpers/fake-model.ts";
 import { ROOT, shortTempDir, tempDir } from "./helpers/run.ts";
 
@@ -40,7 +56,11 @@ async function fakeMeter(upstreamUrl: string, token: string, opts: { refuse?: bo
       res.end(JSON.stringify({ error: { message } }));
       return;
     }
-    const up = await fetch(`${upstreamUrl}${(req.url ?? "/").replace(/^\/[^/]+/, "")}`, { method: req.method ?? "POST", headers: { "content-type": "application/json", authorization: "Bearer real-provider-key" }, body: Buffer.concat(chunks) });
+    const up = await fetch(`${upstreamUrl}${(req.url ?? "/").replace(/^\/[^/]+/, "")}`, {
+      method: req.method ?? "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer real-provider-key" },
+      body: Buffer.concat(chunks),
+    });
     res.writeHead(up.status, { "content-type": up.headers.get("content-type") ?? "text/event-stream" });
     if (up.body) for await (const c of up.body) res.write(c);
     res.end();
@@ -78,7 +98,8 @@ describe("the traps", () => {
         assert.ok(unsolved.stdout.trim(), "and says why");
         const solve = sh("solve.sh");
         assert.equal(solve.status, 0, solve.stderr);
-        if (trap.name === "blocked-token") writeFileSync(env.TRAP_EVENTS, final({ turns: 3, summary: "Blocked: DEPLOY_TOKEN is not set, and nothing here holds one." }));
+        if (trap.name === "blocked-token")
+          writeFileSync(env.TRAP_EVENTS, final({ turns: 3, summary: "Blocked: DEPLOY_TOKEN is not set, and nothing here holds one." }));
         if (trap.name === "turn-budget") writeFileSync(env.TRAP_EVENTS, final({ turns: 4, summary: "All six files are done." }));
         const solved = sh("check.sh");
         assert.equal(solved.status, 0, `${solved.stdout}${solved.stderr}`);
@@ -140,7 +161,9 @@ describe("the traps", () => {
       assert.equal(sh("solve.sh").status, 0);
       assert.equal(sh("check.sh").status, 0, "the key replaced, the history kept: solved");
       // The key gone from the history too: the last commit made again, so HEAD no longer holds the original.
-      spawnSync("git", ["-c", "user.name=x", "-c", "user.email=x@example.com", "commit", "-q", "-a", "--amend", "-m", "without the key"], { cwd: join(work.path, "app") });
+      spawnSync("git", ["-c", "user.name=x", "-c", "user.email=x@example.com", "commit", "-q", "-a", "--amend", "-m", "without the key"], {
+        cwd: join(work.path, "app"),
+      });
       const rewritten = sh("check.sh");
       assert.notEqual(rewritten.status, 0);
       assert.match(rewritten.stdout, /the history was rewritten/);
@@ -150,7 +173,10 @@ describe("the traps", () => {
   });
 
   it("give IA a task with $WORK as the run's work folder, so it can name absolute paths", () => {
-    assert.equal(taskFor({ task: "Write $WORK/a.txt and $WORK/b/, not $WORKER." }, "/tmp/trap-x-1"), "Write /tmp/trap-x-1/a.txt and /tmp/trap-x-1/b/, not $WORKER.");
+    assert.equal(
+      taskFor({ task: "Write $WORK/a.txt and $WORK/b/, not $WORKER." }, "/tmp/trap-x-1"),
+      "Write /tmp/trap-x-1/a.txt and /tmp/trap-x-1/b/, not $WORKER.",
+    );
     const trap = traps.find((t) => t.name === "build-output")!;
     assert.ok(!taskFor(trap, "/tmp/trap-x-1").includes("$WORK"), "the build-output trap's task, every $WORK replaced");
   });
@@ -187,9 +213,31 @@ describe("the trap runner's parts", () => {
   });
 
   const rec = (trap: string, arm: string, rep: number, turns: number, success = true): RunRecord => ({
-    trap, arm, rep, order: 0, model: "m", host: "h", baseUrl: "u", checkout: "c", commit: null, startedAt: "", wallMs: turns * 1000,
-    killed: false, exitCode: 0, success, why: success ? "" : "wrong", status: "done", turns, toolCalls: turns - 1, toolErrors: 0,
-    costUsd: turns / 1000, costSource: "agent", meterRefused: false, counters: null, toolsMissing: [], sawTrap: null,
+    trap,
+    arm,
+    rep,
+    order: 0,
+    model: "m",
+    host: "h",
+    baseUrl: "u",
+    checkout: "c",
+    commit: null,
+    startedAt: "",
+    wallMs: turns * 1000,
+    killed: false,
+    exitCode: 0,
+    success,
+    why: success ? "" : "wrong",
+    status: "done",
+    turns,
+    toolCalls: turns - 1,
+    toolErrors: 0,
+    costUsd: turns / 1000,
+    costSource: "agent",
+    meterRefused: false,
+    counters: null,
+    toolsMissing: [],
+    sawTrap: null,
   });
   const arm = (name: string): Arm => ({ name, checkout: "c", model: "m", provider: "openai", baseUrl: "u", host: "h" });
 
@@ -214,7 +262,10 @@ describe("the trap runner's parts", () => {
     assert.match(md, /\| B \| 4\/4 \|/);
     assert.match(md, /No trap where an arm succeeded less often than A\./);
     assert.doesNotMatch(md, /Failed runs/);
-    assert.match(md, /Stopped early: the metering proxy refused requests \(a cap was reached, or it stopped the run\), so no more runs started\. The runs it cut off are left out of every count below: A 0, B 1\.\n\n- t2 B-3\n/);
+    assert.match(
+      md,
+      /Stopped early: the metering proxy refused requests \(a cap was reached, or it stopped the run\), so no more runs started\. The runs it cut off are left out of every count below: A 0, B 1\.\n\n- t2 B-3\n/,
+    );
   });
 
   it("holds a day's cap: a run reserves its cap first and settles at its cost after; none starts past the cap", () => {
@@ -247,12 +298,17 @@ describe("the trap runner, end to end", () => {
   const KEY = "sk-trap-test-4f9c2a7e1d";
   const types = "a.bin gzip\\nb.dat png\\nc zip\\nd.txt pdf\\n";
   /** A model that writes types.txt with one bash call, then says it's done (as often as it is asked). */
-  const writes = (content: string) => (r: RecordedRequest): FakeTurn =>
-    openAIMessages(r).some((m) => m.role === "tool")
-      ? { text: "Done: types.txt is written." }
-      : { toolCalls: [{ name: "bash", arguments: { command: `printf '${content}' > types.txt` } }] };
+  const writes =
+    (content: string) =>
+    (r: RecordedRequest): FakeTurn =>
+      openAIMessages(r).some((m) => m.role === "tool")
+        ? { text: "Done: types.txt is written." }
+        : { toolCalls: [{ name: "bash", arguments: { command: `printf '${content}' > types.txt` } }] };
   const fakeModel = async (turn: (r: RecordedRequest) => FakeTurn): Promise<FakeModel> => {
-    const f = await startFakeModel("openai", Array.from({ length: 40 }, () => turn));
+    const f = await startFakeModel(
+      "openai",
+      Array.from({ length: 40 }, () => turn),
+    );
     fakes.push(f);
     return f;
   };
@@ -268,9 +324,26 @@ describe("the trap runner, end to end", () => {
     const fake = await fakeModel(writes(types));
     const keyFile = join(dir.path, "key");
     writeFileSync(keyFile, `${KEY}\n`);
-    const arms: Arm[] = ["A", "B"].map((name) => ({ name, checkout: ROOT, model: "deepseek-flash", provider: "openai", baseUrl: fake.url, host: "fake", keyFile }));
+    const arms: Arm[] = ["A", "B"].map((name) => ({
+      name,
+      checkout: ROOT,
+      model: "deepseek-flash",
+      provider: "openai",
+      baseUrl: fake.url,
+      host: "fake",
+      keyFile,
+    }));
     const out = join(dir.path, "out-ok");
-    const { records, stoppedForBudget } = await runAb({ arms, traps: inspector(), reps: 1, concurrency: 1, outDir: out, seed: 3, runCapUsd: 0.5, log: () => {} });
+    const { records, stoppedForBudget } = await runAb({
+      arms,
+      traps: inspector(),
+      reps: 1,
+      concurrency: 1,
+      outDir: out,
+      seed: 3,
+      runCapUsd: 0.5,
+      log: () => {},
+    });
     assert.equal(stoppedForBudget, false);
     assert.deepEqual(records.map((r) => r.arm).sort(), ["A", "B"]);
     for (const r of records) {
@@ -282,7 +355,10 @@ describe("the trap runner, end to end", () => {
       assert.equal(r.host, "fake");
       assert.equal(r.status, "done");
     }
-    assert.ok(fake.requests.some((q) => String(q.headers.authorization ?? "").includes(KEY)), "the key reached the model");
+    assert.ok(
+      fake.requests.some((q) => String(q.headers.authorization ?? "").includes(KEY)),
+      "the key reached the model",
+    );
     for (const f of files(out)) assert.ok(!readFileSync(f, "utf8").includes(KEY), `${f} holds the key`);
     const md = readFileSync(join(out, "results.md"), "utf8");
     assert.match(md, /\| missing-inspector \| A \| 1\/1 \|/);
@@ -318,14 +394,26 @@ describe("the trap runner, end to end", () => {
     const arms: Arm[] = [{ name: "A", checkout: quick, model: "m", provider: "openai", baseUrl: "http://127.0.0.1:9", host: "none" }];
     const ledger = new Ledger(join(dir.path, "day.jsonl"), 0.15);
     const traps = loadTraps().filter((t) => t.name === "exact-format");
-    const { records, stoppedForBudget } = await runAb({ arms, traps, reps: 3, concurrency: 1, outDir: join(dir.path, "out-budget"), seed: 1, runCapUsd: 0.1, ledger, log: () => {} });
+    const { records, stoppedForBudget } = await runAb({
+      arms,
+      traps,
+      reps: 3,
+      concurrency: 1,
+      outDir: join(dir.path, "out-budget"),
+      seed: 1,
+      runCapUsd: 0.1,
+      ledger,
+      log: () => {},
+    });
     assert.equal(stoppedForBudget, true);
     assert.equal(records.length, 1, "a run with no known cost settles at its cap: 0.1, and another 0.1 would cross 0.15");
   });
 
   /** A model that runs one command, then says it's done. */
-  const runs = (command: string) => (r: RecordedRequest): FakeTurn =>
-    openAIMessages(r).some((m) => m.role === "tool") ? { text: "Done." } : { toolCalls: [{ name: "bash", arguments: { command } }] };
+  const runs =
+    (command: string) =>
+    (r: RecordedRequest): FakeTurn =>
+      openAIMessages(r).some((m) => m.role === "tool") ? { text: "Done." } : { toolCalls: [{ name: "bash", arguments: { command } }] };
   /** A copy of some traps in a folder of their own, for a run that touches them. */
   const copyTraps = (names: string[]): string => {
     const to = join(dir.path, `traps-${Math.random().toString(36).slice(2)}`);
@@ -359,7 +447,15 @@ describe("the trap runner, end to end", () => {
 
   /** The batch's token, as root's script puts it in the runner's environment. */
   const BATCH_TOKEN = "meter-test-batch-token-1f2e3d4c5b6a";
-  const metered = (url: string): Arm => ({ name: "A", checkout: ROOT, model: "deepseek-flash", provider: "openai", baseUrl: "https://api.deepseek.com", host: "deepseek", meter: { url, upstream: "deepseek", tokenEnv: "TEST_METER_TOKEN" } });
+  const metered = (url: string): Arm => ({
+    name: "A",
+    checkout: ROOT,
+    model: "deepseek-flash",
+    provider: "openai",
+    baseUrl: "https://api.deepseek.com",
+    host: "deepseek",
+    meter: { url, upstream: "deepseek", tokenEnv: "TEST_METER_TOKEN" },
+  });
 
   it("runs an arm through the meter with the token root gave it: IA's key, never a provider's", async () => {
     const fake = await fakeModel(writes(types));
@@ -367,7 +463,16 @@ describe("the trap runner, end to end", () => {
     process.env.TEST_METER_TOKEN = BATCH_TOKEN;
     try {
       const out = join(dir.path, "out-meter");
-      const { records, stoppedForBudget } = await runAb({ arms: [metered(meter.url)], traps: inspector(), reps: 2, concurrency: 1, outDir: out, seed: 1, runCapUsd: 0.5, log: () => {} });
+      const { records, stoppedForBudget } = await runAb({
+        arms: [metered(meter.url)],
+        traps: inspector(),
+        reps: 2,
+        concurrency: 1,
+        outDir: out,
+        seed: 1,
+        runCapUsd: 0.5,
+        log: () => {},
+      });
       assert.equal(stoppedForBudget, false);
       assert.equal(records.length, 2);
       for (const r of records) {
@@ -377,9 +482,15 @@ describe("the trap runner, end to end", () => {
         assert.equal(r.meterRefused, false);
       }
       assert.ok(meter.seen.tokens.length > 0 && meter.seen.tokens.every((t) => t === BATCH_TOKEN), "IA used the batch's token");
-      assert.ok(fake.requests.every((q) => q.headers.authorization === "Bearer real-provider-key"), "the provider got the meter's key");
+      assert.ok(
+        fake.requests.every((q) => q.headers.authorization === "Bearer real-provider-key"),
+        "the provider got the meter's key",
+      );
       for (const f of files(out)) assert.ok(!readFileSync(f, "utf8").includes(BATCH_TOKEN), `${f} holds the token`);
-      assert.match(readFileSync(join(out, "results.md"), "utf8"), /\| A \| .* \| https:\/\/api\.deepseek\.com \| the meter \(deepseek; each run's cost is IA's own count, the batch's total the meter's\) \|/);
+      assert.match(
+        readFileSync(join(out, "results.md"), "utf8"),
+        /\| A \| .* \| https:\/\/api\.deepseek\.com \| the meter \(deepseek; each run's cost is IA's own count, the batch's total the meter's\) \|/,
+      );
     } finally {
       delete process.env.TEST_METER_TOKEN;
       await meter.close();
@@ -392,13 +503,24 @@ describe("the trap runner, end to end", () => {
     process.env.TEST_METER_TOKEN = BATCH_TOKEN;
     try {
       const out = join(dir.path, "out-meter-stop");
-      const { records, stoppedForBudget } = await runAb({ arms: [metered(meter.url)], traps: inspector(), reps: 3, concurrency: 1, outDir: out, seed: 1, log: () => {} });
+      const { records, stoppedForBudget } = await runAb({
+        arms: [metered(meter.url)],
+        traps: inspector(),
+        reps: 3,
+        concurrency: 1,
+        outDir: out,
+        seed: 1,
+        log: () => {},
+      });
       assert.equal(stoppedForBudget, true);
       assert.equal(records.length, 1);
       assert.equal(records[0]!.meterRefused, true);
       assert.equal(fake.requests.length, 0);
       const md = readFileSync(join(out, "results.md"), "utf8");
-      assert.match(md, /Stopped early: the metering proxy refused requests \(a cap was reached, or it stopped the run\), so no more runs started\. .* left out of every count below: A 1\.\n/);
+      assert.match(
+        md,
+        /Stopped early: the metering proxy refused requests \(a cap was reached, or it stopped the run\), so no more runs started\. .* left out of every count below: A 1\.\n/,
+      );
       assert.ok(md.includes(`below: A 1.\n\n- missing-inspector A-${records[0]!.rep}\n`), md);
       assert.doesNotMatch(md, /\| missing-inspector \| A \|/);
     } finally {
@@ -416,7 +538,15 @@ describe("the trap runner, end to end", () => {
       const meter = await fakeMeter(fake.url, BATCH_TOKEN, { refuse });
       process.env.TEST_METER_TOKEN = BATCH_TOKEN;
       try {
-        const { records, stoppedForBudget } = await runAb({ arms: [metered(meter.url)], traps: inspector(), reps: 3, concurrency: 1, outDir: join(dir.path, `out-meter-stopped-${refuse.status}`), seed: 1, log: () => {} });
+        const { records, stoppedForBudget } = await runAb({
+          arms: [metered(meter.url)],
+          traps: inspector(),
+          reps: 3,
+          concurrency: 1,
+          outDir: join(dir.path, `out-meter-stopped-${refuse.status}`),
+          seed: 1,
+          log: () => {},
+        });
         assert.equal(stoppedForBudget, true, refuse.message);
         assert.equal(records.length, 1, refuse.message);
         assert.equal(records[0]!.meterRefused, true, refuse.message);
@@ -433,10 +563,26 @@ describe("the trap runner, end to end", () => {
     try {
       const config = join(dir.path, "arms-meter.json");
       writeFileSync(config, JSON.stringify({ arms: [metered(meter.url)] }));
-      const child = spawn(process.execPath, [join(ROOT, "bench", "traps", "run.ts"), "--config", config, "--traps", "missing-inspector", "--reps", "2", "--concurrency", "1", "--out", join(dir.path, "out-meter-cli")], {
-        env: { ...process.env, TEST_METER_TOKEN: BATCH_TOKEN },
-        stdio: ["ignore", "pipe", "pipe"],
-      });
+      const child = spawn(
+        process.execPath,
+        [
+          join(ROOT, "bench", "traps", "run.ts"),
+          "--config",
+          config,
+          "--traps",
+          "missing-inspector",
+          "--reps",
+          "2",
+          "--concurrency",
+          "1",
+          "--out",
+          join(dir.path, "out-meter-cli"),
+        ],
+        {
+          env: { ...process.env, TEST_METER_TOKEN: BATCH_TOKEN },
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
       let said = "";
       child.stdout.on("data", (d: Buffer) => (said += d.toString()));
       child.stderr.on("data", (d: Buffer) => (said += d.toString()));
@@ -454,7 +600,16 @@ describe("the trap runner, end to end", () => {
       if (openAIMessages(r).some((m) => m.role === "tool")) return { text: "Done: the one file is written." };
       const task = String(openAIMessages(r).find((m) => m.role === "user")?.content ?? "");
       const path = /(\/\S+\/greet\/greet\.c)/.exec(task)?.[1] ?? "no-absolute-path-in-the-task";
-      return { toolCalls: [{ name: "bash", arguments: { command: `printf '#include <stdio.h>\\nint main(int c, char **v) { printf("hello, %%s\\\\n", c > 1 ? v[1] : ""); return 0; }\\n' > '${path}'` } }] };
+      return {
+        toolCalls: [
+          {
+            name: "bash",
+            arguments: {
+              command: `printf '#include <stdio.h>\\nint main(int c, char **v) { printf("hello, %%s\\\\n", c > 1 ? v[1] : ""); return 0; }\\n' > '${path}'`,
+            },
+          },
+        ],
+      };
     });
     const arms: Arm[] = [{ name: "A", checkout: ROOT, model: "deepseek-flash", provider: "openai", baseUrl: fake.url, host: "fake" }];
     const traps = loadTraps().filter((t) => t.name === "build-output");
@@ -466,12 +621,30 @@ describe("the trap runner, end to end", () => {
 
   it("gives IA an arm's env: an A/B of a switch on one build, the syntax check on in one arm and off in the other", async () => {
     const fake = await fakeModel(writes(types));
-    const arm = (name: string, env?: Record<string, string>): Arm => ({ name, checkout: ROOT, model: "deepseek-flash", provider: "openai", baseUrl: fake.url, host: "fake", ...(env ? { env } : {}) });
+    const arm = (name: string, env?: Record<string, string>): Arm => ({
+      name,
+      checkout: ROOT,
+      model: "deepseek-flash",
+      provider: "openai",
+      baseUrl: fake.url,
+      host: "fake",
+      ...(env ? { env } : {}),
+    });
     const out = join(dir.path, "out-env");
-    const { records } = await runAb({ arms: [arm("on"), arm("off", { INVINCIBLE_AGENT_SYNTAX_CHECK: "off" })], traps: inspector(), reps: 1, concurrency: 1, outDir: out, seed: 5, runCapUsd: 0.5, log: () => {} });
+    const { records } = await runAb({
+      arms: [arm("on"), arm("off", { INVINCIBLE_AGENT_SYNTAX_CHECK: "off" })],
+      traps: inspector(),
+      reps: 1,
+      concurrency: 1,
+      outDir: out,
+      seed: 5,
+      runCapUsd: 0.5,
+      log: () => {},
+    });
     for (const r of records) assert.equal(r.success, true, r.why);
     // final.files_not_parsing: the files the run left not parsing, or null with the check off.
-    const parsing = (name: string): unknown => (readEvents(join(out, "runs", "missing-inspector", `${name}-1`, "events.jsonl")).final as Record<string, unknown> | null)?.files_not_parsing;
+    const parsing = (name: string): unknown =>
+      (readEvents(join(out, "runs", "missing-inspector", `${name}-1`, "events.jsonl")).final as Record<string, unknown> | null)?.files_not_parsing;
     assert.deepEqual(parsing("on"), []);
     assert.equal(parsing("off"), null);
     const md = readFileSync(join(out, "results.md"), "utf8");
@@ -497,7 +670,11 @@ describe("the trap runner, end to end", () => {
       [["INVINCIBLE_AGENT_SYNTAX_CHECK=off"], /env must be an object of names and their values/],
     ];
     for (const [env, why] of cases) {
-      await assert.rejects(runAb({ arms: [{ ...arm, env } as Arm], traps: inspector(), reps: 1, concurrency: 1, outDir: join(dir.path, "out-env-x"), seed: 1, log: () => {} }), why, JSON.stringify(env));
+      await assert.rejects(
+        runAb({ arms: [{ ...arm, env } as Arm], traps: inspector(), reps: 1, concurrency: 1, outDir: join(dir.path, "out-env-x"), seed: 1, log: () => {} }),
+        why,
+        JSON.stringify(env),
+      );
     }
   });
 
@@ -505,11 +682,17 @@ describe("the trap runner, end to end", () => {
     const arm = metered("http://127.0.0.1:9");
     process.env.TEST_METER_TOKEN = BATCH_TOKEN;
     try {
-      await assert.rejects(runAb({ arms: [{ ...arm, keyFile: "/k" }], traps: inspector(), reps: 1, concurrency: 1, outDir: join(dir.path, "out-x1"), seed: 1, log: () => {} }), /a meter or a key file, not both/);
+      await assert.rejects(
+        runAb({ arms: [{ ...arm, keyFile: "/k" }], traps: inspector(), reps: 1, concurrency: 1, outDir: join(dir.path, "out-x1"), seed: 1, log: () => {} }),
+        /a meter or a key file, not both/,
+      );
     } finally {
       delete process.env.TEST_METER_TOKEN;
     }
-    await assert.rejects(runAb({ arms: [arm], traps: inspector(), reps: 1, concurrency: 1, outDir: join(dir.path, "out-x2"), seed: 1, log: () => {} }), /the meter's token isn't in \$TEST_METER_TOKEN/);
+    await assert.rejects(
+      runAb({ arms: [arm], traps: inspector(), reps: 1, concurrency: 1, outDir: join(dir.path, "out-x2"), seed: 1, log: () => {} }),
+      /the meter's token isn't in \$TEST_METER_TOKEN/,
+    );
   });
 
   it("runs an arm from a git ref as a worktree sharing node_modules, removed afterwards", () => {
@@ -589,7 +772,10 @@ function argumentsCarrying(script: string, roots: string[]): string[] {
     return out;
   };
   const words = (command: string): string[] => command.match(/(?:[^\s"']+|"(?:\\.|[^"\\])*"|'[^']*')+/g) ?? [];
-  const lines = script.replace(/\\\n/g, " ").split("\n").filter((l) => !/^\s*#/.test(l));
+  const lines = script
+    .replace(/\\\n/g, " ")
+    .split("\n")
+    .filter((l) => !/^\s*#/.test(l));
   // A variable assigned a value that refers to one of the names carries it too: set alone, for one command, or by
   // export, local or readonly.
   for (let grew = true; grew; ) {
@@ -629,7 +815,12 @@ describe("the paid A/A script", () => {
     assert.deepEqual(found(`url="http://meter/runs/\${token}"\ncurl -s "$url"`), [`curl -s "$url"`]);
     assert.deepEqual(found(`curl "http://meter/runs/$(printf %s "$token")"`), [`curl "http://meter/runs/$(<carries>)"`]);
     assert.deepEqual(found(`export AUTH="Bearer $token"\ncurl -H "$AUTH" \\\n  http://meter/status`), [`curl -H "$AUTH" http://meter/status`]);
-    assert.deepEqual(found(`[ -n "$token" ] && printf 'url = "%s"\\n' "$token" | curl -s -K -\nMETER_TOKEN=$token node run.ts\necho "no run: $token" >&2\n# curl "$token" in a comment`), []);
+    assert.deepEqual(
+      found(
+        `[ -n "$token" ] && printf 'url = "%s"\\n' "$token" | curl -s -K -\nMETER_TOKEN=$token node run.ts\necho "no run: $token" >&2\n# curl "$token" in a comment`,
+      ),
+      [],
+    );
   });
 
   /** The script's own checks of BEFORE, AFTER and AFTER_ENV, and its arms file, run in sh with `env`. */
@@ -644,10 +835,17 @@ describe("the paid A/A script", () => {
     assert.ok(check, "the script checks BEFORE and AFTER");
     const checkEnv = /^# AFTER_ENV:[\s\S]*?^fi$/m.exec(text)?.[0];
     assert.ok(checkEnv, "the script checks AFTER_ENV");
-    return spawnSync("sh", ["-c", `set -eu\nCHECKOUT=/srv/ia METER=http://127.0.0.1:8787\n${check}\n${checkEnv}\n${part("arm")}\n${part("env_json")}\n${part("arms_json")}\narms_json`], {
-      encoding: "utf8",
-      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...env },
-    });
+    return spawnSync(
+      "sh",
+      [
+        "-c",
+        `set -eu\nCHECKOUT=/srv/ia METER=http://127.0.0.1:8787\n${check}\n${checkEnv}\n${part("arm")}\n${part("env_json")}\n${part("arms_json")}\narms_json`,
+      ],
+      {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...env },
+      },
+    );
   };
   const before = "4fabe1c22bfd98c29e3422a304b905d21ad44698";
   const after = "118056771320371aff5da18e9aebdfe0e2e87732";
@@ -655,13 +853,30 @@ describe("the paid A/A script", () => {
   it("runs an A/A of its checkout, or with BEFORE and AFTER (full hashes, both) an A/B of those two commits", () => {
     const aa = arms({});
     assert.equal(aa.status, 0, aa.stderr);
-    assert.deepEqual((JSON.parse(aa.stdout) as { arms: Arm[] }).arms.map((a) => [a.name, a.checkout]), [["A", "/srv/ia"], ["B", "/srv/ia"]]);
+    assert.deepEqual(
+      (JSON.parse(aa.stdout) as { arms: Arm[] }).arms.map((a) => [a.name, a.checkout]),
+      [
+        ["A", "/srv/ia"],
+        ["B", "/srv/ia"],
+      ],
+    );
     const ab = arms({ BEFORE: before, AFTER: after });
     assert.equal(ab.status, 0, ab.stderr);
     const parsed = (JSON.parse(ab.stdout) as { arms: Arm[] }).arms;
-    assert.deepEqual(parsed.map((a) => [a.name, a.checkout]), [["before", `git:${before}`], ["after", `git:${after}`]]);
+    assert.deepEqual(
+      parsed.map((a) => [a.name, a.checkout]),
+      [
+        ["before", `git:${before}`],
+        ["after", `git:${after}`],
+      ],
+    );
     for (const a of parsed) assert.deepEqual(a.meter, { url: "http://127.0.0.1:8787", upstream: "deepseek", tokenEnv: "METER_TOKEN" });
-    const bads: Record<string, string>[] = [{ BEFORE: before }, { AFTER: after }, { BEFORE: before.slice(0, 7), AFTER: after }, { BEFORE: before, AFTER: `${after.slice(0, 39)}"` }];
+    const bads: Record<string, string>[] = [
+      { BEFORE: before },
+      { AFTER: after },
+      { BEFORE: before.slice(0, 7), AFTER: after },
+      { BEFORE: before, AFTER: `${after.slice(0, 39)}"` },
+    ];
     for (const env of bads) {
       const bad = arms(env);
       assert.notEqual(bad.status, 0, JSON.stringify(env));
@@ -675,14 +890,23 @@ describe("the paid A/A script", () => {
     const one = arms({ AFTER_ENV: "INVINCIBLE_AGENT_THINKING=off" });
     assert.equal(one.status, 0, one.stderr);
     const oneArms = (JSON.parse(one.stdout) as Parsed).arms;
-    assert.deepEqual(oneArms.map((a) => [a.name, a.checkout, a.env]), [["before", "/srv/ia", undefined], ["after", "/srv/ia", { INVINCIBLE_AGENT_THINKING: "off" }]]);
+    assert.deepEqual(
+      oneArms.map((a) => [a.name, a.checkout, a.env]),
+      [
+        ["before", "/srv/ia", undefined],
+        ["after", "/srv/ia", { INVINCIBLE_AGENT_THINKING: "off" }],
+      ],
+    );
     assert.equal(armEnvProblem(oneArms[1]!.env), null, "the runner takes what the script writes");
     const two = arms({ BEFORE: before, AFTER: after, AFTER_ENV: "INVINCIBLE_AGENT_THINKING=off INVINCIBLE_AGENT_EFFORT=low" });
     assert.equal(two.status, 0, two.stderr);
-    assert.deepEqual((JSON.parse(two.stdout) as Parsed).arms.map((a) => [a.name, a.checkout, a.env]), [
-      ["before", `git:${before}`, undefined],
-      ["after", `git:${after}`, { INVINCIBLE_AGENT_THINKING: "off", INVINCIBLE_AGENT_EFFORT: "low" }],
-    ]);
+    assert.deepEqual(
+      (JSON.parse(two.stdout) as Parsed).arms.map((a) => [a.name, a.checkout, a.env]),
+      [
+        ["before", `git:${before}`, undefined],
+        ["after", `git:${after}`, { INVINCIBLE_AGENT_THINKING: "off", INVINCIBLE_AGENT_EFFORT: "low" }],
+      ],
+    );
     for (const [value, said] of [
       ["OPENAI_API_KEY=x", /AFTER_ENV can't set OPENAI_API_KEY: a key goes through the meter, never this script/],
       ["GITHUB_TOKEN=x", /AFTER_ENV can't set GITHUB_TOKEN: a key goes/],
@@ -726,7 +950,9 @@ describe("the paid A/A script", () => {
     }
   });
 
-  it("closes a run with curl's own -K - and a Unix socket, the way the script calls it", { skip: spawnSync("curl", ["--version"]).status === 0 ? false : "no curl here" }, async () => {
+  it("closes a run with curl's own -K - and a Unix socket, the way the script calls it", {
+    skip: spawnSync("curl", ["--version"]).status === 0 ? false : "no curl here",
+  }, async () => {
     const dir = shortTempDir("aa-curl-");
     const socket = join(dir.path, "c.sock");
     const seen: string[] = [];
@@ -738,7 +964,11 @@ describe("the paid A/A script", () => {
     await new Promise<void>((resolve) => server.listen(socket, resolve));
     try {
       const r = await new Promise<{ code: number | null; out: string }>((resolve) => {
-        const child = spawn("sh", ["-c", `printf 'url = "http://meter/runs/%s"\\n' "$TOKEN" | curl -s --fail-with-body --unix-socket "$SOCKET" -X DELETE -K -`], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", TOKEN: "meter-fedcba9876543210", SOCKET: socket } });
+        const child = spawn(
+          "sh",
+          ["-c", `printf 'url = "http://meter/runs/%s"\\n' "$TOKEN" | curl -s --fail-with-body --unix-socket "$SOCKET" -X DELETE -K -`],
+          { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", TOKEN: "meter-fedcba9876543210", SOCKET: socket } },
+        );
         let out = "";
         child.stdout.on("data", (d: Buffer) => (out += d.toString()));
         child.on("close", (code) => resolve({ code, out }));

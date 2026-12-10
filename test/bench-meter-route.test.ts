@@ -227,8 +227,15 @@ describe("the bench rig's route through the metering proxy", () => {
       }
     }
     // What a neutral name for the proxy would have lost: deepseek-flash's images.
-    const neutral = resolveConfig({ model: "deepseek-flash", provider: "openai", "api-key-env": "MODEL_API_KEY", "base-url": "http://model-proxy:8787/deepseek" }, env);
+    const neutral = resolveConfig(
+      { model: "deepseek-flash", provider: "openai", "api-key-env": "MODEL_API_KEY", "base-url": "http://model-proxy:8787/deepseek" },
+      env,
+    );
     assert.equal(neutral.images, false);
-    assert.equal(resolveConfig({ model: "deepseek-flash", provider: "openai", "api-key-env": "MODEL_API_KEY", "base-url": "http://api.deepseek.com:8787/deepseek" }, env).images, true);
+    assert.equal(
+      resolveConfig({ model: "deepseek-flash", provider: "openai", "api-key-env": "MODEL_API_KEY", "base-url": "http://api.deepseek.com:8787/deepseek" }, env)
+        .images,
+      true,
+    );
   });
 });

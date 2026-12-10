@@ -28,7 +28,13 @@ export async function startHttpMcp(): Promise<HttpMcp> {
       }
       if (body?.method === "initialize") {
         res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "sess-123" });
-        res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { name: "remote" } } }));
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { name: "remote" } },
+          }),
+        );
         return;
       }
       if (req.headers["mcp-session-id"] !== "sess-123" || req.headers["mcp-protocol-version"] !== MCP_PROTOCOL_VERSION) {
@@ -42,7 +48,9 @@ export async function startHttpMcp(): Promise<HttpMcp> {
       if (body.method === "tools/list") {
         // As a stream, with a log notification before the reply.
         res.writeHead(200, { "content-type": "text/event-stream" });
-        res.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", method: "notifications/message", params: { level: "info", data: "listing" } })}\n\n`);
+        res.write(
+          `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", method: "notifications/message", params: { level: "info", data: "listing" } })}\n\n`,
+        );
         res.end(
           `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "echo", description: "Echo text.", inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } }] } })}\n\n`,
         );
@@ -71,7 +79,9 @@ export async function startHttpMcp(): Promise<HttpMcp> {
 }
 
 /** An HTTP server for one test: `handle` gets each request with its JSON body. */
-export async function serve(handle: (req: IncomingMessage, res: ServerResponse, body: Record<string, unknown> | null) => void): Promise<{ url: string; close(): Promise<void> }> {
+export async function serve(
+  handle: (req: IncomingMessage, res: ServerResponse, body: Record<string, unknown> | null) => void,
+): Promise<{ url: string; close(): Promise<void> }> {
   const server = createServer((req, res) => {
     let raw = "";
     req.on("data", (d: Buffer) => (raw += d.toString()));

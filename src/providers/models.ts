@@ -21,7 +21,14 @@ export interface Price {
 }
 
 /** DeepSeek's peak hours, when its prices double (its pricing page, read 2026-12-06; holidays not counted). */
-const DEEPSEEK_PEAK = { multiplier: 2, hoursUtc: [[1, 4], [6, 10]] as const, weekdaysOnly: true };
+const DEEPSEEK_PEAK = {
+  multiplier: 2,
+  hoursUtc: [
+    [1, 4],
+    [6, 10],
+  ] as const,
+  weekdaysOnly: true,
+};
 
 export function inPeak(price: Price, at: Date): boolean {
   const peak = price.peak;
@@ -53,7 +60,12 @@ const claude = (input: number, output: number, cacheRead: number): Price => ({ i
 
 const TABLE: Row[] = [
   { match: /claude-fable-5-2|claude-mythos-5-2/, contextWindow: 1_000_000, maxOutputTokens: 64_000, price: claude(8, 40, 0.2) },
-  { match: /claude-fable-5-1|claude-mythos-5-1|claude-fable-5\b|claude-mythos-5\b/, contextWindow: 1_000_000, maxOutputTokens: 64_000, price: claude(10, 50, 0.25) },
+  {
+    match: /claude-fable-5-1|claude-mythos-5-1|claude-fable-5\b|claude-mythos-5\b/,
+    contextWindow: 1_000_000,
+    maxOutputTokens: 64_000,
+    price: claude(10, 50, 0.25),
+  },
   { match: /claude-opus-5-5/, contextWindow: 1_000_000, maxOutputTokens: 64_000, price: claude(4, 20, 0.2) },
   { match: /claude-opus-5\b|claude-opus-4-[678]/, contextWindow: 1_000_000, maxOutputTokens: 64_000, price: claude(5, 25, 0.5) },
   { match: /claude-sonnet-5-5/, contextWindow: 1_000_000, maxOutputTokens: 64_000, price: claude(2, 10, 0.1) },
@@ -61,11 +73,21 @@ const TABLE: Row[] = [
   { match: /claude-sonnet-4-6/, contextWindow: 1_000_000, maxOutputTokens: 64_000, price: claude(3, 15, 0.3) },
   // Two rate cards, by prompt length (its migration notes): $0.10 / $0.50 up to 100K tokens, $0.50 / $2.50 above;
   // cache reads 0.1x and writes 1.25x the card's input.
-  { match: /claude-haiku-5-5/, contextWindow: 1_000_000, maxOutputTokens: 64_000, price: { ...claude(0.1, 0.5, 0.01), longPrompt: { above: 100_000, price: claude(0.5, 2.5, 0.05) } } },
+  {
+    match: /claude-haiku-5-5/,
+    contextWindow: 1_000_000,
+    maxOutputTokens: 64_000,
+    price: { ...claude(0.1, 0.5, 0.01), longPrompt: { above: 100_000, price: claude(0.5, 2.5, 0.05) } },
+  },
   { match: /claude-haiku-4-5/, contextWindow: 200_000, maxOutputTokens: 64_000, price: claude(1, 5, 0.1) },
   { match: /claude/, contextWindow: 200_000, maxOutputTokens: 32_000 },
   // DeepSeek (its pricing page, read 2026-12-06): off-peak prices, doubled in peak hours; 1M context, 384K output.
-  { match: /deepseek-(?:v4-)?flash/, contextWindow: 1_000_000, maxOutputTokens: 32_000, price: { input: 0.15, output: 0.6, cacheRead: 0.003, peak: DEEPSEEK_PEAK } },
+  {
+    match: /deepseek-(?:v4-)?flash/,
+    contextWindow: 1_000_000,
+    maxOutputTokens: 32_000,
+    price: { input: 0.15, output: 0.6, cacheRead: 0.003, peak: DEEPSEEK_PEAK },
+  },
   { match: /deepseek-v4-pro/, contextWindow: 1_000_000, maxOutputTokens: 32_000, price: { input: 0.66, output: 1.98, cacheRead: 0.022, peak: DEEPSEEK_PEAK } },
   // Older DeepSeek names (V3.x): 128K context; deepseek-chat wrote at most 8K. Their prices are no longer listed.
   { match: /deepseek-chat/, contextWindow: 128_000, maxOutputTokens: 8_192 },

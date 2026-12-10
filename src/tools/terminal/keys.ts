@@ -102,7 +102,5 @@ export function keysToBytes(keys: readonly string[], appCursor: boolean): string
 
 /** Keystrokes in words, for a title: control characters shown as their names. */
 export function describeInput(text: string): string {
-  return text
-    .replace(/\r\n|\n/g, "⏎")
-    .replace(/[\x00-\x1f]/g, (c) => (c === "\x1b" ? "⎋" : `^${String.fromCharCode(c.charCodeAt(0) + 64)}`));
+  return text.replace(/\r\n|\n/g, "⏎").replace(/[\x00-\x1f]/g, (c) => (c === "\x1b" ? "⎋" : `^${String.fromCharCode(c.charCodeAt(0) + 64)}`));
 }

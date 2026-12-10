@@ -203,7 +203,9 @@ function readKey(u: Upstream, name: string): string {
   // systemd may hand a credential over with an ACL for the service's user, which reads as group bits (0440). That is
   // systemd's doing, in a folder only the service sees, so group bits pass there; others' bits never do.
   if (mode & (u.credential ? 0o007 : 0o077)) {
-    throw new Error(`upstream ${name}'s key file can be read by others (mode ${mode.toString(8)}): it must be ${u.credential ? "readable by no one but the service" : "600 or 400"}`);
+    throw new Error(
+      `upstream ${name}'s key file can be read by others (mode ${mode.toString(8)}): it must be ${u.credential ? "readable by no one but the service" : "600 or 400"}`,
+    );
   }
   return loadKey(`upstream ${name}'s key file`, readFileSync(path, "utf8"));
 }
@@ -243,7 +245,12 @@ export function usageCostUsd(u: Usage, price: Price, at: Date): number {
   const prompt = u.input + u.cacheRead + u.write5m + u.write1h;
   const card = price.longPrompt && prompt > price.longPrompt.above ? price.longPrompt.price : price;
   const multiplier = inPeak(price, at) ? price.peak!.multiplier : 1;
-  const cost = u.input * card.input + u.cacheRead * (card.cacheRead ?? card.input) + u.write5m * (card.cacheWrite ?? card.input) + u.write1h * 2 * card.input + u.output * card.output;
+  const cost =
+    u.input * card.input +
+    u.cacheRead * (card.cacheRead ?? card.input) +
+    u.write5m * (card.cacheWrite ?? card.input) +
+    u.write1h * 2 * card.input +
+    u.output * card.output;
   return (cost * multiplier) / 1e6;
 }
 
@@ -336,7 +343,13 @@ export class UsageMeter {
         const all = count(u.cache_creation_input_tokens, 0);
         [write5m, write1h] = this.hourWrites ? [0, all] : [all, 0];
       }
-      this.usage = { input: count(u.input_tokens, prior.input), cacheRead: count(u.cache_read_input_tokens, prior.cacheRead), write5m, write1h, output: count(u.output_tokens, prior.output) };
+      this.usage = {
+        input: count(u.input_tokens, prior.input),
+        cacheRead: count(u.cache_read_input_tokens, prior.cacheRead),
+        write5m,
+        write1h,
+        output: count(u.output_tokens, prior.output),
+      };
       return;
     }
     // OpenAI-style replies may name their tier on any chunk.
@@ -492,7 +505,8 @@ export class Meter {
     this.day = utcDay(this.now());
     if (config.hardened) {
       rootOnly(process.execPath, "node");
-      for (const f of ["proxy.ts", "../../src/providers/models.ts", "../../src/providers/credentials.ts"]) rootOnly(fileURLToPath(new URL(f, import.meta.url)), "the proxy's code");
+      for (const f of ["proxy.ts", "../../src/providers/models.ts", "../../src/providers/credentials.ts"])
+        rootOnly(fileURLToPath(new URL(f, import.meta.url)), "the proxy's code");
       if (!opts.configPath) throw new Error("hardened, the proxy needs the path of its config");
       rootOnly(opts.configPath, "the config");
     }
@@ -595,7 +609,25 @@ export class Meter {
     const today = dayCapUsd === null ? capUsd : Math.min(capUsd, Math.max(0, dayCapUsd - spentToday));
     if (this.committed() + today > this.config.dayCapUsd + 1e-12) return { refused: "the day's cap can't hold that run" };
     const token = `meter-${randomBytes(24).toString("hex")}`;
-    this.runs.set(token, { run: name, token, capUsd, spentUsd: 0, reservedUsd: 0, inFlight: 0, requests: 0, upstreams, open: true, drained: null, active: new Set(), stopped: false, refused: { runCap: 0, dayCap: 0 }, dayCapUsd, day: this.day, daySpentUsd: spentToday, dayReservedUsd: 0 });
+    this.runs.set(token, {
+      run: name,
+      token,
+      capUsd,
+      spentUsd: 0,
+      reservedUsd: 0,
+      inFlight: 0,
+      requests: 0,
+      upstreams,
+      open: true,
+      drained: null,
+      active: new Set(),
+      stopped: false,
+      refused: { runCap: 0, dayCap: 0 },
+      dayCapUsd,
+      day: this.day,
+      daySpentUsd: spentToday,
+      dayReservedUsd: 0,
+    });
     this.ledger({ kind: "open", run: name, usd: capUsd, ...(dayCapUsd === null ? {} : { dayUsd: dayCapUsd, daySpentUsd: spentToday }) });
     return { token };
   }
@@ -773,7 +805,14 @@ export class Meter {
 
       // Reserve the worst case, all in one synchronous step: no request can slip between the check and the reservation.
       const now = this.now();
-      const worst = worstCaseUsd(price, upstream.format, body.length, maxTokens + (upstream.thinkingAllowance ?? 0), now, images * (upstream.imageTokens ?? IMAGE_TOKENS));
+      const worst = worstCaseUsd(
+        price,
+        upstream.format,
+        body.length,
+        maxTokens + (upstream.thinkingAllowance ?? 0),
+        now,
+        images * (upstream.imageTokens ?? IMAGE_TOKENS),
+      );
       this.rollDay(now);
       if (!run.open) return fail(res, "token");
       if (run.stopped) return fail(res, "stopped");
@@ -835,12 +874,33 @@ export class Meter {
     this.spentToday += cost;
     this.monthByUpstream.set(name, (this.monthByUpstream.get(name) ?? 0) + cost);
     this.ledger({ kind: "spend", id: held.id, run: run.run, upstream: name, model: capped(held.model), usd: cost });
-    this.log(this.requestsPath, { run: run.run, upstream: name, host: capped(new URL(upstream.baseUrl).host), model: capped(held.model), status, ...(usage ?? {}), usageKnown: usage !== null, costUsd: cost, reservedUsd: held.worst, ...(nonStandard ? { nonStandard } : {}) });
-    if (upstream.recordUsageShape && meter?.raw && this.shapesLeft-- > 0) this.log(this.shapesPath, { upstream: name, model: capped(held.model), status, usage: numbersIn(meter.raw) });
+    this.log(this.requestsPath, {
+      run: run.run,
+      upstream: name,
+      host: capped(new URL(upstream.baseUrl).host),
+      model: capped(held.model),
+      status,
+      ...(usage ?? {}),
+      usageKnown: usage !== null,
+      costUsd: cost,
+      reservedUsd: held.worst,
+      ...(nonStandard ? { nonStandard } : {}),
+    });
+    if (upstream.recordUsageShape && meter?.raw && this.shapesLeft-- > 0)
+      this.log(this.shapesPath, { upstream: name, model: capped(held.model), status, usage: numbersIn(meter.raw) });
   }
 
   /** Forwards the request and streams the reply back, reading its counts; the proxy's own errors are fixed text. */
-  private async relay(req: IncomingMessage, res: ServerResponse, upstream: Upstream, name: string, body: Buffer, parsed: Record<string, unknown>, abort: AbortController, at: { phase: "body" | "provider" | "reply" }): Promise<Outcome> {
+  private async relay(
+    req: IncomingMessage,
+    res: ServerResponse,
+    upstream: Upstream,
+    name: string,
+    body: Buffer,
+    parsed: Record<string, unknown>,
+    abort: AbortController,
+    at: { phase: "body" | "provider" | "reply" },
+  ): Promise<Outcome> {
     const headers: Record<string, string> = { "content-type": "application/json", accept: String(req.headers.accept ?? "text/event-stream, application/json") };
     if (typeof req.headers["anthropic-version"] === "string") headers["anthropic-version"] = req.headers["anthropic-version"];
     const key = this.keys.get(name)!;
@@ -856,7 +916,13 @@ export class Meter {
     try {
       let reply: Response;
       try {
-        reply = await fetch(`${upstream.baseUrl.replace(/\/+$/, "")}${ALLOWED[upstream.format]}`, { method: "POST", headers, body, redirect: "manual", signal: abort.signal });
+        reply = await fetch(`${upstream.baseUrl.replace(/\/+$/, "")}${ALLOWED[upstream.format]}`, {
+          method: "POST",
+          headers,
+          body,
+          redirect: "manual",
+          signal: abort.signal,
+        });
       } catch {
         fail(res, abort.signal.aborted ? "timeout" : "unreachable");
         return { usage: null, status: abort.signal.aborted ? 504 : 502, meter: null, nonStandard: null };
@@ -926,7 +992,16 @@ export class Meter {
   openRuns(): Record<string, unknown>[] {
     return [...this.runs.values()]
       .filter((r) => r.open)
-      .map((r) => ({ run: r.run, capUsd: r.capUsd, spentUsd: r.spentUsd, reservedUsd: r.reservedUsd, inFlight: r.inFlight, requests: r.requests, stopped: r.stopped, refused: { ...r.refused } }));
+      .map((r) => ({
+        run: r.run,
+        capUsd: r.capUsd,
+        spentUsd: r.spentUsd,
+        reservedUsd: r.reservedUsd,
+        inFlight: r.inFlight,
+        requests: r.requests,
+        stopped: r.stopped,
+        refused: { ...r.refused },
+      }));
   }
 
   /** The control socket (root only): POST /runs {run, capUsd, upstreams?}, DELETE /runs/<token>, GET /runs, GET /status. */

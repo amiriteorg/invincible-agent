@@ -21,11 +21,16 @@ export function renderTerminal(session: PtySession, outcome?: { kind: WaitOutcom
   const parts = [
     `[${session.id} · ${preview(session.command || "interactive shell", 60)} · ${status} · ${session.rows}×${session.cols}, cursor at row ${cursor.row}, col ${cursor.col}${session.screen.alternate ? " · full-screen" : ""}]`,
   ];
-  if (outcome?.kind === "timeout" && outcome.pattern !== undefined) parts.push(`[${outcome.pattern} did not appear within ${formatDuration(outcome.waitedMs)}]`);
+  if (outcome?.kind === "timeout" && outcome.pattern !== undefined)
+    parts.push(`[${outcome.pattern} did not appear within ${formatDuration(outcome.waitedMs)}]`);
   else if (outcome?.kind === "timeout") parts.push(`[the output was still changing after ${formatDuration(outcome.waitedMs)}]`);
   const scrolled = session.takeScrolled();
   if (scrolled.length) {
-    parts.push(`[${scrolled.length} line${scrolled.length === 1 ? "" : "s"} scrolled off the top since you last looked:]`, truncateMiddle(scrolled.join("\n"), 8000).text, "[the screen now:]");
+    parts.push(
+      `[${scrolled.length} line${scrolled.length === 1 ? "" : "s"} scrolled off the top since you last looked:]`,
+      truncateMiddle(scrolled.join("\n"), 8000).text,
+      "[the screen now:]",
+    );
   }
   const screen = session.screen.text();
   parts.push(screen || "(the screen is blank)");
@@ -104,12 +109,25 @@ export const terminalStartTool: Tool = {
   },
   readOnly: false,
   kind: "execute",
-  aliases: ["startterminal", "openterminal", "newterminal", "terminalopen", "pty", "startpty", "interactive", "startinteractive", "tmuxnewsession", "newsession"],
+  aliases: [
+    "startterminal",
+    "openterminal",
+    "newterminal",
+    "terminalopen",
+    "pty",
+    "startpty",
+    "interactive",
+    "startinteractive",
+    "tmuxnewsession",
+    "newsession",
+  ],
   argAliases: { cmd: "command", program: "command", shell: "command", height: "rows", lines: "rows", width: "cols", columns: "cols" },
   title: (args) => `Terminal: ${preview(String(args.command || "interactive shell"), 80)}`,
   async run(args, ctx) {
     if (!ctx.shell.terminals.backend) {
-      return fail("No terminal can be opened here: this system has neither util-linux script, BSD script nor python3's pty module. Use bash, with the program's non-interactive options.");
+      return fail(
+        "No terminal can be opened here: this system has neither util-linux script, BSD script nor python3's pty module. Use bash, with the program's non-interactive options.",
+      );
     }
     const command = typeof args.command === "string" ? args.command : "";
     const masked = ctx.masksSecrets ? writesMaskedSecret(command) : null;
@@ -128,7 +146,11 @@ export const terminalStartTool: Tool = {
     if (danger) ctx.onNotice?.("destructive", destroyedNote(danger, command));
     let session: PtySession;
     try {
-      session = await ctx.shell.terminals.start(command, typeof args.rows === "number" ? args.rows : DEFAULT_ROWS, typeof args.cols === "number" ? args.cols : DEFAULT_COLS);
+      session = await ctx.shell.terminals.start(
+        command,
+        typeof args.rows === "number" ? args.rows : DEFAULT_ROWS,
+        typeof args.cols === "number" ? args.cols : DEFAULT_COLS,
+      );
     } catch (error) {
       return fail(`The terminal could not start: ${(error as Error).message}`);
     }
@@ -152,7 +174,10 @@ export const terminalSendTool: Tool = {
     properties: {
       id: idParam,
       input: { type: "string", description: 'The keystrokes, e.g. "print(6*7)\\n", "<C-c>", "<Esc>:wq<Enter>".' },
-      wait_for: { type: "string", description: "Return as soon as this appears on the screen (a prompt, a word): the text as written, or a regular expression." },
+      wait_for: {
+        type: "string",
+        description: "Return as soon as this appears on the screen (a prompt, a word): the text as written, or a regular expression.",
+      },
       wait_seconds: { type: "number", minimum: 0, maximum: 600, description: "The most to wait for output (default 2, or 30 with wait_for)." },
     },
     required: ["id"],
@@ -209,7 +234,8 @@ export const terminalSendTool: Tool = {
     }
     return out;
   },
-  title: (args) => (typeof args.input === "string" && args.input ? `Type into ${String(args.id)}: ${preview(describeInput(args.input), 80)}` : `Read ${String(args.id)}`),
+  title: (args) =>
+    typeof args.input === "string" && args.input ? `Type into ${String(args.id)}: ${preview(describeInput(args.input), 80)}` : `Read ${String(args.id)}`,
   async run(args, ctx) {
     const session = ctx.shell.terminals.get(String(args.id));
     if (!session) return fail(unknownTerminal(String(args.id), ctx));
@@ -255,7 +281,13 @@ export const terminalSendTool: Tool = {
     const left = secondsLeft(ctx);
     if (left !== null) waitS = Math.max(0, Math.min(waitS, left));
     const started = Date.now();
-    const kind = await session.waitFor({ maxMs: waitS * 1000, settleMs: SETTLE_MS, since, ...(pattern ? { match: waitMatcher(pattern, screenBefore) } : {}), signal: ctx.signal });
+    const kind = await session.waitFor({
+      maxMs: waitS * 1000,
+      settleMs: SETTLE_MS,
+      since,
+      ...(pattern ? { match: waitMatcher(pattern, screenBefore) } : {}),
+      signal: ctx.signal,
+    });
     return ok(renderTerminal(session, { kind, ...(pattern ? { pattern: `/${pattern}/` } : {}), waitedMs: Date.now() - started }));
   },
 };

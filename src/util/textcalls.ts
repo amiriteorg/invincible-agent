@@ -158,7 +158,10 @@ const kimiTokens: Extractor = (text, isTool) => {
   const re = /<\|tool_call_begin\|>\s*([\s\S]*?)\s*<\|tool_call_argument_begin\|>([\s\S]*?)(?:<\|tool_call_end\|>|$)/g;
   const calls: TextToolCall[] = [];
   const rest = text.replace(re, (whole, id: string, args: string) => {
-    const name = id.replace(/^functions\./, "").replace(/:\d+$/, "").trim();
+    const name = id
+      .replace(/^functions\./, "")
+      .replace(/:\d+$/, "")
+      .trim();
     if (!isTool(name)) return whole;
     calls.push({ name, arguments: args.trim() });
     return "";
