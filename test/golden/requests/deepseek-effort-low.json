@@ -1,0 +1,141 @@
+{
+ "body": {
+  "max_tokens": 32000,
+  "messages": [
+   {
+    "content": "sha256:d5386aebf9a00fb7",
+    "role": "system"
+   },
+   {
+    "content": "Say done.",
+    "role": "user"
+   }
+  ],
+  "model": "deepseek-flash",
+  "reasoning_effort": "low",
+  "stream": true,
+  "stream_options": {
+   "include_usage": true
+  },
+  "tools": [
+   {
+    "function": {
+     "description": "sha256:f1485b840121830e",
+     "name": "bash",
+     "parameters": "sha256:cc3bacf1e402061c"
+    },
+    "type": "function"
+   },
+   {
+    "function": {
+     "description": "sha256:6fa47873453fafbf",
+     "name": "read",
+     "parameters": "sha256:1d6e78ef213f2415"
+    },
+    "type": "function"
+   },
+   {
+    "function": {
+     "description": "sha256:83de118af48fb6dd",
+     "name": "edit",
+     "parameters": "sha256:b49ad6551f853e14"
+    },
+    "type": "function"
+   },
+   {
+    "function": {
+     "description": "sha256:ff7931f14998400f",
+     "name": "apply_patch",
+     "parameters": "sha256:1e91ade6fb5f82a6"
+    },
+    "type": "function"
+   },
+   {
+    "function": {
+     "description": "sha256:91f53960756b6abf",
+     "name": "write",
+     "parameters": "sha256:8ef162961b923820"
+    },
+    "type": "function"
+   },
+   {
+    "function": {
+     "description": "sha256:82dc99c3d2d8b642",
+     "name": "glob",
+     "parameters": "sha256:bae27838b6beeb38"
+    },
+    "type": "function"
+   },
+   {
+    "function": {
+     "description": "sha256:2e095a307a2654de",
+     "name": "grep",
+     "parameters": "sha256:ca889c7d9f10ee1f"
+    },
+    "type": "function"
+   },
+   {
+    "function": {
+     "description": "sha256:e2ea46f0b269ee98",
+     "name": "plan",
+     "parameters": "sha256:c01ead4a71470887"
+    },
+    "type": "function"
+   },
+   {
+    "function": {
+     "description": "sha256:5d4fa489c08d380c",
+     "name": "bash_output",
+     "parameters": "sha256:970fa53b19f4fb0d"
+    },
+    "type": "function"
+   },
+   {
+    "function": {
+     "description": "sha256:d0fcab29bab72567",
+     "name": "bash_kill",
+     "parameters": "sha256:9e3eca34642327bd"
+    },
+    "type": "function"
+   },
+   {
+    "function": {
+     "description": "sha256:c3da5cdb656fa2b0",
+     "name": "verify",
+     "parameters": "sha256:7297cdbb11acabd7"
+    },
+    "type": "function"
+   },
+   {
+    "function": {
+     "description": "sha256:7ef059158cab63ec",
+     "name": "terminal_start",
+     "parameters": "sha256:4fa83a5debe6512a"
+    },
+    "type": "function"
+   },
+   {
+    "function": {
+     "description": "sha256:82f6e4c94bac8bce",
+     "name": "terminal_send",
+     "parameters": "sha256:d5af774ea4904ffc"
+    },
+    "type": "function"
+   },
+   {
+    "function": {
+     "description": "sha256:387479c84afce642",
+     "name": "terminal_close",
+     "parameters": "sha256:624de1ab6c4ac809"
+    },
+    "type": "function"
+   }
+  ]
+ },
+ "headers": {
+  "accept": "text/event-stream, application/json",
+  "authorization": "<key>",
+  "content-type": "application/json"
+ },
+ "path": "/v1/chat/completions"
+}

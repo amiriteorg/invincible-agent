@@ -627,7 +627,7 @@ describe("the metering proxy", () => {
   });
 
   /** IA's own first request for a family (test/golden/requests), the request the proxy must take as it is. */
-  const golden = (name: "anthropic" | "deepseek" | "deepseek-thinking-off" | "gemini"): Record<string, unknown> =>
+  const golden = (name: "anthropic" | "deepseek" | "deepseek-thinking-off" | "deepseek-effort-low" | "gemini"): Record<string, unknown> =>
     (JSON.parse(readFileSync(join(ROOT, "test", "golden", "requests", `${name}.json`), "utf8")) as { body: Record<string, unknown> }).body;
   const anthUp = (url: string, model = "claude-haiku-5-5"): Upstream => ({
     baseUrl: url,
@@ -653,8 +653,8 @@ describe("the metering proxy", () => {
   it("N2: takes IA's own requests as they are, and its allow lists are exactly their top-level fields", async () => {
     const { BODY_FIELDS } = (await import("../bench/meter/proxy.ts")) as { BODY_FIELDS?: Record<string, readonly string[]> };
     assert.ok(BODY_FIELDS, "the proxy has allow lists");
-    // Chat Completions: the fields of every golden request in that format, DeepSeek's thinking switch among them.
-    const openai = ["deepseek", "deepseek-thinking-off", "gemini"] as const;
+    // Chat Completions: the fields of every golden request in that format, DeepSeek's thinking switch and effort among them.
+    const openai = ["deepseek", "deepseek-thinking-off", "deepseek-effort-low", "gemini"] as const;
     assert.deepEqual([...BODY_FIELDS.openai!].sort(), [...new Set(openai.flatMap((name) => Object.keys(golden(name))))].sort());
     assert.deepEqual([...BODY_FIELDS.anthropic!].sort(), Object.keys(golden("anthropic")).sort());
     const { NESTED_FIELDS } = (await import("../bench/meter/proxy.ts")) as { NESTED_FIELDS?: Record<string, readonly string[]> };
@@ -669,7 +669,7 @@ describe("the metering proxy", () => {
       Object.fromEntries(Object.entries(nested).map(([k, v]) => [k, [...v].sort()])),
       "nested keys: exactly the goldens'",
     );
-    const up = await fake("openai", turns(4));
+    const up = await fake("openai", turns(5));
     const upA = await fake("anthropic", turns(2));
     const m = await startMeter(
       "g",
@@ -680,6 +680,7 @@ describe("the metering proxy", () => {
     for (const [route, family, headers] of [
       ["deep/chat/completions", "deepseek", { authorization: `Bearer ${token}` }],
       ["deep/chat/completions", "deepseek-thinking-off", { authorization: `Bearer ${token}` }],
+      ["deep/chat/completions", "deepseek-effort-low", { authorization: `Bearer ${token}` }],
       ["gem/chat/completions", "gemini", { authorization: `Bearer ${token}` }],
       ["anth/v1/messages", "anthropic", { "x-api-key": token, "anthropic-version": "2023-06-01" }],
     ] as const) {
@@ -690,6 +691,11 @@ describe("the metering proxy", () => {
       up.requests.map((r) => (r.body as { thinking?: unknown }).thinking).filter(Boolean),
       [{ type: "disabled" }],
       "the switch reaches DeepSeek as IA sent it",
+    );
+    assert.deepEqual(
+      up.requests.map((r) => (r.body as { reasoning_effort?: unknown }).reasoning_effort).filter(Boolean),
+      ["low"],
+      "the effort reaches DeepSeek as IA sent it",
     );
   });
 

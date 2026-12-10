@@ -35,15 +35,20 @@ it holds the spend caps for every paid run.
   - **The fields:** exactly the fields of IA's own requests, which carry each family's normal settings
     (`test/golden/requests`; `BODY_FIELDS`, and `NESTED_FIELDS` for the keys inside object fields).
     - OpenAI-style: `model`, `messages`, `stream`, `stream_options` (`include_usage` only), `tools`, `max_tokens`,
-      `thinking` (`type` only).
+      `thinking` (`type` only), `reasoning_effort`.
     - Anthropic: `model`, `max_tokens`, `stream`, `system`, `messages`, `tools`, `output_config` (`effort` only).
 
     Any other field is refused by name, dotted when nested (`output_config.task_budget`). That covers `speed` (fast
     mode, twice the price), `n` above 1, `service_tier`, `inference_geo`, `fallbacks`, `context_management` and
-    top-level `cache_control`. IA's optional `temperature` and `reasoning_effort`, which it sends only when its flags
-    say so, are refused too, until the golden requests carry them. `thinking` is carried by one: DeepSeek's switch
-    (`INVINCIBLE_AGENT_THINKING`, `deepseek-thinking-off.json`), whose `enabled` is Flash's default and whose
-    `disabled` only shortens the reply, so neither raises the worst case.
+    top-level `cache_control`. IA's optional `temperature`, which it sends only when its flags say so, is refused
+    too, until a golden request carries it. Two such fields are carried:
+    - `thinking`, DeepSeek's switch (`INVINCIBLE_AGENT_THINKING`, `deepseek-thinking-off.json`): its `enabled` is
+      Flash's default, and its `disabled` only shortens the reply.
+    - `reasoning_effort`, DeepSeek's effort (`INVINCIBLE_AGENT_EFFORT`, `deepseek-effort-low.json`): `none`, `low`,
+      `high` (the default) or `max`, by DeepSeek's API reference.
+
+    Neither raises the worst case: every request must carry `max_tokens`, which bounds DeepSeek's reply with its
+    reasoning, as its API reference has it.
   - **No beta headers** (`anthropic-beta`): each can switch on a feature the worst case doesn't cover. Only
     `anthropic-version` is passed on.
   - **Inline content only:** the block and part types IA sends, with images in base64 (Anthropic) or as `data:` URLs
