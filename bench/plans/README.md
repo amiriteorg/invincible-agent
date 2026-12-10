@@ -115,9 +115,14 @@ Docker, Harbor and control socket.
 does, it becomes DeepSeek's setting in IA's profile (`src/providers/profiles.ts`).
 
 **The prior result: thinking off is closed.** The traps A/B of 9 Dec, `INVINCIBLE_AGENT_THINKING=off` against the
-default, lost successes: 48/51 fell to 43/51 by its saved report (44/51 in that day's read-out), at about 20% less
-cost. It was rejected, and this plan doesn't test it again. The rule below stops that result at its first step
-(`bench/tests/test_effort_rule.py` runs it on the saved runs).
+default, lost successes: 48/51 fell to 44/51 in that day's read-out, at about 20% less cost. Its saved report counts
+43/51 (`/home/invbuild/ab-thinking-20261209/run/results.md` on the rig host). It was rejected, and this plan doesn't
+test it again. The rule below stops that result at its first step (`bench/tests/test_effort_rule.py` runs it on the
+saved runs).
+
+**Fixed before any run.** The rule below, `bench/plans/effort_rule.py` with its constants, was fixed in
+a740d7da4f04930fd263b3521269714d68cabc61 (#133) on 10 Dec 2026, before any effort-low run. A change after a run is a
+new rule, with its own commit and date.
 
 **Why this lever.** IA's TB2 development runs (6–9 Dec), read from each trial's usage events (development tasks only):
 - **Reasoning is about 55% of what IA spends on deepseek-flash:** 45–52% of the dollars as output (66–70% of the
