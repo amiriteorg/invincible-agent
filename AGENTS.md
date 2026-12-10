@@ -27,8 +27,8 @@ its work. It is published to npm as `invincible-agent`. The repo holds:
 - **One test file:** `node --test test/<name>.test.ts`. Add `--test-name-pattern "<text>"` for one test.
 - **The packed artifact:** `npm run test:packed`, after `npm run build`. It packs, installs as a user would, and runs
   the installed bin.
-- **The bench's Python tests:** `python -I bench/run_tests.py`, or `python -m unittest discover -s bench/tests`. Without
-  Harbor, many skip, and the runner says which.
+- **The bench's Python tests:** `python3 -I bench/run_tests.py`, or `python3 -m unittest discover -s bench/tests`.
+  Without Harbor, many skip, and the runner says which.
 - **Golden requests:** `UPDATE_GOLDEN=1 node --test test/golden-requests.test.ts` rewrites `test/golden/requests/` after
   a deliberate change to what a model is sent.
 
