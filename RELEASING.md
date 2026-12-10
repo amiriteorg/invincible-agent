@@ -23,6 +23,8 @@ commit it was built from.
    - **It checks** that the tag is `v` + `package.json`'s version, and that its commit is on `main`.
    - **Then it builds:** it installs, typechecks, builds and tests.
    - **Then it publishes,** with `npm publish --provenance --access public`. `prepublishOnly` builds and tests once more.
+   - **Then it keeps an SBOM** of what it published (CycloneDX, the runtime dependencies as the lockfile pins them): the
+     run's artifact `sbom-v1.2.3`, kept 90 days.
 
 **A tag that fails publishes nothing.** Delete it (`git push origin :refs/tags/v1.2.3`, then `git tag -d v1.2.3`), fix
 the cause, and tag again.

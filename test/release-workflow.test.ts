@@ -152,4 +152,23 @@ describe("the release workflow", () => {
       dir.cleanup();
     }
   });
+
+  it("makes an SBOM of what it publishes and keeps it with the run, failing if there is none", () => {
+    const all = steps(lines());
+    const publish = all.findIndex((s) => s.some((l) => /^\s*(?:- )?run:\s*npm publish --provenance --access public$/.test(l)));
+    // The runtime dependencies as package-lock.json pins them, in CycloneDX, written to a file.
+    const sbom = all.findIndex((s) => s.some((l) => /^\s*(?:- )?run:\s*npm sbom\b/.test(l)));
+    assert.ok(sbom >= 0, "a step runs npm sbom");
+    const command = all[sbom]!.find((l) => /npm sbom/.test(l))!;
+    for (const flag of ["--package-lock-only", "--omit dev", "--sbom-format cyclonedx"]) assert.ok(command.includes(flag), `npm sbom ${flag}`);
+    const file = /> *(\S+)\s*$/.exec(command)?.[1];
+    assert.ok(file, `npm sbom writes a file: ${command}`);
+    // That file, kept with the run, and the step fails if it isn't there.
+    const upload = all.findIndex((s) => s.some((l) => /uses:\s*actions\/upload-artifact@/.test(l)));
+    assert.ok(upload >= 0, "an upload-artifact step");
+    const withs = all[upload]!.map((l) => l.trim());
+    assert.ok(withs.includes(`path: ${file}`), `it uploads ${file}: ${withs.join(" | ")}`);
+    assert.ok(withs.includes("if-no-files-found: error"), "a missing SBOM fails the step");
+    assert.ok(publish >= 0 && publish < sbom && sbom < upload, "after the publish, the SBOM, then its upload");
+  });
 });
