@@ -56,7 +56,10 @@ describe("the release workflow", () => {
   it("asks for contents: read and id-token: write, and no other permission", () => {
     const ls = lines();
     const at = ls.flatMap((l, i) => (/^\s*permissions:/.test(l) ? [i] : []));
-    assert.ok(at.some((i) => indent(ls[i]!) === 0), "a top-level permissions block: without one, the token has the repository's default permissions");
+    assert.ok(
+      at.some((i) => indent(ls[i]!) === 0),
+      "a top-level permissions block: without one, the token has the repository's default permissions",
+    );
     const granted = new Set<string>();
     for (const i of at) {
       const inline = ls[i]!.replace(/^\s*permissions:\s*/, "");
@@ -75,17 +78,29 @@ describe("the release workflow", () => {
     });
     assert.ok(uses.length >= 2, `${uses.length} actions found`);
     // owner/repo[/path]@<40 hex>: not a tag or a branch, which can be moved, nor a local or docker action.
-    assert.deepEqual(uses.filter((u) => !/^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/.test(u)), []);
+    assert.deepEqual(
+      uses.filter((u) => !/^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/.test(u)),
+      [],
+    );
   });
 
   it("runs only on a pushed version tag, in the npm environment, keeping no git credentials", () => {
     const ls = lines();
     const on = ls.findIndex((l) => /^on:\s*$/.test(l));
     assert.ok(on >= 0, "a top-level on:");
-    assert.deepEqual(block(ls, on).map((l) => l.trim()), ["push:", 'tags: ["v*.*.*"]']);
-    assert.ok(ls.some((l) => /^\s+environment:\s*npm$/.test(l)), "the job runs in the environment npm");
+    assert.deepEqual(
+      block(ls, on).map((l) => l.trim()),
+      ["push:", 'tags: ["v*.*.*"]'],
+    );
+    assert.ok(
+      ls.some((l) => /^\s+environment:\s*npm$/.test(l)),
+      "the job runs in the environment npm",
+    );
     const checkout = steps(lines()).find((s) => s.some((l) => /uses:\s*actions\/checkout@/.test(l)));
-    assert.ok(checkout?.some((l) => /^\s*persist-credentials:\s*false$/.test(l)), "checkout keeps no credentials");
+    assert.ok(
+      checkout?.some((l) => /^\s*persist-credentials:\s*false$/.test(l)),
+      "checkout keeps no credentials",
+    );
   });
 
   it("publishes only a tag that is v + package.json's version, on a commit on main, checked before it publishes", () => {
@@ -101,7 +116,15 @@ describe("the release workflow", () => {
     // The check, run as Actions runs it, in a repository of its own whose package.json is at 1.2.3.
     const dir = tempDir("release-check-");
     try {
-      const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(dir.path, "none"), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
+      const env = {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: join(dir.path, "none"),
+        GIT_AUTHOR_NAME: "t",
+        GIT_AUTHOR_EMAIL: "t@example.invalid",
+        GIT_COMMITTER_NAME: "t",
+        GIT_COMMITTER_EMAIL: "t@example.invalid",
+      };
       const repo = join(dir.path, "repo");
       const git = (...args: string[]): string => execFileSync("git", args, { cwd: repo, env, encoding: "utf8" });
       execFileSync("git", ["init", "-q", "-b", "main", repo], { env });
@@ -110,7 +133,8 @@ describe("the release workflow", () => {
       git("commit", "-q", "-m", "release 1.2.3");
       git("update-ref", "refs/remotes/origin/main", "HEAD");
       writeFileSync(join(dir.path, "check.sh"), text!);
-      const run = (tag: string) => spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", join(dir.path, "check.sh")], { cwd: repo, env: { ...env, TAG: tag }, encoding: "utf8" });
+      const run = (tag: string) =>
+        spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", join(dir.path, "check.sh")], { cwd: repo, env: { ...env, TAG: tag }, encoding: "utf8" });
 
       assert.equal(run("v1.2.3").status, 0, "v + the version, on main: it publishes");
       for (const tag of ["v1.2.4", "1.2.3", "v1.2.3-rc.1", "v1.2.30"]) {

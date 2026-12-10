@@ -28,7 +28,15 @@ const machineFree = (prompt: string): string =>
 
 /** Objects with their keys sorted, so a golden file's order is stable. */
 const sorted = (v: unknown): unknown =>
-  Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)).map(([k, x]) => [k, sorted(x)])) : v;
+  Array.isArray(v)
+    ? v.map(sorted)
+    : v && typeof v === "object"
+      ? Object.fromEntries(
+          Object.entries(v as Record<string, unknown>)
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([k, x]) => [k, sorted(x)]),
+        )
+      : v;
 
 function pinned(r: RecordedRequest): unknown {
   const body = structuredClone(r.body) as Record<string, unknown>;
@@ -72,9 +80,16 @@ describe("the first request for each family", () => {
     it(`${name} (${c.model}): as the golden file pins it`, async () => {
       const fake = await startFakeModel(c.style, [{ text: "Done." }, { text: "Done." }]);
       fakes.push(fake);
-      const run = await runCli(["-p", "Say done.", "--cwd", dir.path, "--provider", c.style, "--base-url", fake.url, "--model", c.model, "--api-key-env", "FAKE_KEY", "--json"], { env: testEnv({ FAKE_KEY: "k", ...c.env }) });
+      const run = await runCli(
+        ["-p", "Say done.", "--cwd", dir.path, "--provider", c.style, "--base-url", fake.url, "--model", c.model, "--api-key-env", "FAKE_KEY", "--json"],
+        { env: testEnv({ FAKE_KEY: "k", ...c.env }) },
+      );
       expectExit(run, 0, fake);
-      const start = run.stdout.split("\n").filter((l) => l.startsWith("{")).map((l) => JSON.parse(l) as { type: string; family?: string }).find((e) => e.type === "start");
+      const start = run.stdout
+        .split("\n")
+        .filter((l) => l.startsWith("{"))
+        .map((l) => JSON.parse(l) as { type: string; family?: string })
+        .find((e) => e.type === "start");
       assert.equal(start?.family, c.family, "the run names the family whose profile it uses");
       const got = `${JSON.stringify(pinned(fake.requests[0]!), null, 1)}\n`;
       const file = join(GOLDEN, `${name}.json`);

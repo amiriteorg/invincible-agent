@@ -41,7 +41,11 @@ const JSONC = /(^|\/)(tsconfig|jsconfig)([.-][^/]*)?\.json$|(^|\/)\.vscode\/[^/]
 /** What a file's first line names to run it with: "bash" for "#!/usr/bin/env -S bash -e". */
 function interpreter(text: string): string | null {
   if (!text.startsWith("#!")) return null;
-  const words = text.slice(2, text.indexOf("\n") === -1 ? undefined : text.indexOf("\n")).trim().split(/\s+/).map((w) => basename(w));
+  const words = text
+    .slice(2, text.indexOf("\n") === -1 ? undefined : text.indexOf("\n"))
+    .trim()
+    .split(/\s+/)
+    .map((w) => basename(w));
   if (words[0] === "env") words.shift();
   return words.find((w) => w !== "" && !w.startsWith("-") && !w.includes("=")) ?? null;
 }
@@ -155,7 +159,13 @@ const python: Checker = {
     }
     if (r.code === 0) return null;
     const line = out.line ?? undefined;
-    return { checker: `python3 ${out.version ?? ""}`.trim(), line, column: out.column ?? undefined, message: out.message ?? "invalid syntax", text: lineOf(text, line) };
+    return {
+      checker: `python3 ${out.version ?? ""}`.trim(),
+      line,
+      column: out.column ?? undefined,
+      message: out.message ?? "invalid syntax",
+      text: lineOf(text, line),
+    };
   },
 };
 
@@ -183,7 +193,8 @@ const json: Checker = {
 };
 
 /** What Node says of ES module syntax read as a script: such a file is a module, and is read again as one. */
-const MODULE_ONLY = /Cannot use import statement outside a module|Unexpected token 'export'|await is only valid in async functions and the top level bodies of modules|Cannot use 'import\.meta' outside a module/;
+const MODULE_ONLY =
+  /Cannot use import statement outside a module|Unexpected token 'export'|await is only valid in async functions and the top level bodies of modules|Cannot use 'import\.meta' outside a module/;
 
 async function nodeCheck(text: string, type: "module" | "commonjs", ctx: ToolContext): Promise<Outcome> {
   const r = await run(process.execPath, [`--input-type=${type}`, "--check"], text, ctx);

@@ -42,7 +42,8 @@ export const CONTEXT_OVERFLOW =
   /context[ _-]?(?:length|window|limit)|maximum context|too many (?:input )?tokens|prompt is too long|input is too long|reduce the length|context_length_exceeded|too long for the model|exceeds the model'?s (?:maximum|context)|input tokens exceed|request too large/i;
 
 /** A refusal that says the prompt is too long for the model (and not that max_tokens is too high). */
-export const isContextOverflow = (message: string): boolean => CONTEXT_OVERFLOW.test(message) && !/max_tokens|max_completion_tokens|max_output_tokens/i.test(message);
+export const isContextOverflow = (message: string): boolean =>
+  CONTEXT_OVERFLOW.test(message) && !/max_tokens|max_completion_tokens|max_output_tokens/i.test(message);
 
 function classify(status: number): ErrorKind {
   if (status === 429) return "rate_limit";
@@ -108,7 +109,9 @@ export async function postStream(url: string, options: PostOptions, onEvent: (ev
     }, options.idleTimeoutMs);
   };
   const stalled = (where: string): ProviderError =>
-    new ProviderError("timeout", `The model's response stalled: nothing arrived for ${Math.round(options.idleTimeoutMs / 1000)} s ${where}.`, { retryable: true });
+    new ProviderError("timeout", `The model's response stalled: nothing arrived for ${Math.round(options.idleTimeoutMs / 1000)} s ${where}.`, {
+      retryable: true,
+    });
   const cancelled = (): ProviderError => new ProviderError("cancelled", "Cancelled.", { retryable: false });
   arm();
   try {

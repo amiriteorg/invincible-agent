@@ -150,7 +150,7 @@ describe("terminal tools", { skip: noPty }, () => {
   it("has the size asked for, and starts in bash's directory with its variables", async () => {
     mkdirSync(join(dir.path, "sub"), { recursive: true });
     await call("bash", { command: "cd sub && export GREETING=hello-from-bash" });
-    const { result } = await start({ command: "stty size; pwd; echo \"$GREETING $TERM\"; [ -t 0 ] && echo is-a-tty; sleep 0.2", rows: 20, cols: 200 });
+    const { result } = await start({ command: 'stty size; pwd; echo "$GREETING $TERM"; [ -t 0 ] && echo is-a-tty; sleep 0.2', rows: 20, cols: 200 });
     assert.match(result.content, new RegExp(`^20 200\\n${join(dir.path, "sub").replace(/[/.]/g, "\\$&")}\\nhello-from-bash xterm-256color\\nis-a-tty$`, "m"));
     await call("bash", { command: "cd .." });
   });
@@ -200,7 +200,7 @@ describe("terminal tools", { skip: noPty }, () => {
     assert.doesNotMatch(r.content, /did not appear/);
     assert.match(r.content, /^token-123$/m);
     // (yes/no/[fingerprint])? is not a valid-looking regular expression for what it means, but it is on the screen.
-    const q = await call("terminal_send", { id, input: "echo 'Continue (yes/no/[fingerprint])?'\n", wait_for: "(yes/no/[fingerprint])?" , wait_seconds: 5 });
+    const q = await call("terminal_send", { id, input: "echo 'Continue (yes/no/[fingerprint])?'\n", wait_for: "(yes/no/[fingerprint])?", wait_seconds: 5 });
     assert.doesNotMatch(q.content, /did not appear/);
     await call("terminal_close", { id });
   });
@@ -209,7 +209,7 @@ describe("terminal tools", { skip: noPty }, () => {
     const { id } = await start({ command: "bash --norc --noprofile", rows: 10, cols: 40 });
     const out = await call("terminal_send", { id, input: "for i in $(seq 1 30); do echo line-$i; done\n", wait_for: "line-30" });
     assert.match(out.content, /\[\d+ lines scrolled off the top since you last looked:\]\n(?:.*\n)*line-1\n/);
-    assert.match(out.content, /\[the screen now:\][^]*line-30/);
+    assert.match(out.content, /\[the screen now:\][\s\S]*line-30/);
     await call("terminal_close", { id });
   });
 

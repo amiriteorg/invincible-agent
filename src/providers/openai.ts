@@ -9,7 +9,16 @@ import type { ToolSpec } from "../tools/registry.ts";
 import { adaptiveCall, joinUrl, mapFinish, tokenCount, withKeyRetry, type Adaptable, type ProviderConfig } from "./common.ts";
 import { isContextOverflow, postStream, redact } from "./http.ts";
 import { openAIReasoning } from "./reasoning.ts";
-import { ProviderError, type ChatMessage, type ModelRequest, type ModelResponse, type Provider, type StreamHandlers, type Usage, type ImageBlock } from "./types.ts";
+import {
+  ProviderError,
+  type ChatMessage,
+  type ModelRequest,
+  type ModelResponse,
+  type Provider,
+  type StreamHandlers,
+  type Usage,
+  type ImageBlock,
+} from "./types.ts";
 
 type ContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
 type OpenAIMessage =
@@ -44,12 +53,9 @@ export function toOpenAIMessages(system: string, messages: readonly ChatMessage[
     else if (m.role === "tool") {
       const text = m.content || "(no output)";
       // Images go in the tool message itself, as parts after its text (DeepSeek and OpenAI take them there).
-      const content = m.images?.length
-        ? [{ type: "text" as const, text }, ...m.images.map(imagePart)]
-        : text;
+      const content = m.images?.length ? [{ type: "text" as const, text }, ...m.images.map(imagePart)] : text;
       out.push({ role: "tool", tool_call_id: m.toolCallId, content });
-    }
-    else {
+    } else {
       const calls = m.toolCalls ?? [];
       const reasoning = replayedReasoning(m);
       out.push({
@@ -61,7 +67,12 @@ export function toOpenAIMessages(system: string, messages: readonly ChatMessage[
           ? {
               tool_calls: calls.map((c) => {
                 const { function: inFunction, ...beside } = c.extra ?? {};
-                return { ...beside, id: c.id, type: "function" as const, function: { ...(isObject(inFunction) ? inFunction : {}), name: c.name, arguments: c.arguments } };
+                return {
+                  ...beside,
+                  id: c.id,
+                  type: "function" as const,
+                  function: { ...(isObject(inFunction) ? inFunction : {}), name: c.name, arguments: c.arguments },
+                };
               }),
             }
           : {}),
@@ -97,7 +108,8 @@ function textOf(content: unknown): string {
   if (!Array.isArray(content)) return "";
   let out = "";
   for (const part of content) {
-    if (part && typeof part === "object" && (part as { type?: unknown }).type === "text" && typeof (part as { text?: unknown }).text === "string") out += (part as { text: string }).text;
+    if (part && typeof part === "object" && (part as { type?: unknown }).type === "text" && typeof (part as { text?: unknown }).text === "string")
+      out += (part as { text: string }).text;
   }
   return out;
 }
@@ -162,7 +174,11 @@ export class OpenAIProvider implements Provider {
       messages: toOpenAIMessages(request.system, request.messages),
       stream: true,
       ...(this.state.streamOptions ? { stream_options: { include_usage: true } } : {}),
-      ...(request.tools.length ? { tools: request.tools.map((t: ToolSpec) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } })) } : {}),
+      ...(request.tools.length
+        ? {
+            tools: request.tools.map((t: ToolSpec) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } })),
+          }
+        : {}),
       max_tokens: maxTokens,
       ...(this.state.temperature !== undefined ? { temperature: this.state.temperature } : {}),
       ...(this.config.reasoning ? openAIReasoning(this.config.reasoning) : {}),
@@ -246,7 +262,8 @@ export class OpenAIProvider implements Provider {
       const code = Number(e.code ?? e.status);
       const message = redact(String(e.message ?? JSON.stringify(raw)), secrets);
       if (code === 429 || /rate.?limit|too many requests/i.test(message)) return new ProviderError("rate_limit", `Stream error: ${message}`);
-      if (isContextOverflow(message)) return new ProviderError("context_overflow", `Stream error: ${message}`, { body: message, ...(code ? { status: code } : {}) });
+      if (isContextOverflow(message))
+        return new ProviderError("context_overflow", `Stream error: ${message}`, { body: message, ...(code ? { status: code } : {}) });
       if (code >= 400 && code < 500 && code !== 408) return new ProviderError("bad_request", `Stream error: ${message}`, { status: code, body: message });
       return new ProviderError("server", `Stream error: ${message}`);
     };
@@ -287,7 +304,10 @@ export class OpenAIProvider implements Provider {
       done = true;
     }
     if (finish === null && !done) {
-      throw new ProviderError("stream", `The response stopped before it was finished (no finish reason, ${text.length} characters of text, ${slots.length} tool calls).`);
+      throw new ProviderError(
+        "stream",
+        `The response stopped before it was finished (no finish reason, ${text.length} characters of text, ${slots.length} tool calls).`,
+      );
     }
     const toolCalls = slots
       .filter((s) => s.name || s.args || s.object)

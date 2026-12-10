@@ -28,7 +28,12 @@ export function ripgrep(): string | null {
   return rgPath;
 }
 
-function runRg(args: string[], cwd: string, signal: AbortSignal, timeoutMs = 30_000): Promise<{ code: number | null; stdout: string; stderr: string; cut: boolean }> {
+function runRg(
+  args: string[],
+  cwd: string,
+  signal: AbortSignal,
+  timeoutMs = 30_000,
+): Promise<{ code: number | null; stdout: string; stderr: string; cut: boolean }> {
   return new Promise((resolve) => {
     const child = spawn(ripgrep()!, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
@@ -169,7 +174,10 @@ export const globTool: Tool = {
     const all = paths.map((p) => fromRoot(ctx, root.abs, p.replace(/^\.\//, ""))).sort();
     if (!all.length) return ok(`No files match ${pattern}${root.display !== "." ? ` in ${root.display}` : ""}.`);
     const shown = all.slice(0, GLOB_MAX);
-    const more = all.length > GLOB_MAX || capped ? `\n(${all.length > GLOB_MAX ? `${formatInt(all.length - GLOB_MAX)} more not shown` : "the search stopped early"}: narrow the pattern or the path.)` : "";
+    const more =
+      all.length > GLOB_MAX || capped
+        ? `\n(${all.length > GLOB_MAX ? `${formatInt(all.length - GLOB_MAX)} more not shown` : "the search stopped early"}: narrow the pattern or the path.)`
+        : "";
     return ok(`${plural(all.length, "file")}${capped ? " or more" : ""}:\n${shown.join("\n")}${more}`);
   },
 };
@@ -258,7 +266,20 @@ export const grepTool: Tool = {
   },
   readOnly: true,
   kind: "search",
-  aliases: ["search", "searchfiles", "grepsearch", "ripgrep", "rg", "codesearch", "findinfiles", "searchcode", "searchtext", "textsearch", "searchcontent", "searchfilecontent"],
+  aliases: [
+    "search",
+    "searchfiles",
+    "grepsearch",
+    "ripgrep",
+    "rg",
+    "codesearch",
+    "findinfiles",
+    "searchcode",
+    "searchtext",
+    "textsearch",
+    "searchcontent",
+    "searchfilecontent",
+  ],
   argAliases: {
     regex: "pattern",
     query: "pattern",
@@ -376,7 +397,10 @@ export const grepTool: Tool = {
     if (!lines.length) return ok(`No matches for ${pattern}${glob ? ` in ${glob}` : ""}${root.display !== "." ? ` under ${root.display}` : ""}.`);
     const shown = lines.slice(0, GREP_MAX_LINES);
     const body = truncateMiddle(shown.join("\n"), GREP_MAX_CHARS).text;
-    const more = lines.length > GREP_MAX_LINES || capped ? `\n(${lines.length > GREP_MAX_LINES ? `${formatInt(lines.length - GREP_MAX_LINES)} more lines not shown` : "the search stopped early"}: narrow it with glob, path or a more specific pattern.)` : "";
+    const more =
+      lines.length > GREP_MAX_LINES || capped
+        ? `\n(${lines.length > GREP_MAX_LINES ? `${formatInt(lines.length - GREP_MAX_LINES)} more lines not shown` : "the search stopped early"}: narrow it with glob, path or a more specific pattern.)`
+        : "";
     return ok(`${body}${more}`);
   },
 };

@@ -40,7 +40,8 @@ function jpegSize(buf: Buffer): { width: number; height: number } | null {
 /** A WebP's size, from its first chunk: VP8 (lossy), VP8L (lossless) or VP8X (extended). */
 function webpSize(buf: Buffer): { width: number; height: number } | null {
   const chunk = buf.toString("latin1", 12, 16);
-  if (chunk === "VP8 " && buf.length >= 30 && startsWith(buf, [0x9d, 0x01, 0x2a], 23)) return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
+  if (chunk === "VP8 " && buf.length >= 30 && startsWith(buf, [0x9d, 0x01, 0x2a], 23))
+    return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
   if (chunk === "VP8L" && buf.length >= 25 && buf[20] === 0x2f) {
     const bits = buf.readUInt32LE(21);
     return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };

@@ -158,7 +158,12 @@ describe("the credential check before a commit or a push", () => {
     };
     const no = await bash("git add -A && git commit -qm notes", r, gate);
     assert.equal(no.errorKind, "secret");
-    assert.deepEqual(asked, [{ kind: "secret", title: "Run git add -A && git commit -qm notes (it would commit what looks like a credential: notes.md:1, a key from the environment)" }]);
+    assert.deepEqual(asked, [
+      {
+        kind: "secret",
+        title: "Run git add -A && git commit -qm notes (it would commit what looks like a credential: notes.md:1, a key from the environment)",
+      },
+    ]);
     const yes = await bash("git add -A && git commit -qm notes", r, gate);
     assert.equal(yes.isError, false, yes.content);
     assert.equal(git(r, "rev-list", "--count", "HEAD"), "2", "allowed: committed");

@@ -1,0 +1,28 @@
+{
+  // Lint and format for the TypeScript in src/, test/ and bench/ (npm run lint, npm run format:check). JSON fixtures,
+  // golden files and datasets are data, not code, and are left as they are.
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "files": { "includes": ["src/**/*.ts", "test/**/*.ts", "bench/**/*.ts"] },
+  "formatter": { "enabled": true, "indentStyle": "space", "indentWidth": 2, "lineWidth": 160 },
+  "javascript": { "formatter": { "quoteStyle": "double", "semicolons": "always", "trailingCommas": "all" } },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "recommended": true,
+      "style": {
+        // `!` after a check the compiler can't follow, with noUncheckedIndexedAccess on: the codebase's own style.
+        "noNonNullAssertion": "off"
+      },
+      "suspicious": {
+        // Terminal output is matched with control characters (ESC, BEL) on purpose.
+        "noControlCharactersInRegex": "off",
+        // Strings that hold shell or JavaScript text carry ${...} on purpose.
+        "noTemplateCurlyInString": "off",
+        // while ((m = re.exec(s))) and while ((at = buf.indexOf("\n")) !== -1): the idiom, kept.
+        "noAssignInExpressions": "off",
+        // `let x;` is typed by TypeScript's control flow (strict), which checks every use.
+        "noImplicitAnyLet": "off"
+      }
+    }
+  }
+}

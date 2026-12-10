@@ -23,12 +23,14 @@ describe("images", () => {
   it("knows a GIF and a WebP (lossy, lossless and extended) and their sizes", () => {
     const gif = Buffer.concat([Buffer.from("GIF89a", "latin1"), Buffer.from([0x40, 0x01, 0xf0, 0x00]), Buffer.alloc(8)]);
     assert.deepEqual(imageInfo(gif), { mediaType: "image/gif", width: 320, height: 240 });
-    const riff = (fourcc: string, body: Buffer): Buffer => Buffer.concat([Buffer.from("RIFF", "latin1"), Buffer.alloc(4), Buffer.from("WEBP", "latin1"), Buffer.from(fourcc, "latin1"), Buffer.alloc(4), body]);
+    const riff = (fourcc: string, body: Buffer): Buffer =>
+      Buffer.concat([Buffer.from("RIFF", "latin1"), Buffer.alloc(4), Buffer.from("WEBP", "latin1"), Buffer.from(fourcc, "latin1"), Buffer.alloc(4), body]);
     // VP8: a frame tag, the start code, then 14-bit width and height.
     const lossy = riff("VP8 ", Buffer.from([0, 0, 0, 0x9d, 0x01, 0x2a, 0x80, 0x02, 0xe0, 0x01]));
     assert.deepEqual(imageInfo(lossy), { mediaType: "image/webp", width: 640, height: 480 });
     // VP8L: the signature byte, then width-1 and height-1 in 14 bits each.
-    const w = 99, h = 49;
+    const w = 99,
+      h = 49;
     const bits = (w - 1) | ((h - 1) << 14);
     const lossless = riff("VP8L", Buffer.from([0x2f, bits & 0xff, (bits >> 8) & 0xff, (bits >> 16) & 0xff, (bits >> 24) & 0xff]));
     assert.deepEqual(imageInfo(lossless), { mediaType: "image/webp", width: 99, height: 49 });

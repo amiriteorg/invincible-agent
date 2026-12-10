@@ -97,10 +97,13 @@ describe("the shell session", () => {
   it("keeps the head and tail of long output, noting the total, and the whole output in a file it names", async () => {
     const small = new ShellSession({ cwd: dir.path, maxOutputChars: 2000 });
     try {
-      const r = await small.run("for i in $(seq 1 5000); do echo \"line $i\"; done", { timeoutMs: 10_000 });
+      const r = await small.run('for i in $(seq 1 5000); do echo "line $i"; done', { timeoutMs: 10_000 });
       assert.ok(r.truncated);
       assert.match(r.output, /^line 1\nline 2\n/);
-      const note = /\n(\[\.\.\. about [\d,]+ bytes not shown here\. The whole output, 48,893 bytes as the command wrote it, is in (\S+): read it with read \(offset and limit\) or search it with grep\.\])\nline \d+\n/.exec(r.output);
+      const note =
+        /\n(\[\.\.\. about [\d,]+ bytes not shown here\. The whole output, 48,893 bytes as the command wrote it, is in (\S+): read it with read \(offset and limit\) or search it with grep\.\])\nline \d+\n/.exec(
+          r.output,
+        );
       assert.ok(note, r.output.slice(900, 1300));
       assert.match(r.output, /line 5000\n$/);
       assert.ok(r.output.length - note[1]!.length < 2100, "the head and tail within the limit");
@@ -108,7 +111,7 @@ describe("the shell session", () => {
       assert.equal(whole.length, 48_893);
       assert.ok(whole.startsWith("line 1\n") && whole.endsWith("line 5000\n"), "the whole output, kept");
       // Output below the read window is cut by characters, with lines counted.
-      const mid = await small.run("for i in $(seq 1 400); do echo \"line $i\"; done", { timeoutMs: 10_000 });
+      const mid = await small.run('for i in $(seq 1 400); do echo "line $i"; done', { timeoutMs: 10_000 });
       const midNote = /characters \(\d+ lines\) not shown here\. The whole output, [\d,]+ characters \(\d+ lines\), is in (\S+): read it/.exec(mid.output);
       assert.ok(midNote, mid.output.slice(900, 1300));
       assert.ok(readFileSync(midNote[1]!, "utf8").includes("line 400\n"));
@@ -226,11 +229,18 @@ describe("background jobs", () => {
   });
 
   it("returns from a command given a long timeout once the wait is over, the command going on as a job", async () => {
-    const p = defaultTools({ foregroundWaitS: 1 }).prepare({ id: "m1", name: "bash", arguments: JSON.stringify({ command: "echo begun; sleep 3; echo over", timeout: 60 }) });
+    const p = defaultTools({ foregroundWaitS: 1 }).prepare({
+      id: "m1",
+      name: "bash",
+      arguments: JSON.stringify({ command: "echo begun; sleep 3; echo over", timeout: 60 }),
+    });
     assert.ok(p.ok);
     const r = await p.tool.run(p.args, ctx());
     assert.ok(!r.isError, r.content);
-    assert.match(r.content, /^begun\n\[still running after 1\.0 s, so it goes on in the background as job (bg\d+), killed at its timeout \(60 s\) if it hasn't ended\./);
+    assert.match(
+      r.content,
+      /^begun\n\[still running after 1\.0 s, so it goes on in the background as job (bg\d+), killed at its timeout \(60 s\) if it hasn't ended\./,
+    );
     assert.match(r.content, /bash_output \{"id": "bg\d+", "wait_seconds": \d+\}/);
     const id = /as job (bg\d+)/.exec(r.content)![1]!;
     const rest = await call("bash_output", { id, wait_seconds: 10 });
@@ -268,7 +278,16 @@ describe("what counts as checking", () => {
     const state = newWorkState();
     state.editedSinceRun.add("data.csv");
     state.editedSinceRun.add("src/app.py");
-    const context: ToolContext = { root: dir.path, allowOutside: false, shell, files: localFiles, permissions: { ask: async () => true }, state, signal: new AbortController().signal, callId: "x" };
+    const context: ToolContext = {
+      root: dir.path,
+      allowOutside: false,
+      shell,
+      files: localFiles,
+      permissions: { ask: async () => true },
+      state,
+      signal: new AbortController().signal,
+      callId: "x",
+    };
     const p = tools.prepare({ id: "x", name: "bash", arguments: '{"command": "cat data.csv src/app.py"}' });
     assert.ok(p.ok);
     await p.tool.run(p.args, context);
@@ -283,7 +302,16 @@ describe("what counts as checking", () => {
   it("doesn't count reading a job started before the change as checking it", async () => {
     const tools = defaultTools();
     const state = newWorkState();
-    const context: ToolContext = { root: dir.path, allowOutside: false, shell, files: localFiles, permissions: { ask: async () => true }, state, signal: new AbortController().signal, callId: "y" };
+    const context: ToolContext = {
+      root: dir.path,
+      allowOutside: false,
+      shell,
+      files: localFiles,
+      permissions: { ask: async () => true },
+      state,
+      signal: new AbortController().signal,
+      callId: "y",
+    };
     const step = async (name: string, args: Record<string, unknown>) => {
       state.seq++;
       const p = tools.prepare({ id: "y", name, arguments: JSON.stringify(args) });
