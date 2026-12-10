@@ -5,7 +5,8 @@ import type { PreparedCall } from "../src/tools/registry.ts";
 import { validate } from "../src/util/schema.ts";
 
 const registry = defaultTools();
-const prepare = (name: string, args: string | Record<string, unknown>, cutOff = false): PreparedCall => registry.prepare({ id: "c1", name, arguments: args }, { cutOff });
+const prepare = (name: string, args: string | Record<string, unknown>, cutOff = false): PreparedCall =>
+  registry.prepare({ id: "c1", name, arguments: args }, { cutOff });
 const okArgs = (p: PreparedCall): Record<string, unknown> => {
   assert.ok(p.ok, p.ok ? "" : p.error);
   return p.args;
@@ -49,7 +50,11 @@ describe("schema validation", () => {
   it("reports what is wrong, with where", () => {
     const r = validate(schema, { n: "many", mode: "c" });
     assert.equal(r.ok, false);
-    assert.deepEqual(r.errors, ['"n" must be a whole number, not the string "many"', '"mode" must be one of "a", "b", not the string "c"', 'missing required property "s"']);
+    assert.deepEqual(r.errors, [
+      '"n" must be a whole number, not the string "many"',
+      '"mode" must be one of "a", "b", not the string "c"',
+      'missing required property "s"',
+    ]);
   });
 });
 
@@ -81,7 +86,12 @@ describe("the tool registry", () => {
 
   it("maps other names for parameters", () => {
     assert.deepEqual(okArgs(prepare("Read", { file_path: "a.ts", start_line: 10, end_line: 19 })), { path: "a.ts", offset: 10, limit: 10 });
-    assert.deepEqual(okArgs(prepare("Edit", { filePath: "a.ts", oldString: "x", newString: "y", replaceAll: true })), { path: "a.ts", old_string: "x", new_string: "y", replace_all: true });
+    assert.deepEqual(okArgs(prepare("Edit", { filePath: "a.ts", oldString: "x", newString: "y", replaceAll: true })), {
+      path: "a.ts",
+      old_string: "x",
+      new_string: "y",
+      replace_all: true,
+    });
     assert.deepEqual(okArgs(prepare("Grep", { pattern: "TODO", include: "*.py", "-i": true, output_mode: "files_with_matches" })), {
       pattern: "TODO",
       glob: "*.py",

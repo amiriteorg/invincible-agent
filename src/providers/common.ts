@@ -36,7 +36,11 @@ export function requestKey(config: Pick<ProviderConfig, "apiKey" | "apiKeyFile">
  * it is sent once more with that one, and the retry is reported: a key changed under a live session (a metering proxy's
  * new token) costs no failed turn. Once only: a second refusal stands. A key given otherwise is never sent again.
  */
-export async function withKeyRetry<T>(config: Pick<ProviderConfig, "apiKey" | "apiKeyFile">, handlers: StreamHandlers, send: (key: string | undefined) => Promise<T>): Promise<T> {
+export async function withKeyRetry<T>(
+  config: Pick<ProviderConfig, "apiKey" | "apiKeyFile">,
+  handlers: StreamHandlers,
+  send: (key: string | undefined) => Promise<T>,
+): Promise<T> {
   const key = requestKey(config);
   try {
     return await send(key);
@@ -44,7 +48,13 @@ export async function withKeyRetry<T>(config: Pick<ProviderConfig, "apiKey" | "a
     if (config.apiKeyFile === undefined || !(error instanceof ProviderError) || (error.status !== 401 && error.status !== 403)) throw error;
     const now = readKeyFile(config.apiKeyFile);
     if (!("key" in now) || now.key === key) throw error;
-    handlers.onRetry?.({ attempt: 1, waitMs: 0, reason: `${error.message} (the key file holds another key now: sent again with it)`, kind: error.kind, status: error.status });
+    handlers.onRetry?.({
+      attempt: 1,
+      waitMs: 0,
+      reason: `${error.message} (the key file holds another key now: sent again with it)`,
+      kind: error.kind,
+      status: error.status,
+    });
     return send(now.key);
   }
 }
@@ -93,7 +103,10 @@ export async function adaptiveCall<T>(
       const fit = fittingMaxTokens(body);
       if (fit !== null && fit < current) {
         perRequest = fit;
-        handlers.onNotice?.("max_tokens_reduced", `The prompt and max_tokens didn't fit the model's window: asking for at most ${fit} output tokens this time.`);
+        handlers.onNotice?.(
+          "max_tokens_reduced",
+          `The prompt and max_tokens didn't fit the model's window: asking for at most ${fit} output tokens this time.`,
+        );
         continue;
       }
       const lower = lowerMaxTokens(body, current);

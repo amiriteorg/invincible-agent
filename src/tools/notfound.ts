@@ -73,7 +73,10 @@ export function nearNames(name: string, available: readonly string[]): string[] 
     else if (name.length >= 4 && (closeness(name, other) <= 1 || closeness(base, unversioned(other)) <= 1)) score = 2;
     if (score !== null) scored.push([score, other]);
   }
-  return scored.sort((x, y) => x[0] - y[0] || x[1].length - y[1].length || x[1].localeCompare(y[1])).slice(0, 5).map(([, n]) => n);
+  return scored
+    .sort((x, y) => x[0] - y[0] || x[1].length - y[1].length || x[1].localeCompare(y[1]))
+    .slice(0, 5)
+    .map(([, n]) => n);
 }
 
 const MANAGERS = ["apt-get", "dnf", "yum", "apk", "pip3", "pip", "uv", "npm", "conda"];

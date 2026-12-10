@@ -21,8 +21,15 @@ describe("model families", () => {
   });
 
   it("give each family its normal reasoning settings: Claude effort high; DeepSeek, Gemini and others nothing (the endpoint's default)", () => {
-    assert.deepEqual(profileFor("claude-opus-5-5", "https://api.anthropic.com"), { family: "anthropic", reasoning: { thinking: null, effort: "high", budgetTokens: null } });
-    for (const [model, family] of [["models/gemini-4-neon", "gemini"], ["deepseek-flash", "deepseek"], ["qwen3-coder", "other"]] as const) {
+    assert.deepEqual(profileFor("claude-opus-5-5", "https://api.anthropic.com"), {
+      family: "anthropic",
+      reasoning: { thinking: null, effort: "high", budgetTokens: null },
+    });
+    for (const [model, family] of [
+      ["models/gemini-4-neon", "gemini"],
+      ["deepseek-flash", "deepseek"],
+      ["qwen3-coder", "other"],
+    ] as const) {
       assert.deepEqual(profileFor(model, "http://127.0.0.1:9"), { family, reasoning: NO_REASONING });
     }
   });
@@ -34,9 +41,15 @@ describe("model families", () => {
     // A Claude model that takes no effort setting gets none from its profile, and the run says so.
     const haiku = resolveConfig({ ...base, model: "claude-haiku-4-5" }, {});
     assert.deepEqual(haiku.reasoning, NO_REASONING);
-    assert.ok(haiku.warnings.some((w) => /The anthropic profile's reasoning settings don't suit claude-haiku-4-5/.test(w)), haiku.warnings.join("\n"));
+    assert.ok(
+      haiku.warnings.some((w) => /The anthropic profile's reasoning settings don't suit claude-haiku-4-5/.test(w)),
+      haiku.warnings.join("\n"),
+    );
     assert.deepEqual(resolveConfig({ model: "deepseek-flash", provider: "openai", "base-url": "https://api.deepseek.com" }, {}).reasoning, NO_REASONING);
-    assert.deepEqual(resolveConfig({ model: "models/gemini-4-neon", provider: "openai", "base-url": "https://generativelanguage.googleapis.com/v1beta/openai" }, {}).reasoning, NO_REASONING);
+    assert.deepEqual(
+      resolveConfig({ model: "models/gemini-4-neon", provider: "openai", "base-url": "https://generativelanguage.googleapis.com/v1beta/openai" }, {}).reasoning,
+      NO_REASONING,
+    );
   });
 
   /** A family's profile with base reasoning settings, as a measured delta would give it. */
@@ -56,7 +69,10 @@ describe("model families", () => {
     assert.deepEqual(haiku.reasoning, NO_REASONING);
     assert.match(haiku.notes.join("\n"), /The anthropic profile's reasoning settings don't suit claude-haiku-4-5: they aren't sent/);
     // The run's own flags are checked as before.
-    assert.throws(() => reasoningFor({ thinking: null, effort: "max", budgetTokens: null }, raised, "anthropic", "claude-haiku-4-5", "api.anthropic.com", 64_000), /doesn't take an effort setting|takes --effort/);
+    assert.throws(
+      () => reasoningFor({ thinking: null, effort: "max", budgetTokens: null }, raised, "anthropic", "claude-haiku-4-5", "api.anthropic.com", 64_000),
+      /doesn't take an effort setting|takes --effort/,
+    );
   });
 
   it("follow the run's model: in its config, and after a switch of model", () => {

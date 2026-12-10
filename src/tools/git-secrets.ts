@@ -102,14 +102,31 @@ function gitEnv(): NodeJS.ProcessEnv {
  * diff, no signature check (gpg.program) in a log; with diff and log, --no-ext-diff and --no-textconv keep its diff
  * drivers off, and --ignore-submodules=all keeps git out of submodules, whose settings these don't reach.
  */
-const SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.external=", "-c", "log.showSignature=false", "-c", "core.quotePath=false"];
+const SAFE = [
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
+  "diff.external=",
+  "-c",
+  "log.showSignature=false",
+  "-c",
+  "core.quotePath=false",
+];
 
 /** git's output in `cwd`, at most `limit` bytes of it; null when it fails or doesn't finish. `more`: more settings. */
 function git(args: string[], cwd: string, signal: AbortSignal, more: readonly string[] = [], limit = MAX_DIFF_BYTES): Promise<string | null> {
   return new Promise((done) => {
     let child;
     try {
-      child = spawn("git", [...SAFE, ...more, "--no-pager", ...args], { cwd, env: gitEnv(), stdio: ["ignore", "pipe", "ignore"], signal, timeout: GIT_TIMEOUT_MS });
+      child = spawn("git", [...SAFE, ...more, "--no-pager", ...args], {
+        cwd,
+        env: gitEnv(),
+        stdio: ["ignore", "pipe", "ignore"],
+        signal,
+        timeout: GIT_TIMEOUT_MS,
+      });
     } catch {
       done(null);
       return;
@@ -145,7 +162,16 @@ async function noFilters(top: string, signal: AbortSignal): Promise<string[]> {
     const m = /^filter\.(.+)\.(clean|smudge|process|required)$/s.exec(key);
     if (m && !/[\n=]/.test(m[1]!)) drivers.add(m[1]!);
   }
-  return [...drivers].flatMap((d) => ["-c", `filter.${d}.clean=cat`, "-c", `filter.${d}.smudge=cat`, "-c", `filter.${d}.process=`, "-c", `filter.${d}.required=false`]);
+  return [...drivers].flatMap((d) => [
+    "-c",
+    `filter.${d}.clean=cat`,
+    "-c",
+    `filter.${d}.smudge=cat`,
+    "-c",
+    `filter.${d}.process=`,
+    "-c",
+    `filter.${d}.required=false`,
+  ]);
 }
 
 interface Line {
@@ -207,7 +233,12 @@ function untrackedLines(top: string, list: string): Line[] {
       closeSync(fd);
     }
     if (buf.subarray(0, 8192).includes(0)) continue;
-    buf.toString("utf8").split("\n").forEach((text, i) => out.push({ file, line: i + 1, text }));
+    buf
+      .toString("utf8")
+      .split("\n")
+      .forEach((text, i) => {
+        out.push({ file, line: i + 1, text });
+      });
   }
   return out;
 }

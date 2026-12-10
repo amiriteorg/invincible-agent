@@ -39,9 +39,15 @@ describe("secret masking", () => {
   });
 
   it("masks the values it knows, 8 characters or more, wherever they are", () => {
-    assert.equal(mask("token=known-secret-value-123; again known-secret-value-123"), "token=[secret masked: a key from the environment]; again [secret masked: a key from the environment]");
+    assert.equal(
+      mask("token=known-secret-value-123; again known-secret-value-123"),
+      "token=[secret masked: a key from the environment]; again [secret masked: a key from the environment]",
+    );
     assert.equal(mask("short stays"), "short stays", "a value under 8 characters isn't taken for a secret");
-    assert.deepEqual(knownSecrets("api-key-0123456789", ["A_KEY", "B_KEY", "MISSING"], { A_KEY: "env-secret-0123", B_KEY: "tiny" }), ["api-key-0123456789", "env-secret-0123"]);
+    assert.deepEqual(knownSecrets("api-key-0123456789", ["A_KEY", "B_KEY", "MISSING"], { A_KEY: "env-secret-0123", B_KEY: "tiny" }), [
+      "api-key-0123456789",
+      "env-secret-0123",
+    ]);
   });
 
   it("takes the values it knows from a function at each call, so a key that changes (a key file's) is masked and found", () => {
@@ -50,7 +56,11 @@ describe("secret masking", () => {
     const find = secretFinder(() => [key]);
     assert.equal(live("a first-key-0123456789"), "a [secret masked: a key from the environment]");
     key = "second-key-0123456789";
-    assert.equal(live("b second-key-0123456789 first-key-0123456789"), "b [secret masked: a key from the environment] first-key-0123456789", "the value it gives now");
+    assert.equal(
+      live("b second-key-0123456789 first-key-0123456789"),
+      "b [secret masked: a key from the environment] first-key-0123456789",
+      "the value it gives now",
+    );
     assert.deepEqual(find("c second-key-0123456789"), ["a key from the environment"]);
     assert.deepEqual(find("d first-key-0123456789"), []);
   });

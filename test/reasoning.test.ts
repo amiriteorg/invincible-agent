@@ -4,7 +4,15 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { anthropicReasoning, checkReasoning, claudeThinking, NO_REASONING, openAIReasoning, reasoningRecord, type Reasoning } from "../src/providers/reasoning.ts";
+import {
+  anthropicReasoning,
+  checkReasoning,
+  claudeThinking,
+  NO_REASONING,
+  openAIReasoning,
+  reasoningRecord,
+  type Reasoning,
+} from "../src/providers/reasoning.ts";
 
 const r = (over: Partial<Reasoning>): Reasoning => ({ ...NO_REASONING, ...over });
 const check = (over: Partial<Reasoning>, model: string, provider: "openai" | "anthropic" = "anthropic", host = "api.anthropic.com", max = 32_000): string[] =>
@@ -14,7 +22,10 @@ describe("reasoning settings", () => {
   it("know what each Claude model takes, and leave other models alone", () => {
     const shape = (model: string): string | null => {
       const c = claudeThinking(model);
-      return c && `${c.adaptive ? "adaptive" : "budget-only"} budget:${c.budget} off:${c.off}${c.offUpToHigh ? "<=high" : ""} efforts:${c.efforts.join("/") || "none"}`;
+      return (
+        c &&
+        `${c.adaptive ? "adaptive" : "budget-only"} budget:${c.budget} off:${c.off}${c.offUpToHigh ? "<=high" : ""} efforts:${c.efforts.join("/") || "none"}`
+      );
     };
     assert.equal(shape("claude-fable-5-2"), "adaptive budget:false off:null efforts:low/medium/high/xhigh/max");
     assert.equal(shape("claude-opus-5-5"), "adaptive budget:false off:null efforts:low/medium/high/xhigh/max");
@@ -36,7 +47,11 @@ describe("reasoning settings", () => {
     const refused = (over: Partial<Reasoning>, model: string, message: RegExp, provider: "openai" | "anthropic" = "anthropic", max?: number): void => {
       assert.throws(() => check(over, model, provider, "api.anthropic.com", max), message, `${model} ${JSON.stringify(over)}`);
     };
-    refused({ budgetTokens: 4096 }, "claude-opus-5-5", /claude-opus-5-5 doesn't take a thinking budget \(budget_tokens\): set --effort \(low, medium, high, xhigh, max\) instead/);
+    refused(
+      { budgetTokens: 4096 },
+      "claude-opus-5-5",
+      /claude-opus-5-5 doesn't take a thinking budget \(budget_tokens\): set --effort \(low, medium, high, xhigh, max\) instead/,
+    );
     refused({ thinking: "on" }, "claude-haiku-4-5", /claude-haiku-4-5 thinks only with a budget: add --thinking-budget/);
     refused({ thinking: "off" }, "claude-opus-5-5", /claude-opus-5-5 always thinks: it can't be turned off\. Lower --effort instead/);
     refused({ thinking: "off" }, "claude-fable-5-2", /always thinks/);
@@ -64,12 +79,19 @@ describe("reasoning settings", () => {
 
   it("become the Messages API's fields: adaptive for Claude, a budget below max_tokens, Sonnet 5.5's between_tools", () => {
     assert.deepEqual(anthropicReasoning(NO_REASONING, "claude-opus-5-5", 32_000), {}, "nothing sent when unset");
-    assert.deepEqual(anthropicReasoning(r({ thinking: "on", effort: "high" }), "claude-opus-5-5", 32_000), { thinking: { type: "adaptive" }, output_config: { effort: "high" } });
+    assert.deepEqual(anthropicReasoning(r({ thinking: "on", effort: "high" }), "claude-opus-5-5", 32_000), {
+      thinking: { type: "adaptive" },
+      output_config: { effort: "high" },
+    });
     assert.deepEqual(anthropicReasoning(r({ thinking: "on" }), "deepseek-flash", 32_000), { thinking: { type: "enabled" } });
     assert.deepEqual(anthropicReasoning(r({ thinking: "off" }), "claude-sonnet-5-5", 32_000), { thinking: { type: "between_tools" } });
     assert.deepEqual(anthropicReasoning(r({ thinking: "off" }), "claude-opus-4-8", 32_000), { thinking: { type: "disabled" } });
     assert.deepEqual(anthropicReasoning(r({ budgetTokens: 8000 }), "claude-haiku-4-5", 32_000), { thinking: { type: "enabled", budget_tokens: 8000 } });
-    assert.deepEqual(anthropicReasoning(r({ budgetTokens: 8000 }), "claude-haiku-4-5", 6000), { thinking: { type: "enabled", budget_tokens: 5999 } }, "a request whose max_tokens was lowered");
+    assert.deepEqual(
+      anthropicReasoning(r({ budgetTokens: 8000 }), "claude-haiku-4-5", 6000),
+      { thinking: { type: "enabled", budget_tokens: 5999 } },
+      "a request whose max_tokens was lowered",
+    );
   });
 
   it("become Chat Completions' fields: DeepSeek's thinking toggle and reasoning_effort", () => {

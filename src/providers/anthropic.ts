@@ -7,7 +7,16 @@
 import { adaptiveCall, joinUrl, mapFinish, tokenCount, withKeyRetry, type Adaptable, type ProviderConfig } from "./common.ts";
 import { isContextOverflow, postStream, redact } from "./http.ts";
 import { anthropicReasoning } from "./reasoning.ts";
-import { ProviderError, type ChatMessage, type ModelRequest, type ModelResponse, type Provider, type StreamHandlers, type ThinkingBlock, type Usage } from "./types.ts";
+import {
+  ProviderError,
+  type ChatMessage,
+  type ModelRequest,
+  type ModelResponse,
+  type Provider,
+  type StreamHandlers,
+  type ThinkingBlock,
+  type Usage,
+} from "./types.ts";
 
 type Block = Record<string, unknown> & { type: string };
 interface AnthropicMessage {
@@ -37,8 +46,7 @@ export function toAnthropicMessages(messages: readonly ChatMessage[]): Anthropic
       // A person's attached images come before the request's text, as Anthropic advises.
       const images = (m.images ?? []).map((image) => ({ type: "image", source: { type: "base64", media_type: image.mediaType, data: image.data } }) as Block);
       push("user", [...images, { type: "text", text: m.content.trim() ? m.content : "(empty)" }]);
-    }
-    else if (m.role === "tool") {
+    } else if (m.role === "tool") {
       const text = m.content || "(no output)";
       const content = m.images?.length
         ? [{ type: "text", text }, ...m.images.map((image) => ({ type: "image", source: { type: "base64", media_type: image.mediaType, data: image.data } }))]
@@ -267,7 +275,13 @@ export class AnthropicProvider implements Provider {
     };
     const result = await postStream(
       this.url(),
-      { headers: this.headers(key), body: this.body(request, maxTokens), ...(request.signal ? { signal: request.signal } : {}), idleTimeoutMs: this.config.idleTimeoutMs, secrets },
+      {
+        headers: this.headers(key),
+        body: this.body(request, maxTokens),
+        ...(request.signal ? { signal: request.signal } : {}),
+        idleTimeoutMs: this.config.idleTimeoutMs,
+        secrets,
+      },
       (event) => {
         let evt: Record<string, unknown>;
         try {

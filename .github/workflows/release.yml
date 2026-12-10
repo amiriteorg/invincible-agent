@@ -46,10 +46,18 @@ jobs:
             echo "The tag $TAG is on $(git rev-parse HEAD), which isn't on main." >&2
             exit 1
           fi
-      # The build is a step of its own, so prepare needn't run, and no dependency's install script does.
+      # No dependency's install script runs; npm run check builds, so prepare needn't.
       - run: npm ci --ignore-scripts
-      - run: npm run typecheck
-      - run: npm run build
-      - run: npm test
+      # The one gate: build, lint, format check, typecheck, and the tests, the published bin's included.
+      - run: npm run check
       # With provenance, from this workflow's run. prepublishOnly builds and tests again.
       - run: npm publish --provenance --access public
+      # The SBOM of what was just published: its runtime dependencies as package-lock.json pins them, in CycloneDX,
+      # kept with this run as an artifact. The job needs no further permission for that.
+      - run: npm sbom --package-lock-only --omit dev --sbom-format cyclonedx > sbom.cdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-${{ github.ref_name }}
+          path: sbom.cdx.json
+          if-no-files-found: error
+          retention-days: 90

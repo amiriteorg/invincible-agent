@@ -179,6 +179,9 @@ function check(schema: JsonSchema, value: unknown, path: string, errors: string[
 export function summarizeSchema(schema: JsonSchema): string {
   const required = new Set(schema.required ?? []);
   return Object.entries(schema.properties ?? {})
-    .map(([name, p]) => `${name} (${p.type ?? "any"}${p.enum ? `: ${p.enum.map((e) => JSON.stringify(e)).join("|")}` : ""}${required.has(name) ? ", required" : ""})`)
+    .map(
+      ([name, p]) =>
+        `${name} (${p.type ?? "any"}${p.enum ? `: ${p.enum.map((e) => JSON.stringify(e)).join("|")}` : ""}${required.has(name) ? ", required" : ""})`,
+    )
     .join(", ");
 }

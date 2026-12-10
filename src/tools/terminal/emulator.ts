@@ -536,7 +536,11 @@ export class Screen {
         break;
       case "h":
       case "l":
-        this.setMode(marker === "?", params.filter((p) => !Number.isNaN(p)), final === "h");
+        this.setMode(
+          marker === "?",
+          params.filter((p) => !Number.isNaN(p)),
+          final === "h",
+        );
         break;
       case "n":
         if (marker) break;

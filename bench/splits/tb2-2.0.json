@@ -282,7 +282,7 @@
     "make-doom-for-mips": [
       "docs/tb2-failure-mining.md:86 (IA's loss, 6 Dec failure mining)",
       "bench/results/tb2-full-20261206.md:283 (IA's failure, read)",
-      "test/session.test.ts:200 (IA's trial in a test comment)",
+      "test/session.test.ts:243 (IA's trial in a test comment)",
       "commit f53988e, 19562f3 (its trials, in the message)"
     ],
     "make-mips-interpreter": [
@@ -366,7 +366,7 @@
     ],
     "pytorch-model-recovery": [
       "bench/results/tb2-full-20261206.md:97 (trial read in the scan review)",
-      "test/session.test.ts:95 (IA's trial in a test comment)",
+      "test/session.test.ts:99 (IA's trial in a test comment)",
       "bench/README.md:448 (IA's trial read)",
       "commit 675f97e (its trials, in the message)",
       "bench/results/tb2-full-20261206.md:88 (read turn by turn on 6 Dec: both IA and Claude Code passed it)"

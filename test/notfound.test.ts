@@ -50,25 +50,44 @@ describe("a command that isn't found", () => {
       notFoundHint(["cargo"], "manager apt-get\ncnf cargo Command 'cargo' not found, but can be installed with:\ncnf cargo \ncnf cargo apt install cargo\n"),
       "[command not found: cargo: Command 'cargo' not found, but can be installed with: apt install cargo. To install something: apt-get is here.]",
     );
-    assert.equal(notFoundHint(["zz9"], ""), "[command not found: zz9: not installed, or not on PATH; nothing with a close name is (check with command -v zz9).]");
+    assert.equal(
+      notFoundHint(["zz9"], ""),
+      "[command not found: zz9: not installed, or not on PATH; nothing with a close name is (check with command -v zz9).]",
+    );
   });
 
   it("takes from command-not-found only an answer: not its own 'not found', a missing database or a crash", () => {
     const managers = "manager apt-get\nmanager pip3\nmanager pip\nmanager npm\n";
     const cnf = (name: string, ...lines: string[]): string => lines.map((l) => `cnf ${name} ${l}\n`).join("");
-    const nothing = "[command not found: zzq-no-such-tool: not installed, or not on PATH; nothing with a close name is (check with command -v zzq-no-such-tool). To install something: apt-get, pip3, pip, npm are here.]";
+    const nothing =
+      "[command not found: zzq-no-such-tool: not installed, or not on PATH; nothing with a close name is (check with command -v zzq-no-such-tool). To install something: apt-get, pip3, pip, npm are here.]";
     // What ubuntu-latest's /usr/lib/command-not-found said for a name it doesn't know (CI run 47887753263).
     assert.equal(notFoundHint(["zzq-no-such-tool"], managers + cnf("zzq-no-such-tool", "zzq-no-such-tool: command not found")), nothing);
     assert.equal(
-      notFoundHint(["zzq-no-such-tool"], managers + cnf("zzq-no-such-tool", "Could not find command-not-found database. Run 'sudo apt update' to populate it.", "zzq-no-such-tool: command not found")),
+      notFoundHint(
+        ["zzq-no-such-tool"],
+        managers +
+          cnf("zzq-no-such-tool", "Could not find command-not-found database. Run 'sudo apt update' to populate it.", "zzq-no-such-tool: command not found"),
+      ),
       nothing,
     );
     assert.equal(
-      notFoundHint(["zzq-no-such-tool"], managers + cnf("zzq-no-such-tool", "Traceback (most recent call last):", "ModuleNotFoundError: No module named 'apt_pkg'")),
+      notFoundHint(
+        ["zzq-no-such-tool"],
+        managers + cnf("zzq-no-such-tool", "Traceback (most recent call last):", "ModuleNotFoundError: No module named 'apt_pkg'"),
+      ),
       nothing,
     );
     assert.equal(
-      notFoundHint(["ip"], cnf("ip", "Command 'ip' is available in '/sbin/ip'", "The command could not be located because '/sbin' is not included in the PATH environment variable.", "ip: command not found")),
+      notFoundHint(
+        ["ip"],
+        cnf(
+          "ip",
+          "Command 'ip' is available in '/sbin/ip'",
+          "The command could not be located because '/sbin' is not included in the PATH environment variable.",
+          "ip: command not found",
+        ),
+      ),
       "[command not found: ip: Command 'ip' is available in '/sbin/ip' The command could not be located because '/sbin' is not included in the PATH environment variable.]",
     );
   });
@@ -86,7 +105,10 @@ describe("the bash tool, for a command that isn't found", () => {
     tools = join(dir.path, "tools");
     mkdirSync(tools);
     for (const name of ["awk", "sort", "head", "sed", "mv"]) {
-      const found = (process.env.PATH ?? "").split(delimiter).map((d) => join(d, name)).find((p) => existsSync(p));
+      const found = (process.env.PATH ?? "")
+        .split(delimiter)
+        .map((d) => join(d, name))
+        .find((p) => existsSync(p));
       assert.ok(found, `${name} isn't on PATH`);
       symlinkSync(found, join(tools, name));
     }
@@ -101,7 +123,16 @@ describe("the bash tool, for a command that isn't found", () => {
   });
   const bash = async (command: string, shell = new ShellSession({ cwd: dir.path })): Promise<string> => {
     shells.push(shell);
-    const ctx: ToolContext = { root: dir.path, allowOutside: false, shell, files: localFiles, permissions: { ask: async () => true }, state: newWorkState(), signal: new AbortController().signal, callId: "c" };
+    const ctx: ToolContext = {
+      root: dir.path,
+      allowOutside: false,
+      shell,
+      files: localFiles,
+      permissions: { ask: async () => true },
+      state: newWorkState(),
+      signal: new AbortController().signal,
+      callId: "c",
+    };
     const p = defaultTools().prepare({ id: "c", name: "bash", arguments: JSON.stringify({ command }) });
     assert.ok(p.ok, p.ok ? "" : p.error);
     return (await p.tool.run(p.args, ctx)).content;
@@ -115,7 +146,10 @@ describe("the bash tool, for a command that isn't found", () => {
 
   it("adds the hint: nothing close on PATH", async () => {
     const out = await bash(`${onPath(tools)}zzq-no-such-tool --version`);
-    assert.match(out, /: zzq-no-such-tool: command not found\n\[exit code 127\]\n\[command not found: zzq-no-such-tool: not installed, or not on PATH; nothing with a close name is \(check with command -v zzq-no-such-tool\)\.\]$/);
+    assert.match(
+      out,
+      /: zzq-no-such-tool: command not found\n\[exit code 127\]\n\[command not found: zzq-no-such-tool: not installed, or not on PATH; nothing with a close name is \(check with command -v zzq-no-such-tool\)\.\]$/,
+    );
   });
 
   it("adds the hint: a close name on the PATH the command left", async () => {
@@ -144,7 +178,10 @@ describe("the bash tool, for a command that isn't found", () => {
   it("looks in a subshell: nothing of its own is left in the shell the model uses", async () => {
     const shell = new ShellSession({ cwd: dir.path });
     await bash("zzq-no-such-tool", shell);
-    assert.equal(await bash('echo "[${m-unset}][${n-unset}][${c-unset}][${d-unset}][$PWD]"', shell), `[unset][unset][unset][unset][${dir.path}]\n[exit code 0]`);
+    assert.equal(
+      await bash('echo "[${m-unset}][${n-unset}][${c-unset}][${d-unset}][$PWD]"', shell),
+      `[unset][unset][unset][unset][${dir.path}]\n[exit code 0]`,
+    );
   });
 
   it("leaves a command that is found, or fails otherwise, as it was", async () => {

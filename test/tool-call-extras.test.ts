@@ -33,7 +33,12 @@ describe("tool calls' extra fields", () => {
         extra: { extra_content: { google: { thought_signature: "dGV4dA==" } } },
         toolCalls: [
           { id: "call_a", name: "bash", arguments: { command: "echo one" }, extra: { extra_content: signature } },
-          { id: "call_b", name: "bash", arguments: '{"command": "echo two"}', extra: { function: { name: "bash", arguments: "", thought_signature: "fn-sig" } } },
+          {
+            id: "call_b",
+            name: "bash",
+            arguments: '{"command": "echo two"}',
+            extra: { function: { name: "bash", arguments: "", thought_signature: "fn-sig" } },
+          },
         ],
       },
       (r) => {
