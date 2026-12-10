@@ -15,6 +15,10 @@ over the Agent Client Protocol, like any other agent.
   Plus Invincible's own tasks.
 - **Every run is published** with the harness versions, model, date, pass rate, cost and time. That includes runs it
   loses.
+- **A claim rests on held-out tasks only:** tasks nobody read while shaping the agent, fixed before the results.
+  Terminal-Bench 2 has been read too much (87 of its 89 tasks) to carry a held-out claim, so it is reported as a
+  development-set comparison. "Best" rests on a held-out sample of 100 SWE-bench Verified tasks, drawn by a fixed seed
+  ([ADR 0003](docs/adr/0003-held-out-splits-and-claims.md)).
 
 ## Shape
 
@@ -513,16 +517,46 @@ since the last look. The pseudo-terminal comes from what the system already has,
 
 ```sh
 npm install
+npm run check       # the gate CI runs: build, lint, format check, typecheck, tests
 npm test            # node:test, no network: a local fake model streams scripted replies
 npm run typecheck   # tsc --noEmit, strict
 npm run build       # dist/, the published bin
 node src/cli.ts -p "…" …   # run from source (Node 22.18 or later strips the types)
 ```
 
+`AGENTS.md` has the rest: one test, the packed artifact, the bench's tests, and the rules for changes.
+
+## Budgets
+
+What a run may cost and how long it may take, how each is measured, and where it stands. The numbers are DeepSeek
+Flash's on Terminal-Bench 2, a development set (above). Held-out numbers come with the head-to-head's report.
+
+- **Cost per pass:** a run's cost at the provider's list price (`bench/prices.json`, at the off-peak basis), over the
+  tasks passed. It comes from the rig's scorecards and `bench/ia_readout.py`.
+  - 0.1.0: $2.85 for 73 of 89 tasks on 6 Dec, $0.039 a pass ([results](bench/results/index.md)).
+  - 0.3.0: $0.0293 a pass on 15 tasks × 3, 9 Dec.
+- **Wall time per task:** the agent's own seconds per trial (`agent_sec` in the scorecards). On 6 Dec the median trial
+  took 206 s and the 90th percentile 992 s, and the longest took an hour (3,600 s).
+  - **The hard limit** is each task's own time limit. Invincible-agent gets it as `--timeout` (less a minute's margin)
+    and paces its turns to it.
+- **Spend limits that are enforced:**
+  - **Per run:** `--max-budget-usd`, checked before every model request.
+  - **The rig's:** `--run-cap-usd` per trap run and `BATCH_CAP` per traps batch ($5 by default) (`bench/traps`), and
+    `INVBENCH_JOB_CAP_USD` per job ($40 by default) (`bench/README.md`).
+- **How a change is judged so far:** on the traps A/B against an A/A run.
+  - **Successes come first.** Fix 4 and thinking off were both turned down for fewer successes, although thinking off
+    cost 20–40% less a trap.
+  - **Then cost per pass.**
+
+  [ADR 0002](docs/adr/0002-the-done-gate.md)
+
 ## Status
 
-The first working version (December 2026): the CLI, both providers, the tools, the loop and ACP, with unit and
-end-to-end tests against a scripted model. Benchmark runs come next, from the rig in `bench/`.
+0.3.0, December 2026: the CLI, both providers, the tools, the loop with its done-gate, and ACP.
+- **Testing:** unit and end-to-end tests against a scripted model, and the packed artifact tested as installed.
+- **Benchmark runs:** they are in [bench/results](bench/results/index.md), every run, lost ones included, with per-task
+  tables: Terminal-Bench 2 across seven harnesses on one model, and the oracle checks of Terminal-Bench 2 and SWE-bench Verified.
+- **The head-to-head on held-out tasks** comes next ([ADR 0003](docs/adr/0003-held-out-splits-and-claims.md)).
 
 ## License
 
