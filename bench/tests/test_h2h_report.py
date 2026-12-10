@@ -1459,6 +1459,29 @@ class SweBenchH2HReportTest(unittest.TestCase):
         self.assertEqual(ia_st["median_job_wall_sec"], 270 * 60.0)
         self.assertTrue(ia_st["ledger_complete"])
         self.assertAlmostEqual(ia_st["ledger_cost_total_usd"], 100 * 0.04, places=4)
+        # Attempts that didn't finish (IA's cancelled one, Droid's cut off) stay out of the cost and cost per pass, and
+        # are shown on their own line, so that the results and the ledger (101 trials each) reconcile.
+        d_st = rep["per_split"]["heldout"]["droid"]
+        c_st = rep["per_split"]["heldout"]["claude-code"]
+        self.assertEqual(ia_st["cancelled_attempts_per_run"], [1])
+        self.assertAlmostEqual(ia_st["ledger_cost_total_usd"] + ia_st["cancelled_cost_total_usd"], 101 * 0.04, places=4)
+        self.assertEqual(d_st["cancelled_attempts_per_run"], [1])
+        self.assertAlmostEqual(d_st["ledger_cost_total_usd"] + d_st["cancelled_cost_total_usd"], 101 * 0.05, places=4)
+        self.assertEqual((c_st["cancelled_attempts_per_run"], c_st["cancelled_cost_total_usd"]), ([0], 0.0))
+        self.assertAlmostEqual(ia_st["cost_per_clean_pass_usd"], round(100 * 0.04 / 73, 4), places=4)
+        md = run_cli(
+            "--ia", f"{ia_p1}+{ia_p2}",
+            "--droid", f"{d_p1}+{d_p2}",
+            "--claude-code", f"{c_p1}+{c_p2}",
+            "--splits", str(self.splits),
+            "--state-dir", str(self.state),
+            "--tasks-dir", str(self.root / "no-cache"),
+            "--expected-runs", "1",
+            "--bootstrap", "2000",
+        ).stdout
+        self.assertIn("- `invincible-agent`: cancelled attempts: $0.0400 (1 attempt)\n", md)
+        self.assertIn("- `droid`: cancelled attempts: $0.0500 (1 attempt)\n", md)
+        self.assertIn("- `claude-code`: cancelled attempts: $0.0000 (0 attempts)\n", md)
         # Adjustment is traced to exact part 2 UUID
         self.assertEqual(len(rep["adjustments"]), 1)
         self.assertEqual(rep["adjustments"][0]["job_id"], "uuid-ia-p2")
