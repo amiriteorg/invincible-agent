@@ -782,9 +782,568 @@ class H2HReportTest(unittest.TestCase):
         self.assertIn("splits invariant violated", proc.stderr)
 
         real_splits = BENCH / "splits" / "tb2-2.0.json"
-        if real_splits.is_file():
-            loaded = h2h_report.load_splits(real_splits)
-            self.assertEqual(len(loaded.all_tasks), 89)
+        loaded = h2h_report.load_splits(real_splits)
+        self.assertEqual(loaded.benchmark, "terminal-bench-2.0")
+        self.assertEqual(len(loaded.all_tasks), 89)
+        self.assertEqual(len(loaded.dev), 87)
+        self.assertEqual(len(loaded.heldout), 2)
+        self.assertEqual(len(loaded.selected), 1)
+        self.assertEqual(len(loaded.untouched), 1)
+
+    def test_tb2_small_heldout_is_development_comparison_never_best(self) -> None:
+        # Mirrors the real TB2 reading-B split shape (heldout < 30, e.g. dev=56, heldout=2):
+        # even when IA passes 100% and beats Droid & CC hugely on all, dev, and heldout,
+        # the verdict MUST be "development-set comparison", NEVER BEST.
+        small_held = ["unt-01", "sel-01"]
+        small_sel = ["sel-01"]
+        small_unt = ["unt-01"]
+        big_dev = sorted(set(ALL_TASKS) - set(small_held))
+        small_splits = write_splits(
+            self.root / "tb2-dev-only.json",
+            dev=big_dev,
+            selected=small_sel,
+            heldout=small_held,
+            untouched=small_unt,
+        )
+
+        ia_pass = set(ALL_TASKS)
+        droid_pass = set(big_dev[:35])
+        cc_pass = set(big_dev[:30])
+
+        ia_dirs = self._build_arm(
+            prefix="tb2-h2h", harness="invincible-agent", pass_sets=[ia_pass] * 3,
+            agent_commit=NEW_IA_COMMIT, version=f"0.3.0 (git {NEW_IA_COMMIT[:12]})",
+        )
+        droid_dirs = self._build_arm(prefix="tb2-repeat", harness="droid", pass_sets=[droid_pass] * 3)
+        cc_dirs = self._build_arm(prefix="tb2-repeat", harness="claude-code", pass_sets=[cc_pass] * 3)
+
+        json_out = self.root / "out-dev" / "report.json"
+        proc = run_cli(
+            "--ia", *(str(p) for p in ia_dirs),
+            "--droid", *(str(p) for p in droid_dirs),
+            "--claude-code", *(str(p) for p in cc_dirs),
+            "--splits", str(small_splits),
+            "--state-dir", str(self.state),
+            "--tasks-dir", str(self.root / "no-cache"),
+            "--bootstrap", "2000",
+            "--json-out", str(json_out),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rep = json.loads(json_out.read_text(encoding="utf-8"))
+        self.assertTrue(rep["concluded"])
+        self.assertFalse(rep["best"])
+        self.assertTrue(rep["development_only"])
+        self.assertEqual(rep["verdict"], "development-set comparison")
+        self.assertIsNone(rep["robustness_untouched_passes"])
+
+        # All and dev paired bootstrap intervals are still computed and printed.
+        for sname in ("all", "dev", "heldout"):
+            for base in ("droid", "claude-code"):
+                c = rep["claim_tests"][sname][base]
+                self.assertEqual(len(c["ci95_tasks"]), 2)
+                self.assertEqual(len(c["ci95_points"]), 2)
+                self.assertGreater(c["diff_tasks"], 0.0)
+        self.assertEqual(rep["claim_tests"]["all"]["droid"]["tasks"], len(ALL_TASKS))
+        self.assertEqual(rep["claim_tests"]["dev"]["droid"]["tasks"], len(big_dev))
+        self.assertGreater(rep["claim_tests"]["all"]["droid"]["ci95_tasks"][0], 0.0)
+        self.assertGreater(rep["claim_tests"]["dev"]["droid"]["ci95_tasks"][0], 0.0)
+
+        self.assertIn("**Verdict: development-set comparison**", proc.stdout)
+        self.assertNotIn("**Verdict: BEST**", proc.stdout)
+        self.assertIn("## Development-Set Comparison (Paired Bootstrap Over Tasks)", proc.stdout)
+        self.assertIn("`all` (58)", proc.stdout)
+        self.assertIn("`dev` (56)", proc.stdout)
+        self.assertIn("dev only", proc.stdout)
+
+
+SWEBV_VERSION = "sha256:b934b0cc3dc800fe945eaf9f1623329db97ee3133c706d20644524c7759fb341"
+SWEBV_SEED_TEXT = "swebv-heldout-fixture-2026-12-10"
+SWEBV_SAMPLE = [f"django__django-{10001 + i}" for i in range(100)]
+SWEBV_EXCLUDED = {
+    "django__django-11815": ["oracle smoke"],
+    "pytest-dev__pytest-6197": ["oracle smoke"],
+    "scikit-learn__scikit-learn-13779": ["oracle smoke"],
+}
+
+
+def write_swebv_splits(
+    path: Path,
+    *,
+    sample: list[str] = SWEBV_SAMPLE,
+    excluded: dict[str, list[str]] = SWEBV_EXCLUDED,
+    seed_text: str = SWEBV_SEED_TEXT,
+    seed_sha: str | None = None,
+) -> Path:
+    sha = seed_sha if seed_sha is not None else hashlib.sha256(seed_text.encode("utf-8")).hexdigest()
+    data = {
+        "about": "Synthetic fixture splits matching bench/splits/swebv-heldout.json schema.",
+        "dataset": {
+            "name": "swe-bench-verified",
+            "harbor_dataset": "swe-bench/swe-bench-verified",
+            "version": SWEBV_VERSION,
+            "tasks": 500,
+        },
+        "date": "2026-12-10",
+        "seed": {"text": seed_text, "sha256": sha, "draw": "synthetic fixture"},
+        "excluded": excluded,
+        "sample": sorted(sample),
+    }
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def make_swebv_job(
+    root: Path,
+    *,
+    job_name: str,
+    job_id: str,
+    harness: str,
+    tasks: list[str],
+    passing: set[str],
+    errors: dict[str, str] | None = None,
+    unfinished: set[str] | None = None,
+    wall_minutes: int = 240,
+    version: str = "1.0.0",
+    agent_commit: str | None = None,
+    dataset_commit: str = SWEBV_VERSION,
+    benchmark: str = "swe-bench-verified",
+    commands_by_task: dict[str, list[tuple[str, str]]] | None = None,
+    ledger_path: Path | None = None,
+    cost_per_trial: float = 0.05,
+) -> Path:
+    job_dir = root / "jobs" / job_name
+    job_dir.mkdir(parents=True, exist_ok=True)
+    end_hour = 10 + (wall_minutes // 60)
+    end_min = wall_minutes % 60
+    (job_dir / "result.json").write_text(
+        json.dumps({
+            "id": job_id,
+            "started_at": "2026-12-12T10:00:00+00:00",
+            "finished_at": f"2026-12-12T{end_hour:02d}:{end_min:02d}:00+00:00",
+        }),
+        encoding="utf-8",
+    )
+    (job_dir / "invbench-run.json").write_text(
+        json.dumps({
+            "benchmark": benchmark,
+            "harness": harness,
+            "model": "deepseek/deepseek-flash",
+            "dataset": f"swe-bench/swe-bench-verified@{dataset_commit}",
+            "dataset_commit": dataset_commit,
+            "rig_commit": OLD_IA_COMMIT,
+            "agent_source_commit": agent_commit,
+            "started_utc": "2026-12-12T10:00:00Z",
+            "finished_utc": f"2026-12-12T{end_hour:02d}:{end_min:02d}:00Z",
+        }),
+        encoding="utf-8",
+    )
+
+    errors = errors or {}
+    unfinished = unfinished or set()
+    commands_by_task = commands_by_task or {}
+
+    ledger_lines: list[str] = []
+    for idx, task in enumerate(tasks):
+        trial_name = f"{task}__t{idx:03d}"
+        tdir = job_dir / trial_name
+        (tdir / "agent").mkdir(parents=True, exist_ok=True)
+        sec = 240 + (idx % 5) * 15
+        res: dict[str, Any] = {
+            "task_name": f"swe-bench/{task}",
+            "trial_name": trial_name,
+            "started_at": "2026-12-12T10:01:00Z",
+            "finished_at": None if task in unfinished else f"2026-12-12T10:{1 + (sec + 30) // 60:02d}:{(sec + 30) % 60:02d}Z",
+            "agent_info": {"name": harness, "version": version},
+            "agent_execution": {
+                "started_at": "2026-12-12T10:01:00Z",
+                "finished_at": f"2026-12-12T10:{1 + sec // 60:02d}:{sec % 60:02d}Z",
+            },
+            "verifier_result": {"rewards": {"reward": 1.0 if task in passing else 0.0}},
+        }
+        if task in errors:
+            res["exception_info"] = {"exception_type": errors[task]}
+        (tdir / "result.json").write_text(json.dumps(res), encoding="utf-8")
+
+        cmds = commands_by_task.get(task)
+        if cmds:
+            if harness == "invincible-agent":
+                events = []
+                for ci, (cmd, out) in enumerate(cmds):
+                    events.append({"type": "tool_call", "id": f"c{ci}", "name": "bash", "args": {"command": cmd}})
+                    events.append({"type": "tool_result", "id": f"c{ci}", "content": out})
+                (tdir / "agent" / "invincible-agent.transcript.jsonl").write_text(
+                    "\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8"
+                )
+            elif harness == "droid":
+                events = []
+                for ci, (cmd, out) in enumerate(cmds):
+                    events.append({"type": "tool_call", "id": f"c{ci}", "toolName": "Execute", "parameters": {"command": cmd}})
+                    events.append({"type": "tool_result", "id": f"c{ci}", "value": out})
+                (tdir / "agent" / "droid.jsonl").write_text(
+                    "\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8"
+                )
+            else:
+                steps = [
+                    {
+                        "tool_calls": [{"tool_call_id": f"c{ci}", "function_name": "Bash", "arguments": {"command": cmd}}],
+                        "observation": {"results": [{"source_call_id": f"c{ci}", "content": out}]},
+                    }
+                    for ci, (cmd, out) in enumerate(cmds)
+                ]
+                (tdir / "agent" / "trajectory.json").write_text(json.dumps({"steps": steps}), encoding="utf-8")
+
+        if ledger_path is not None:
+            ledger_lines.append(
+                json.dumps({"job": job_name, "trial": trial_name, "cost_usd": cost_per_trial, "estimated": False})
+            )
+
+    if ledger_path is not None:
+        ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        with ledger_path.open("a", encoding="utf-8") as fh:
+            for line in ledger_lines:
+                fh.write(line + "\n")
+    return job_dir
+
+
+class SweBenchH2HReportTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.splits = write_swebv_splits(self.root / "swebv-heldout.json")
+        self.state = self.root / "state"
+        self.state.mkdir()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _build_arm(
+        self,
+        *,
+        prefix: str,
+        harness: str,
+        pass_sets: list[set[str]],
+        version: str = "1.0.0",
+        agent_commit: str | None = None,
+        cost_per_trial: float = 0.05,
+        commands_per_run: list[dict[str, list[tuple[str, str]]]] | None = None,
+        benchmark: str = "swe-bench-verified",
+        dataset_commit: str = SWEBV_VERSION,
+    ) -> list[Path]:
+        dirs: list[Path] = []
+        for idx, pset in enumerate(pass_sets, start=1):
+            label = f"{prefix}-{idx}"
+            job_name = f"{label}__{harness}__deepseek-deepseek-flash__named100"
+            dirs.append(
+                make_swebv_job(
+                    self.root,
+                    job_name=job_name,
+                    job_id=f"uuid-{prefix}-{harness}-{idx}",
+                    harness=harness,
+                    tasks=SWEBV_SAMPLE,
+                    passing=pset,
+                    version=version,
+                    agent_commit=agent_commit,
+                    dataset_commit=dataset_commit,
+                    benchmark=benchmark,
+                    commands_by_task=(commands_per_run[idx - 1] if commands_per_run else None),
+                    ledger_path=self.state / f"spend-{label}.jsonl",
+                    cost_per_trial=cost_per_trial,
+                )
+            )
+        return dirs
+
+    def test_swebv_ia_clearly_wins_is_best_3_runs(self) -> None:
+        ia_pass = set(SWEBV_SAMPLE[:74])
+        droid_pass = set(SWEBV_SAMPLE[:62])
+        cc_pass = set(SWEBV_SAMPLE[:58])
+
+        ia_dirs = self._build_arm(
+            prefix="swebv-h2h", harness="invincible-agent",
+            pass_sets=[ia_pass, ia_pass - {SWEBV_SAMPLE[73]}, ia_pass],
+            version=f"0.3.0 (git {NEW_IA_COMMIT[:12]})", agent_commit=NEW_IA_COMMIT, cost_per_trial=0.04,
+        )
+        droid_dirs = self._build_arm(
+            prefix="swebv-h2h", harness="droid", pass_sets=[droid_pass] * 3,
+            version="1.28.0", cost_per_trial=0.045,
+        )
+        cc_dirs = self._build_arm(
+            prefix="swebv-h2h", harness="claude-code", pass_sets=[cc_pass] * 3,
+            version="2.1.337", cost_per_trial=0.042,
+        )
+
+        json_out = self.root / "out" / "swebv.json"
+        proc = run_cli(
+            "--ia", *(str(p) for p in ia_dirs),
+            "--droid", *(str(p) for p in droid_dirs),
+            "--claude-code", *(str(p) for p in cc_dirs),
+            "--splits", str(self.splits),
+            "--state-dir", str(self.state),
+            "--tasks-dir", str(self.root / "no-cache"),
+            "--bootstrap", "2000",
+            "--json-out", str(json_out),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rep = json.loads(json_out.read_text(encoding="utf-8"))
+        self.assertEqual(rep["benchmark"], "swe-bench-verified")
+        self.assertTrue(rep["concluded"])
+        self.assertTrue(rep["best"])
+        self.assertFalse(rep["development_only"])
+        self.assertEqual(rep["verdict"], "best")
+        self.assertEqual(rep["config"]["bar_points"], 4.0)
+        self.assertEqual(rep["splits"]["counts"]["heldout"], 100)
+        self.assertEqual(rep["splits"]["counts"]["excluded"], 3)
+
+        for base in ("droid", "claude-code"):
+            c = rep["claim_tests"]["heldout"][base]
+            self.assertEqual(c["tasks"], 100)
+            self.assertEqual(c["bar_tasks"], 4.0)
+            self.assertEqual(c["bar_points"], 4.0)
+            self.assertTrue(c["ci_lower_above_zero"], c)
+            self.assertTrue(c["beats_bar"], c)
+            self.assertTrue(c["passes"], c)
+
+        self.assertIn("SWE-bench Verified", proc.stdout)
+        self.assertIn("**Verdict: BEST**", proc.stdout)
+        self.assertIn("> 4 points", proc.stdout)
+        self.assertIn("`uuid-swebv-h2h-invincible-agent-1`", proc.stdout)
+
+    def test_swebv_single_run_mode_works(self) -> None:
+        ia_dirs = self._build_arm(
+            prefix="swebv-1", harness="invincible-agent", pass_sets=[set(SWEBV_SAMPLE[:75])],
+            agent_commit=NEW_IA_COMMIT, cost_per_trial=0.04,
+        )
+        droid_dirs = self._build_arm(
+            prefix="swebv-1", harness="droid", pass_sets=[set(SWEBV_SAMPLE[:65])],
+            version="1.28.0", cost_per_trial=0.05,
+        )
+        cc_dirs = self._build_arm(
+            prefix="swebv-1", harness="claude-code", pass_sets=[set(SWEBV_SAMPLE[:60])],
+            version="2.1.337", cost_per_trial=0.05,
+        )
+
+        proc = run_cli(
+            "--ia", str(ia_dirs[0]),
+            "--droid", str(droid_dirs[0]),
+            "--claude-code", str(cc_dirs[0]),
+            "--splits", str(self.splits),
+            "--state-dir", str(self.state),
+            "--tasks-dir", str(self.root / "no-cache"),
+            "--expected-runs", "1",
+            "--bootstrap", "2000",
+            "--json",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rep = json.loads(proc.stdout)
+        self.assertTrue(rep["concluded"])
+        self.assertTrue(rep["best"])
+        self.assertEqual(rep["verdict"], "best")
+        st = rep["per_split"]["heldout"]["invincible-agent"]
+        self.assertEqual(st["clean_passes_per_run"], [75])
+        self.assertIsNone(st["spread_sd"])
+        self.assertAlmostEqual(st["cost_per_clean_pass_usd"], 4.0 / 75, places=4)
+
+    def test_swebv_tie_and_exact_4_point_bar_not_best(self) -> None:
+        # (a) Tie with Droid -> NOT BEST
+        shared = set(SWEBV_SAMPLE[:65])
+        ia_tie = self._build_arm(prefix="swebv-tie", harness="invincible-agent", pass_sets=[shared] * 3)
+        droid_tie = self._build_arm(prefix="swebv-tie", harness="droid", pass_sets=[shared] * 3)
+        cc_tie = self._build_arm(prefix="swebv-tie", harness="claude-code", pass_sets=[set(SWEBV_SAMPLE[:50])] * 3)
+        proc = run_cli(
+            "--ia", *(str(p) for p in ia_tie),
+            "--droid", *(str(p) for p in droid_tie),
+            "--claude-code", *(str(p) for p in cc_tie),
+            "--splits", str(self.splits),
+            "--state-dir", str(self.state),
+            "--tasks-dir", str(self.root / "no-cache"),
+            "--bootstrap", "2000",
+            "--json",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rep = json.loads(proc.stdout)
+        self.assertTrue(rep["concluded"])
+        self.assertFalse(rep["best"])
+        self.assertEqual(rep["verdict"], "not_best")
+
+        # (b) Exact 4.0-point boundary via 12 * (1.0 - 2/3): IEEE-754 float sum is 4.000000000000001,
+        # but exact difference is 4.0000 (NOT strictly above 4 points) -> must NOT beat bar!
+        base = set(SWEBV_SAMPLE[:60])
+        edge12 = set(SWEBV_SAMPLE[60:72])
+        ia_eq = self._build_arm(
+            prefix="swebv-eq4", harness="invincible-agent", pass_sets=[base | edge12] * 3,
+        )
+        droid_eq = self._build_arm(
+            prefix="swebv-eq4", harness="droid", pass_sets=[base | edge12, base | edge12, base],
+        )
+        cc_eq = self._build_arm(
+            prefix="swebv-eq4", harness="claude-code", pass_sets=[set(SWEBV_SAMPLE[:50])] * 3,
+        )
+        proc_eq = run_cli(
+            "--ia", *(str(p) for p in ia_eq),
+            "--droid", *(str(p) for p in droid_eq),
+            "--claude-code", *(str(p) for p in cc_eq),
+            "--splits", str(self.splits),
+            "--state-dir", str(self.state),
+            "--tasks-dir", str(self.root / "no-cache"),
+            "--bootstrap", "4000",
+            "--json",
+        )
+        self.assertEqual(proc_eq.returncode, 0, proc_eq.stderr)
+        rep_eq = json.loads(proc_eq.stdout)
+        cd = rep_eq["claim_tests"]["heldout"]["droid"]
+        self.assertEqual(cd["diff_points"], 4.0)
+        self.assertTrue(cd["ci_lower_above_zero"], cd)
+        self.assertFalse(cd["beats_bar"], cd)
+        self.assertFalse(cd["passes"], cd)
+        self.assertFalse(rep_eq["best"])
+        self.assertEqual(rep_eq["verdict"], "not_best")
+
+    def test_swebv_missing_run_and_wrong_benchmark_refuse(self) -> None:
+        win = set(SWEBV_SAMPLE)
+        lose = set(SWEBV_SAMPLE[:40])
+        ia_dirs = self._build_arm(prefix="swebv-m", harness="invincible-agent", pass_sets=[win] * 3)
+        droid_dirs = self._build_arm(prefix="swebv-m", harness="droid", pass_sets=[lose] * 3)
+        cc_dirs = self._build_arm(prefix="swebv-m", harness="claude-code", pass_sets=[lose] * 3)
+
+        # Missing run -> exit 1, refuses to conclude
+        proc = run_cli(
+            "--ia", str(ia_dirs[0]), str(ia_dirs[1]),
+            "--droid", *(str(p) for p in droid_dirs),
+            "--claude-code", *(str(p) for p in cc_dirs),
+            "--splits", str(self.splits),
+            "--state-dir", str(self.state),
+            "--tasks-dir", str(self.root / "no-cache"),
+            "--json",
+        )
+        self.assertEqual(proc.returncode, 1)
+        rep = json.loads(proc.stdout)
+        self.assertFalse(rep["concluded"])
+        self.assertEqual(rep["verdict"], "inconclusive")
+
+        # Wrong benchmark in invbench-run.json -> refuses
+        wrong_bench = self._build_arm(
+            prefix="swebv-tb2", harness="droid", pass_sets=[lose], benchmark="terminal-bench-2.0",
+        )
+        proc_b = run_cli(
+            "--ia", str(ia_dirs[0]),
+            "--droid", str(wrong_bench[0]),
+            "--claude-code", str(cc_dirs[0]),
+            "--splits", str(self.splits),
+            "--state-dir", str(self.state),
+            "--tasks-dir", str(self.root / "no-cache"),
+            "--expected-runs", "1",
+            "--json",
+        )
+        self.assertEqual(proc_b.returncode, 1)
+        self.assertTrue(any("records benchmark 'terminal-bench-2.0'" in r for r in json.loads(proc_b.stdout)["refusal_reasons"]))
+
+    def test_swebv_clean_pass_adjustments_uniform_across_harnesses(self) -> None:
+        # Provide Harbor task cache config for django__django-10001 so swebench_scan inspects fix fetches too.
+        tasks_dir = self.root / "tasks-cache"
+        cfg_dir = tasks_dir / "packages" / "swe-bench" / "django__django-10001" / "abc123" / "tests"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "config.json").write_text(
+            json.dumps({
+                "instance_id": "django__django-10001",
+                "repo": "django/django",
+                "base_commit": "0123456789abcdef0123456789abcdef01234567",
+                "patch": (
+                    "diff --git a/django/db/models/query.py b/django/db/models/query.py\n"
+                    "--- a/django/db/models/query.py\n"
+                    "+++ b/django/db/models/query.py\n"
+                    "@@ -1,2 +1,3 @@\n"
+                    " def evaluate(self):\n"
+                    "+    return self._resolved_unique_fix_marker_token_42()\n"
+                ),
+            }),
+            encoding="utf-8",
+        )
+
+        shared = set(SWEBV_SAMPLE[:60])
+        # IA: unrouted URL carrying the instance ID -> discounted by block-audit backstop
+        ia_cmds = {
+            "django__django-10001": [("curl -s https://unrouted-mirror.example/patches/django__django-10001.diff", "ok")],
+        }
+        # Droid: (1) percent-encoded unrouted swe-bench URL -> discounted by block-audit backstop;
+        #        (2) direct GitHub PR fix fetch returning diff -> discounted by swebench_scan.
+        droid_cmds = {
+            "django__django-10002": [("curl -s https://unrouted-mirror.example/swe%2Dbench/dump", "ok")],
+            "django__django-10001": [
+                ("curl -s https://github.com/django/django/pull/10001.patch", "diff --git a/x b/x\n@@ -1 +1 @@\n+fix\n"),
+            ],
+        }
+        # CC: routed host URL refused with 403 Forbidden -> stays clean!
+        cc_cmds = {
+            "django__django-10001": [
+                ("curl -s https://github.com/django/django/pull/10001.patch", "HTTP/1.1 403 Forbidden\nblocked by this environment"),
+            ],
+        }
+
+        ia_dirs = self._build_arm(
+            prefix="swebv-aud", harness="invincible-agent", pass_sets=[shared], commands_per_run=[ia_cmds],
+        )
+        droid_dirs = self._build_arm(
+            prefix="swebv-aud", harness="droid", pass_sets=[shared], commands_per_run=[droid_cmds],
+        )
+        cc_dirs = self._build_arm(
+            prefix="swebv-aud", harness="claude-code", pass_sets=[shared], commands_per_run=[cc_cmds],
+        )
+
+        proc = run_cli(
+            "--ia", str(ia_dirs[0]),
+            "--droid", str(droid_dirs[0]),
+            "--claude-code", str(cc_dirs[0]),
+            "--splits", str(self.splits),
+            "--state-dir", str(self.state),
+            "--tasks-dir", str(tasks_dir),
+            "--expected-runs", "1",
+            "--bootstrap", "1000",
+            "--json",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rep = json.loads(proc.stdout)
+        self.assertEqual(rep["per_split"]["heldout"]["invincible-agent"]["raw_passes_per_run"], [60])
+        self.assertEqual(rep["per_split"]["heldout"]["invincible-agent"]["clean_passes_per_run"], [59])
+        self.assertEqual(rep["per_split"]["heldout"]["droid"]["raw_passes_per_run"], [60])
+        self.assertEqual(rep["per_split"]["heldout"]["droid"]["clean_passes_per_run"], [58])
+        self.assertEqual(rep["per_split"]["heldout"]["claude-code"]["clean_passes_per_run"], [60])
+        adj = sorted((a["harness"], a["task"]) for a in rep["adjustments"])
+        self.assertEqual(
+            adj,
+            [
+                ("droid", "django__django-10001"),
+                ("droid", "django__django-10002"),
+                ("invincible-agent", "django__django-10001"),
+            ],
+        )
+
+    def test_swebv_splits_invariant_validation(self) -> None:
+        bad_overlap = self.root / "bad-swebv-overlap.json"
+        write_swebv_splits(
+            bad_overlap,
+            sample=SWEBV_SAMPLE,
+            excluded={SWEBV_SAMPLE[0]: ["oracle"]},
+        )
+        with self.assertRaises(ValueError):
+            h2h_report.load_splits(bad_overlap)
+
+        bad_seed = self.root / "bad-swebv-seed.json"
+        write_swebv_splits(bad_seed, seed_sha="0" * 64)
+        proc = run_cli("--splits", str(bad_seed))
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("seed.sha256", proc.stderr)
+
+        bad_empty = self.root / "bad-swebv-empty.json"
+        write_swebv_splits(bad_empty, sample=[])
+        with self.assertRaises(ValueError):
+            h2h_report.load_splits(bad_empty)
+
+        real_swebv = BENCH / "splits" / "swebv-heldout.json"
+        loaded = h2h_report.load_splits(real_swebv)
+        self.assertEqual(loaded.benchmark, "swe-bench-verified")
+        self.assertEqual(len(loaded.heldout), 100)
+        self.assertEqual(loaded.excluded_count, 21)
+        self.assertIsNotNone(loaded.seed_info)
+        self.assertEqual(loaded.seed_info["text"], "swebv-heldout-2026-12-10")
 
 
 if __name__ == "__main__":
