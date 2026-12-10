@@ -1,0 +1,27 @@
+{
+  "captured": "OpenCode 2.4.5, opencode run: its title request, which gives no max_tokens (texts replaced, shape kept)",
+  "path": "/v1/chat/completions",
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "model": "deepseek-flash",
+    "messages": [
+      {
+        "role": "system",
+        "content": "<text>"
+      },
+      {
+        "role": "user",
+        "content": "<text>"
+      }
+    ],
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    },
+    "thinking": {
+      "type": "disabled"
+    }
+  }
+}
