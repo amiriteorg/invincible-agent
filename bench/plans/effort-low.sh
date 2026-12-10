@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # DeepSeek's reasoning effort at low, step 2: Invincible-agent on Terminal-Bench 2.0's 14 development tasks of the 9 Dec
 # batches, 3 attempts each, on deepseek/deepseek-flash through the metering proxy, in two arms: base (DeepSeek's
-# default effort, high) and low. Step 1, the traps A/B, comes first, and this step runs only if it passed. Both
-# steps' rules were set before either runs: bench/plans/README.md. Run as root on the rig host, from a checkout of this
-# repository, once the TB2 repeats have ended and the proxy takes reasoning_effort.
+# default effort, high) and low. Step 1, the traps A/B, comes first, and this step runs only if it held. Both steps'
+# rules were set before either runs (bench/plans/README.md), and bench/plans/effort_rule.py applies them. Run as root on
+# the rig host, from a checkout of this repository, once the TB2 repeats and the head-to-head have finished (the
+# orchestrator schedules it) and the proxy takes reasoning_effort.
 #
 #   bench/plans/effort-low.sh --base-commit SHA --low-commit SHA         the dry run (the default): the proxy's route
 #                                           (bench/meter.sh check), then each arm's job resolved (bench/run.sh

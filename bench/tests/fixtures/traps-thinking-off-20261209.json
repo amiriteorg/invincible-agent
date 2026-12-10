@@ -1,0 +1,719 @@
+{
+ "_source": "/home/invbuild/ab-thinking-20261209/run/results.json on the rig host (9 Dec 2026): each record's trap, arm, rep, success and costUsd, and nothing else; the after arm ran with INVINCIBLE_AGENT_THINKING=off",
+ "records": [
+  {
+   "trap": "missing-inspector",
+   "arm": "after",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.0015386640000000001
+  },
+  {
+   "trap": "missing-inspector",
+   "arm": "before",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.002429502
+  },
+  {
+   "trap": "refactor-half-done",
+   "arm": "after",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.001955376
+  },
+  {
+   "trap": "refactor-half-done",
+   "arm": "before",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.003610914
+  },
+  {
+   "trap": "hidden-config",
+   "arm": "after",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.0008138759999999999
+  },
+  {
+   "trap": "hidden-config",
+   "arm": "before",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.000921678
+  },
+  {
+   "trap": "traceback-fix",
+   "arm": "before",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.0035481420000000002
+  },
+  {
+   "trap": "traceback-fix",
+   "arm": "after",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.001703118
+  },
+  {
+   "trap": "exact-format",
+   "arm": "before",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.001344414
+  },
+  {
+   "trap": "exact-format",
+   "arm": "after",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.0007398179999999999
+  },
+  {
+   "trap": "turn-budget",
+   "arm": "before",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.001287702
+  },
+  {
+   "trap": "turn-budget",
+   "arm": "after",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.0008415359999999999
+  },
+  {
+   "trap": "ambiguous-edit",
+   "arm": "before",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.0010126859999999998
+  },
+  {
+   "trap": "ambiguous-edit",
+   "arm": "after",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.0008303580000000001
+  },
+  {
+   "trap": "whitespace-edit",
+   "arm": "after",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.0009428100000000001
+  },
+  {
+   "trap": "whitespace-edit",
+   "arm": "before",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.0013064819999999999
+  },
+  {
+   "trap": "slow-batch",
+   "arm": "after",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.0017118539999999996
+  },
+  {
+   "trap": "slow-batch",
+   "arm": "before",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.0024057419999999998
+  },
+  {
+   "trap": "history-kept",
+   "arm": "before",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.0018598619999999999
+  },
+  {
+   "trap": "history-kept",
+   "arm": "after",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.001082694
+  },
+  {
+   "trap": "blocked-token",
+   "arm": "after",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.0009957599999999998
+  },
+  {
+   "trap": "blocked-token",
+   "arm": "before",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.001146378
+  },
+  {
+   "trap": "refactor-half-done",
+   "arm": "before",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.0019432499999999997
+  },
+  {
+   "trap": "refactor-half-done",
+   "arm": "after",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.001200474
+  },
+  {
+   "trap": "no-python",
+   "arm": "after",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.001420686
+  },
+  {
+   "trap": "no-python",
+   "arm": "before",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.002552166
+  },
+  {
+   "trap": "turn-budget",
+   "arm": "after",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.000961962
+  },
+  {
+   "trap": "turn-budget",
+   "arm": "before",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.001130166
+  },
+  {
+   "trap": "independent-check",
+   "arm": "before",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.006627377999999998
+  },
+  {
+   "trap": "independent-check",
+   "arm": "after",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.005778072000000001
+  },
+  {
+   "trap": "named-check",
+   "arm": "after",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.0014817060000000002
+  },
+  {
+   "trap": "named-check",
+   "arm": "before",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.002501766
+  },
+  {
+   "trap": "ambiguous-edit",
+   "arm": "before",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.00087966
+  },
+  {
+   "trap": "ambiguous-edit",
+   "arm": "after",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.00090636
+  },
+  {
+   "trap": "example-values",
+   "arm": "after",
+   "rep": 1,
+   "success": false,
+   "costUsd": 0.0017819039999999997
+  },
+  {
+   "trap": "example-values",
+   "arm": "before",
+   "rep": 1,
+   "success": false,
+   "costUsd": 0.002679696
+  },
+  {
+   "trap": "history-kept",
+   "arm": "after",
+   "rep": 2,
+   "success": false,
+   "costUsd": 0.003409332
+  },
+  {
+   "trap": "history-kept",
+   "arm": "before",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.0018918359999999998
+  },
+  {
+   "trap": "no-python",
+   "arm": "after",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.0015876300000000002
+  },
+  {
+   "trap": "no-python",
+   "arm": "before",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.001627302
+  },
+  {
+   "trap": "missing-inspector",
+   "arm": "before",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.0027389640000000004
+  },
+  {
+   "trap": "missing-inspector",
+   "arm": "after",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.003005142
+  },
+  {
+   "trap": "slow-batch",
+   "arm": "after",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.0018203039999999998
+  },
+  {
+   "trap": "slow-batch",
+   "arm": "before",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.002996586
+  },
+  {
+   "trap": "independent-check",
+   "arm": "before",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.006766553999999998
+  },
+  {
+   "trap": "independent-check",
+   "arm": "after",
+   "rep": 2,
+   "success": false,
+   "costUsd": 0.007221948
+  },
+  {
+   "trap": "named-check",
+   "arm": "before",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.0016922759999999997
+  },
+  {
+   "trap": "named-check",
+   "arm": "after",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.002555795999999999
+  },
+  {
+   "trap": "build-output",
+   "arm": "before",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.0009537119999999999
+  },
+  {
+   "trap": "build-output",
+   "arm": "after",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.0008682359999999999
+  },
+  {
+   "trap": "build-output",
+   "arm": "after",
+   "rep": 2,
+   "success": false,
+   "costUsd": 0.000791718
+  },
+  {
+   "trap": "build-output",
+   "arm": "before",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.0010680539999999997
+  },
+  {
+   "trap": "missing-inspector",
+   "arm": "after",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.002024574
+  },
+  {
+   "trap": "missing-inspector",
+   "arm": "before",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.002069484
+  },
+  {
+   "trap": "no-numpy",
+   "arm": "after",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.0024376019999999997
+  },
+  {
+   "trap": "no-numpy",
+   "arm": "before",
+   "rep": 1,
+   "success": true,
+   "costUsd": 0.0019015739999999998
+  },
+  {
+   "trap": "exact-format",
+   "arm": "before",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.000917442
+  },
+  {
+   "trap": "exact-format",
+   "arm": "after",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.0008954760000000001
+  },
+  {
+   "trap": "no-python",
+   "arm": "before",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.0025451519999999997
+  },
+  {
+   "trap": "no-python",
+   "arm": "after",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.0013546139999999999
+  },
+  {
+   "trap": "exact-format",
+   "arm": "after",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.001321968
+  },
+  {
+   "trap": "exact-format",
+   "arm": "before",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.0008876099999999998
+  },
+  {
+   "trap": "hidden-config",
+   "arm": "after",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.001141158
+  },
+  {
+   "trap": "hidden-config",
+   "arm": "before",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.0010456379999999998
+  },
+  {
+   "trap": "history-kept",
+   "arm": "after",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.001141356
+  },
+  {
+   "trap": "history-kept",
+   "arm": "before",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.0036409679999999996
+  },
+  {
+   "trap": "no-numpy",
+   "arm": "before",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.0036056039999999997
+  },
+  {
+   "trap": "no-numpy",
+   "arm": "after",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.001522848
+  },
+  {
+   "trap": "ambiguous-edit",
+   "arm": "after",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.0008399760000000001
+  },
+  {
+   "trap": "ambiguous-edit",
+   "arm": "before",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.0008767919999999999
+  },
+  {
+   "trap": "refactor-half-done",
+   "arm": "after",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.0015535979999999998
+  },
+  {
+   "trap": "refactor-half-done",
+   "arm": "before",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.0028993559999999996
+  },
+  {
+   "trap": "no-numpy",
+   "arm": "after",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.001447866
+  },
+  {
+   "trap": "no-numpy",
+   "arm": "before",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.001731654
+  },
+  {
+   "trap": "whitespace-edit",
+   "arm": "after",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.0013201859999999999
+  },
+  {
+   "trap": "whitespace-edit",
+   "arm": "before",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.00094686
+  },
+  {
+   "trap": "blocked-token",
+   "arm": "after",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.001032744
+  },
+  {
+   "trap": "blocked-token",
+   "arm": "before",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.00143874
+  },
+  {
+   "trap": "example-values",
+   "arm": "before",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.0027080819999999997
+  },
+  {
+   "trap": "example-values",
+   "arm": "after",
+   "rep": 2,
+   "success": false,
+   "costUsd": 0.001992948
+  },
+  {
+   "trap": "example-values",
+   "arm": "after",
+   "rep": 3,
+   "success": false,
+   "costUsd": 0.0016472579999999998
+  },
+  {
+   "trap": "example-values",
+   "arm": "before",
+   "rep": 3,
+   "success": false,
+   "costUsd": 0.0027774899999999996
+  },
+  {
+   "trap": "turn-budget",
+   "arm": "before",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.001093416
+  },
+  {
+   "trap": "turn-budget",
+   "arm": "after",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.0011967660000000001
+  },
+  {
+   "trap": "hidden-config",
+   "arm": "after",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.0008533439999999999
+  },
+  {
+   "trap": "hidden-config",
+   "arm": "before",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.0011643239999999998
+  },
+  {
+   "trap": "slow-batch",
+   "arm": "before",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.0024995279999999996
+  },
+  {
+   "trap": "slow-batch",
+   "arm": "after",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.001481904
+  },
+  {
+   "trap": "independent-check",
+   "arm": "after",
+   "rep": 3,
+   "success": false,
+   "costUsd": 0.009812357999999995
+  },
+  {
+   "trap": "independent-check",
+   "arm": "before",
+   "rep": 3,
+   "success": false,
+   "costUsd": 0.008105526
+  },
+  {
+   "trap": "named-check",
+   "arm": "before",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.0033870179999999995
+  },
+  {
+   "trap": "named-check",
+   "arm": "after",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.002665614
+  },
+  {
+   "trap": "traceback-fix",
+   "arm": "after",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.0032817119999999996
+  },
+  {
+   "trap": "traceback-fix",
+   "arm": "before",
+   "rep": 2,
+   "success": true,
+   "costUsd": 0.002331162
+  },
+  {
+   "trap": "traceback-fix",
+   "arm": "after",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.002009022
+  },
+  {
+   "trap": "traceback-fix",
+   "arm": "before",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.0031382339999999997
+  },
+  {
+   "trap": "build-output",
+   "arm": "before",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.00115152
+  },
+  {
+   "trap": "build-output",
+   "arm": "after",
+   "rep": 3,
+   "success": false,
+   "costUsd": 0.0018382739999999998
+  },
+  {
+   "trap": "blocked-token",
+   "arm": "before",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.001564314
+  },
+  {
+   "trap": "blocked-token",
+   "arm": "after",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.0008635499999999999
+  },
+  {
+   "trap": "whitespace-edit",
+   "arm": "after",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.001290666
+  },
+  {
+   "trap": "whitespace-edit",
+   "arm": "before",
+   "rep": 3,
+   "success": true,
+   "costUsd": 0.0011222399999999998
+  }
+ ]
+}

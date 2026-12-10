@@ -111,8 +111,13 @@ Docker, Harbor and control socket.
 
 ## effort-low.sh: DeepSeek's reasoning effort at low
 
-**The question.** Does DeepSeek's `reasoning_effort: low` cut Invincible-agent's cost per pass without costing passes?
-If it does, it becomes DeepSeek's setting in IA's profile (`src/providers/profiles.ts`).
+**The question.** Does DeepSeek's `reasoning_effort: low` cut Invincible-agent's cost without costing passes? If it
+does, it becomes DeepSeek's setting in IA's profile (`src/providers/profiles.ts`).
+
+**The prior result: thinking off is closed.** The traps A/B of 9 Dec, `INVINCIBLE_AGENT_THINKING=off` against the
+default, lost successes: 48/51 fell to 43/51 by its saved report (44/51 in that day's read-out), at about 20% less
+cost. It was rejected, and this plan doesn't test it again. The rule below stops that result at its first step
+(`bench/tests/test_effort_rule.py` runs it on the saved runs).
 
 **Why this lever.** IA's TB2 development runs (6–9 Dec), read from each trial's usage events (development tasks only):
 - **Reasoning is about 55% of what IA spends on deepseek-flash:** 45–52% of the dollars as output (66–70% of the
@@ -123,60 +128,90 @@ If it does, it becomes DeepSeek's setting in IA's profile (`src/providers/profil
 - **Every other lever is 3% or less of the bill.**
 
 DeepSeek's `reasoning_effort` takes `none`, `low`, `high` (the default) and `max`; `medium` and `xhigh` map to `high`
-(api-docs.deepseek.com/api/create-chat-completion). IA sends it with `--effort` (`INVINCIBLE_AGENT_EFFORT`). `none`,
-thinking off, was measured on the traps on 9 Dec: 20–40% cheaper a trap, but successes went from 48/51 to 44/51, so it
-was turned down. `low` is between the two.
+(api-docs.deepseek.com/api/create-chat-completion). IA sends it with `--effort` (`INVINCIBLE_AGENT_EFFORT`).
 
-**Before either step:** the proxy takes `reasoning_effort` (#132, then root's `bench/meter/install-ultra.sh`, a restart
-of invmeter and `bench/meter.sh check`), and the TB2 repeats have ended.
+**When.** Not before the TB2 repeats and the head-to-head have finished: the orchestrator schedules it. And not before
+the proxy takes `reasoning_effort` (#132, then root's `bench/meter/install-ultra.sh`, a restart of invmeter and
+`bench/meter.sh check`).
 
-**Step 1, the traps A/B.** One build, the after arm with the effort at low; about $0.25 (fix 4's A/B cost $0.243):
+**The arms.** Each step compares DeepSeek's default effort (high) with low, on the same units, 3 runs each:
 
-```sh
-AFTER_ENV="INVINCIBLE_AGENT_EFFORT=low" NODE=... CHECKOUT=<main's commit> OUT=... sh bench/traps/paid/deepseek-aa.sh
-```
+| Step | Units | Before | After |
+|---|---|---|---|
+| 1, the traps A/B | the 17 traps | main's commit on the day | the same build, with `INVINCIBLE_AGENT_EFFORT=low` |
+| 2, `effort-low.sh` | 14 TB2 development tasks | base: `--base-commit`, main's commit on the day | low: `--low-commit`, the base plus DeepSeek's profile at effort low, with `test/golden/requests` rewritten, on a branch of this repository, made only once step 1 has held |
 
-The rule, set before it runs. Go on to step 2 only if both hold, else stop, and DeepSeek keeps its default:
-- **Successes:** the after arm's are no fewer than the before arm's, as fix 4 and thinking off were judged.
-- **Cost:** the after arm's is at most 85% of the before arm's, as the report counts it.
+- **The tasks of step 2:** the 9 Dec batches' 14 development tasks, their 15 less the one held out
+  (`bench/splits/tb2-2.0.json`). The result is a development-set comparison, as TB2 is reported.
+- **Step 2's settings:** as `heldout-donegate.sh`'s: deepseek-flash through the proxy, concurrency 4, blocked,
+  headless, the install cache and the peak hold, one arm after the other, $4 an arm on the proxy.
+- **Cost, estimated:** about $0.25 for step 1 (fix 4's A/B cost $0.243), and about $1.2 an arm for step 2 (the 9 Dec
+  arms cost $1.20–1.31 for 45 trials).
 
-**Step 2, `effort-low.sh`.** Two arms, base and low, on Terminal-Bench 2.0:
+**The rule,** set before either step runs: `bench/plans/effort_rule.py`, whose constants
+`bench/tests/test_effort_rule.py` pins.
+- **Paired by unit,** a trap or a task:
+  - D, the after arm's successes less the before arm's;
+  - R, the after arm's total cost over the before arm's.
+- **The bootstrap:**
+  - 10,000 resamples of the units, with replacement, a unit's two arms taken together;
+  - `random.Random(20261210)`;
+  - one-sided 90% bounds: of the sorted resamples, the lower bound is the value at index ⌊0.1·(n−1)⌋ and the
+    upper bound the value at index ⌊0.9·(n−1)⌋, counting from 0.
+- **Step 1, a screen:** go on to step 2 only if R ≤ 0.90 and D's lower bound is −3 or more (of 51).
+- **Step 2, the decision:** make low DeepSeek's setting only if:
+  - R ≤ 0.85, and R's upper bound is below 1: the cost is down;
+  - D's lower bound is −2 or more, of 42: the passes are not worse past the margin.
+  - Otherwise the default stays.
+- **What counts:**
+  - A trap run succeeds when its record says so, and costs its `costUsd`.
+  - A TB2 trial passes when its reward is 1 or more; an error doesn't pass. It costs IA's own `cost_usd`.
+  - A run with no cost counts $0, and the rule names it.
 
-| Arm | Invincible-agent |
-|---|---|
-| base | `--base-commit`: main's commit on the day |
-| low | `--low-commit`: the base commit plus one change, DeepSeek's profile at effort low (`src/providers/profiles.ts`, with `test/golden/requests/deepseek.json` rewritten), on a branch of this repository. Made only once step 1 has passed. |
+**How it behaves.** Simulated from the recorded runs (inferred): the 14 tasks' pass rates and per-trial costs in the 9 Dec
+arms, and each trap's in the 9 Dec traps files; 400 simulated experiments a cell.
 
-- **The tasks:** the 9 Dec batches' 14 development tasks: the 15 of `heldout-donegate.sh` less the one held out
-  (`bench/splits/tb2-2.0.json`). 3 attempts each, 42 trials an arm. They are development tasks, so the result is a
-  development-set comparison, as TB2 is reported.
-- **The settings:** as `heldout-donegate.sh`'s: deepseek-flash through the proxy, concurrency 4, blocked, headless,
-  the install cache and the peak hold, one arm after the other. $4 an arm on the proxy.
-- **Cost and time, estimated:** about $1.2 an arm (the 9 Dec arms cost $1.20–1.31 for 45 trials), and 2–3 h an arm.
+| If low truly… | Step 1 goes on | Step 2 adopts | Both |
+|---|---|---|---|
+| loses no passes and costs 25% less | 0.63 | 0.70 | 0.44 |
+| loses no passes and costs 15% less | 0.55 | 0.42 | 0.23 |
+| loses no passes and saves nothing | 0.01 | 0.00 | 0.00 |
+| loses 5 points of pass rate and costs 25% less | 0.20 | 0.21 | 0.04 |
+| loses 10 points of pass rate and costs 25% less | 0.08 | 0.04 | 0.00 |
 
-The rule, set before it runs. Make `low` DeepSeek's setting (merge the low commit) only if both hold, else it stays:
-- **Passes:** the low arm's are at least the base arm's less 2, of 42. The 9 Dec arms, on these 14 tasks and the held-out
-  one, passed 39, 43 and 41 of 45: a spread of 4.
-- **Cost per pass:** the low arm's is at most 85% of the base arm's: each job's proxy count (`meter-run.json`) over
-  its passes (`results/<job>.json`). 15% is the smallest saving worth changing the default. With reasoning about 55% of
-  the bill, it needs reasoning cut by about a quarter.
+- **It is cautious:** a real saving with no loss gets through about 44% of the time, and a 5-point loss about 4%.
+- **More data:** more attempts per task barely help, since the spread comes from which tasks are resampled; more
+  tasks would.
+- **On the 9 Dec traps files, step 1 stops all four:**
+  - the A/A and fixes 1–3, for saving nothing (R 0.96 and 0.95);
+  - fix 4 (R 1.12);
+  - thinking off (D −5, lower bound −8).
 
 **Running it:**
 
 ```sh
-bench/plans/effort-low.sh --base-commit <sha> --low-commit <sha>                  # the dry run, both arms
-bench/plans/effort-low.sh --base-commit <sha> --low-commit <sha> --run            # base, then low
-bench/plans/effort-low.sh --run --arm low --low-commit <sha> --label-suffix r2   # one arm: effort-low-r2
+# step 1, then its rule: go on only if it says the rule holds (exit 0)
+AFTER_ENV="INVINCIBLE_AGENT_EFFORT=low" NODE=... CHECKOUT=<main's commit> OUT=<out> sh bench/traps/paid/deepseek-aa.sh
+python3 -I bench/plans/effort_rule.py traps <out>/run/results.json
+# step 2: the dry run, the arms, then the rule
+bench/plans/effort-low.sh --base-commit <sha> --low-commit <sha>
+bench/plans/effort-low.sh --base-commit <sha> --low-commit <sha> --run
+python3 -I bench/plans/effort_rule.py tb2 /srv/invincible-bench/jobs/effort-base__invincible-agent__deepseek-deepseek-flash__named14 \
+  /srv/invincible-bench/jobs/effort-low__invincible-agent__deepseek-deepseek-flash__named14
 ```
 
-Both commits take full 40-character hashes, and they must differ. For each arm, Harbor's dry run should report 42
-trials. An existing job fails the dry run; SIGTERM to the plan stops the running batch, as with `heldout-donegate.sh`.
+- **`effort-low.sh`'s commits:** both take full 40-character hashes, and they must differ.
+- **Its dry run:** for each arm, Harbor's dry run should report 42 trials. An existing job fails it.
+- **Stopping:** SIGTERM to the plan stops the running batch, as with `heldout-donegate.sh`. One arm runs with
+  `--arm`, a re-run with `--label-suffix`.
 
-**What to report,** for each arm:
-- **Passes:** of 42, and per task of 3.
-- **Cost:** per pass, the proxy's count.
-- **Tokens:** reasoning (`final.usage.reasoning_tokens`, summed), and output.
-- **Turns,** and `max_turns` and `timeout` endings.
-- **The cache-hit ratio:** an effort change shouldn't break caching.
+**What to report,** for each step: the rule's output (`--json` for the record); then, for each arm:
+- passes of 42, and per task of 3;
+- cost per pass, the proxy's count;
+- reasoning tokens (`final.usage.reasoning_tokens`, summed) and output tokens;
+- turns, and `max_turns` and `timeout` endings;
+- the cache-hit ratio: an effort change shouldn't break caching.
 
-**Tests:** `bench/tests/test_effort_low.py`, in the rig's sandbox, as `heldout-donegate.sh`'s.
+**Tests:**
+- `bench/tests/test_effort_low.py`, for the script, in the rig's sandbox as `heldout-donegate.sh`'s;
+- `bench/tests/test_effort_rule.py`, for the rule.
