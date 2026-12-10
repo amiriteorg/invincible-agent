@@ -21,6 +21,15 @@ describe("the command line", () => {
     assert.equal(version.stdout.trim(), VERSION);
   });
 
+  it("runs a command that never reads its input, however much input it is given", async () => {
+    // --help exits without reading stdin. A megabyte is more than a pipe holds, so writing it outlives the CLI and
+    // fails with EPIPE, every time. Under load, the empty input every run gets can lose the same race: once, "prints
+    // help and version" failed on it.
+    const help = await runCli(["--help"], { input: "x".repeat(1_000_000) });
+    assert.equal(help.code, 0);
+    assert.match(help.stdout, /-p "<task>"/);
+  });
+
   it("keeps its version the same as package.json's", () => {
     assert.equal(JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version, VERSION);
   });

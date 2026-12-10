@@ -45,6 +45,12 @@ export function runCli(args: string[], options: { env?: NodeJS.ProcessEnv; input
       reject(new Error(`the CLI took longer than ${options.timeoutMs ?? 30_000} ms\nstdout: ${stdout}\nstderr: ${stderr}`));
     }, options.timeoutMs ?? 30_000);
     child.on("error", reject);
+    // A run that never reads its stdin (--help, a usage error) can exit before its input is written: the pipe's other
+    // end is closed then, and the write fails with EPIPE (or ECONNRESET). That says nothing of the run, whose code and
+    // output do; left unhandled, it was an uncaught exception that failed whichever test was running.
+    child.stdin.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EPIPE" && error.code !== "ECONNRESET") reject(error);
+    });
     child.on("close", (code) => {
       clearTimeout(timer);
       const events = stdout
