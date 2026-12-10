@@ -305,15 +305,13 @@ below what `free` reports gets a line of its own. Both lines appear only in a co
 new trap: the traps run without container limits.
 
 **Its arms:**
-- **Step 1, the traps A/B, the no-change screen:** as for the other fixes. `BEFORE` is main's commit on the day,
-  `AFTER` is this fix's head with that commit merged in, and `CHECKOUT` is a checkout at `AFTER`. The traps' host has no
-  container limits: the runner sets none, and IA reads them at the root of `/sys/fs/cgroup`, where a host has no
-  `cpu.max` or `memory.max`. So both arms should get the same system prompt (inferred from the code), and the screen
-  checks that nothing else changed.
-- **Step 2:** `bench/plans/dev14-ab.sh --label container-limits --base-commit <BEFORE> --after-commit <AFTER>`, on the
-  same two commits.
-- **Cost, estimated:** about $0.26 for step 1 (fix 4's A/B of 17 traps cost $0.243), and $1.2–1.3 an arm for step 2
-  (the 9 Dec arms).
+- **Step 1, the traps A/B: skipped, since the traps can't see this fix.** IA reads the limits at the root of
+  `/sys/fs/cgroup`, and the traps' host has none there. On 10 Dec 2026 the orchestrator checked, read-only on the
+  traps' host: `ls /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max` found neither file, as root and as invbuild (run by
+  `runuser`, in cgroup `0::/user.slice/…/session-….scope`). Both arms would get the same system prompt there.
+- **Step 2, this fix's test:** `bench/plans/dev14-ab.sh --label container-limits --base-commit <BEFORE> --after-commit
+  <AFTER>`, where `BEFORE` is main's commit on the day and `AFTER` is this fix's head with that commit merged in.
+- **Cost, estimated:** $1.2–1.3 an arm (the 9 Dec arms).
 
 **Where the arms differ: every one of step 2's tasks has limits below the host's.** Each task's `[environment]` in
 Terminal-Bench 2.0 at 69671fbaac6d67a7ef0dfec016cc38a64ef7a77c (`bench/splits/tb2-2.0.json`), read on 10 Dec 2026:
@@ -328,5 +326,5 @@ The rig's host shows 32 CPUs and 181 GiB (a recorded trial's `nproc` and `free`)
 get both lines.
 
 **Fixed before any run.** The rule is `quality_rule.py` as fixed in cc6d97693d6d377a43e7bfcb42986c1cea809515 (#140) on
-10 Dec 2026. These arms were set in #143 on 10 Dec 2026, before any run: that commit is this A/B's pre-registration.
-The fix doesn't merge before both steps hold.
+10 Dec 2026; step 2's part of it decides. These arms were set in #143 on 10 Dec 2026, before any run: that commit is
+this A/B's pre-registration. The fix doesn't merge before step 2 holds.
