@@ -8,7 +8,7 @@
   "linter": {
     "enabled": true,
     "rules": {
-      "recommended": true,
+      "preset": "recommended",
       "style": {
         // `!` after a check the compiler can't follow, with noUncheckedIndexedAccess on: the codebase's own style.
         "noNonNullAssertion": "off"
