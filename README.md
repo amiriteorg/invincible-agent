@@ -391,9 +391,10 @@ side); one it can't be shown is a note in the text saying why. When the client o
 jobs, terminals and MCP servers, and what those started), then exits 0. A second signal, or a stop that takes more
 than 5 s, exits at once.
 
-The MCP servers `session/new` names are started with the session (all at once) and stopped with it: stdio servers
-and HTTP ones (Streamable HTTP; `initialize` advertises `mcpCapabilities: {http: true, sse: false}`, so the older SSE
-transport is left out). Their tools join the session's own as `mcp__<server>__<tool>`, and a server's
+The MCP servers `session/new` names are started with the session (all at once) and stopped with it: stdio servers,
+HTTP ones (Streamable HTTP), and the client's own over the ACP connection (`"type": "acp"`, the ACP RFD
+"MCP-over-ACP": each request an `mcp/message` to the client, with no MCP handshake). `initialize` advertises
+`mcpCapabilities: {http: true, sse: false, acp: true}`, so the older SSE transport is left out. Their tools join the session's own as `mcp__<server>__<tool>`, and a server's
 `instructions` join the system prompt. A tool the server doesn't mark read-only asks permission in the modes that
 ask before commands. A stdio server gets the agent's environment without the keys the shell doesn't see, plus the
 variables the client gives it. A server that can't start (or uses SSE) is left out, and the client hears so at the
