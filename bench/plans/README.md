@@ -108,3 +108,74 @@ bench/plans/heldout-donegate.sh --fixes-commit <sha> --run --label-suffix r2   #
 
 **Tests:** `bench/tests/test_heldout_donegate.py`. It runs the plan in the rig's sandbox, with fake
 Docker, Harbor and control socket.
+
+## effort-low.sh: DeepSeek's reasoning effort at low
+
+**The question.** Does DeepSeek's `reasoning_effort: low` cut Invincible-agent's cost per pass without costing passes?
+If it does, it becomes DeepSeek's setting in IA's profile (`src/providers/profiles.ts`).
+
+**Why this lever.** IA's TB2 development runs (6–9 Dec), read from each trial's usage events (development tasks only):
+- **Reasoning is about 55% of what IA spends on deepseek-flash:** 45–52% of the dollars as output (66–70% of the
+  output tokens), and 4–9% more as cache reads of it in later requests.
+- **Caching is at its floor:** 98.3–98.8% of input tokens came from cache, and no request broke the cached prefix but
+  those right after an image result, when older images are dropped.
+- **Every other lever is 3% or less of the bill.**
+
+DeepSeek's `reasoning_effort` takes `none`, `low`, `high` (the default) and `max`; `medium` and `xhigh` map to `high`
+(api-docs.deepseek.com/api/create-chat-completion). IA sends it with `--effort` (`INVINCIBLE_AGENT_EFFORT`). `none`,
+thinking off, was measured on the traps on 9 Dec: 20–40% cheaper a trap, but successes went from 48/51 to 44/51, so it
+was turned down. `low` is between the two.
+
+**Before either step:** the proxy takes `reasoning_effort` (#132, then root's `bench/meter/install-ultra.sh`, a restart
+of invmeter and `bench/meter.sh check`), and the TB2 repeats have ended.
+
+**Step 1, the traps A/B.** One build, the after arm with the effort at low; about $0.25 (fix 4's A/B cost $0.243):
+
+```sh
+AFTER_ENV="INVINCIBLE_AGENT_EFFORT=low" NODE=... CHECKOUT=<main's commit> OUT=... sh bench/traps/paid/deepseek-aa.sh
+```
+
+The rule, set before it runs. Go on to step 2 only if both hold, else stop, and DeepSeek keeps its default:
+- **Successes:** the after arm's are no fewer than the before arm's, as fix 4 and thinking off were judged.
+- **Cost:** the after arm's is at most 85% of the before arm's, as the report counts it.
+
+**Step 2, `effort-low.sh`.** Two arms, base and low, on Terminal-Bench 2.0:
+
+| Arm | Invincible-agent |
+|---|---|
+| base | `--base-commit`: main's commit on the day |
+| low | `--low-commit`: the base commit plus one change, DeepSeek's profile at effort low (`src/providers/profiles.ts`, with `test/golden/requests/deepseek.json` rewritten), on a branch of this repository. Made only once step 1 has passed. |
+
+- **The tasks:** the 9 Dec batches' 14 development tasks: the 15 of `heldout-donegate.sh` less the one held out
+  (`bench/splits/tb2-2.0.json`). 3 attempts each, 42 trials an arm. They are development tasks, so the result is a
+  development-set comparison, as TB2 is reported.
+- **The settings:** as `heldout-donegate.sh`'s: deepseek-flash through the proxy, concurrency 4, blocked, headless,
+  the install cache and the peak hold, one arm after the other. $4 an arm on the proxy.
+- **Cost and time, estimated:** about $1.2 an arm (the 9 Dec arms cost $1.20–1.31 for 45 trials), and 2–3 h an arm.
+
+The rule, set before it runs. Make `low` DeepSeek's setting (merge the low commit) only if both hold, else it stays:
+- **Passes:** the low arm's are at least the base arm's less 2, of 42. The 9 Dec arms, on these 14 tasks and the held-out
+  one, passed 39, 43 and 41 of 45: a spread of 4.
+- **Cost per pass:** the low arm's is at most 85% of the base arm's: each job's proxy count (`meter-run.json`) over
+  its passes (`results/<job>.json`). 15% is the smallest saving worth changing the default. With reasoning about 55% of
+  the bill, it needs reasoning cut by about a quarter.
+
+**Running it:**
+
+```sh
+bench/plans/effort-low.sh --base-commit <sha> --low-commit <sha>                  # the dry run, both arms
+bench/plans/effort-low.sh --base-commit <sha> --low-commit <sha> --run            # base, then low
+bench/plans/effort-low.sh --run --arm low --low-commit <sha> --label-suffix r2   # one arm: effort-low-r2
+```
+
+Both commits take full 40-character hashes, and they must differ. For each arm, Harbor's dry run should report 42
+trials. An existing job fails the dry run; SIGTERM to the plan stops the running batch, as with `heldout-donegate.sh`.
+
+**What to report,** for each arm:
+- **Passes:** of 42, and per task of 3.
+- **Cost:** per pass, the proxy's count.
+- **Tokens:** reasoning (`final.usage.reasoning_tokens`, summed), and output.
+- **Turns,** and `max_turns` and `timeout` endings.
+- **The cache-hit ratio:** an effort change shouldn't break caching.
+
+**Tests:** `bench/tests/test_effort_low.py`, in the rig's sandbox, as `heldout-donegate.sh`'s.
