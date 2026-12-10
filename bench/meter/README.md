@@ -12,11 +12,13 @@ it holds the spend caps for every paid run.
     sign-in token (Invincible-agent's own check), stops the start, and the message never quotes the key.
 - **Runs.**
   - Root alone opens and closes runs, on a control socket that is mode 0600 inside the service's 0700 runtime folder:
-    - `POST /runs` with `{run, capUsd, upstreams?, dayCapUsd?}`;
+    - `POST /runs` with `{run, capUsd, upstreams?, dayCapUsd?, client?}`; `client` is the harness its requests come
+      from, `invincible-agent` by default (see "Other harnesses");
     - `DELETE /runs/<token>`;
     - `GET /runs`: the open runs by name, never a token. Each has `capUsd`, `spentUsd`, `reservedUsd`, `inFlight`,
-      `requests`, `stopped` (a reply came at a non-standard speed or tier) and `refused` (its requests refused for its
-      own cap or day cap, `runCap`, and for the day's, `dayCap`; the day's is checked first). A closed run isn't listed.
+      `requests`, `stopped` (a reply came at a non-standard speed or tier), `refused` (its requests refused for its
+      own cap or day cap, `runCap`, and for the day's, `dayCap`; the day's is checked first) and `client`. A closed run
+      isn't listed.
       `runs.example.json` shows the shape. The rig's `meter.sh` reads it to stop a batch whose run is stopped,
       refused or gone;
     - `GET /status`.
@@ -44,8 +46,21 @@ it holds the spend caps for every paid run.
     say so, are refused too, until the golden requests carry them. `thinking` is carried by one: DeepSeek's switch
     (`INVINCIBLE_AGENT_THINKING`, `deepseek-thinking-off.json`), whose `enabled` is Flash's default and whose
     `disabled` only shortens the reply, so neither raises the worst case.
-  - **No beta headers** (`anthropic-beta`): each can switch on a feature the worst case doesn't cover. Only
-    `anthropic-version` is passed on.
+  - **No beta headers** (`anthropic-beta`), not even an empty one: each can switch on a feature the worst case doesn't
+    cover. Only `anthropic-version` is passed on.
+- **Other harnesses.** A run opened with `client` `claude-code` or `opencode` may send what that harness sends beyond
+  IA's own requests (`CLIENTS` in `proxy.ts`, read off one captured request of each, `test/fixtures/meter-clients`),
+  and only to DeepSeek's upstreams: `claude-code` to `deepseek-anthropic`, `opencode` to `deepseek`. Any other
+  upstream is refused (403) for such a run.
+  - `claude-code`: the fields `metadata.user_id`, `thinking.{type,display,budget_tokens}` (a budget a whole number above
+    0, reserved on top of `max_tokens`) and `context_management.edits`, each edit a `clear_thinking_20251015` with
+    `type` and `keep` alone (compaction, billed apart from the reply's counts, is refused); the query `?beta=true`,
+    which stays at the meter; and these `anthropic-beta` values, passed on: `interleaved-thinking-2025-05-14`,
+    `context-management-2025-06-27`, `mid-conversation-tool-changes-2026-07-01`, `advanced-tool-use-2025-11-20`,
+    `effort-2025-11-24`. `claude-code-20250219` and `thinking-token-count-2026-05-13`, which Claude Code sends and
+    Anthropic's reference doesn't document, are kept from the provider. Any other value is refused.
+  - `opencode`: a request without `max_tokens` (its title request) is reserved at 1M tokens, the most any request may
+    ask: the provider's default output isn't something IA's table can vouch for.
   - **Inline content only:** the block and part types IA sends, with images in base64 (Anthropic) or as `data:` URLs
     (OpenAI-style). An image or document the provider would fetch itself, from a URL or a file, is refused.
   - The model must be one the upstream lists, exactly.
@@ -83,7 +98,8 @@ it holds the spend caps for every paid run.
     run with a day cap, no more than is left of that today. So a $20 run with a $2 day cap opens under a $2 day cap.
   - **After the reply,** the reservation becomes the provider's own count, priced with cache writes by their lifetime
     (5 minutes at 1.25× input, an hour at 2×). It stays whole when the reply's counts can't be read: a non-number,
-    a broken stream, a timeout, the client gone.
+    a broken stream, a timeout, the client gone, or an Anthropic-style stream with no output count after its
+    `message_start` (whose own counts are partial).
 - **Limits.**
   - **Slots:** at most 8 requests are under way at once, and 4 for any one run (`maxInFlightPerRun`), so one run can't
     take them all; 429 past either. A request takes its slot before its body is

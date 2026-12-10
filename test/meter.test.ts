@@ -31,7 +31,7 @@ import { createServer, request, type ClientRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { Meter, worstCaseUsd, type MeterConfig, type Upstream } from "../bench/meter/proxy.ts";
+import { CLIENTS, Meter, worstCaseUsd, type MeterConfig, type Upstream } from "../bench/meter/proxy.ts";
 import type { Price } from "../src/providers/models.ts";
 import { startFakeModel, type FakeModel, type FakeTurn } from "./helpers/fake-model.ts";
 import { ROOT, shortTempDir, tempDir } from "./helpers/run.ts";
@@ -861,11 +861,8 @@ describe("the metering proxy", () => {
     assert.equal(upA.requests.length, 1, "nothing more reached the provider");
     const closed = await control(m.socket, "DELETE", `/runs/${token}`);
     const worst = worstCaseUsd(PRICES["claude-haiku-5-5"]!, "anthropic", Buffer.byteLength(request), 100, new Date());
-    const counted = (1000 * 1 + 1 * 5) / 1e6;
-    assert.ok(
-      Math.abs(Number(closed.json.spentUsd) - Math.max(worst, 2 * counted)) < 1e-12,
-      `${String(closed.json.spentUsd)} for ${Math.max(worst, 2 * counted)}`,
-    );
+    // It ended with message_start's counts alone, partial: unknown, so its reservation, twice for the speed.
+    assert.ok(Math.abs(Number(closed.json.spentUsd) - 2 * worst) < 1e-12, `${String(closed.json.spentUsd)} for ${2 * worst}`);
     // OpenAI-style: a tier other than the default, on any chunk.
     const token2 = await open(m.socket, "tier", 0.5);
     assert.equal((await postCut(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token2}` }, chat())).status, 502);
@@ -873,10 +870,40 @@ describe("the metering proxy", () => {
     assert.equal(up.requests.length, 1);
   });
 
+  it("charges an Anthropic-style stream its whole reservation when no final output count comes after message_start", async () => {
+    const start = `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { id: "m", type: "message", role: "assistant", content: [], usage: { input_tokens: 1000, output_tokens: 1 } } })}\n\n`;
+    const delta = `event: message_delta\ndata: ${JSON.stringify({ type: "message_delta", delta: { stop_reason: "end_turn" } })}\n\n`;
+    const stop = `event: message_stop\ndata: {"type":"message_stop"}\n\n`;
+    const finalDelta = `event: message_delta\ndata: ${JSON.stringify({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 7 } })}\n\n`;
+    const sse = { status: 200, headers: { "content-type": "text/event-stream" } };
+    const upA = await fake("anthropic", [
+      { ...sse, body: `${start}${delta}${stop}` },
+      { ...sse, body: `${start}${finalDelta}${stop}` },
+    ]);
+    const m = await startMeter("partial", { anth: anthUp(upA.url) });
+    const request = JSON.stringify({ model: "claude-haiku-5-5", max_tokens: 100, stream: true, messages: [{ role: "user", content: "hi" }] });
+    const worst = worstCaseUsd(PRICES["claude-haiku-5-5"]!, "anthropic", Buffer.byteLength(request), 100, new Date());
+    const spentBy = async (run: string): Promise<number> => {
+      const token = await open(m.socket, run, 0.5);
+      assert.equal((await post(`${m.base}/anth/v1/messages`, { "x-api-key": token, "anthropic-version": "2023-06-01" }, request)).status, 200);
+      return Number((await control(m.socket, "DELETE", `/runs/${token}`)).json.spentUsd);
+    };
+    const partial = await spentBy("partial");
+    assert.ok(Math.abs(partial - worst) < 1e-12, `${partial} for its reservation ${worst}`);
+    // With its final count, the reply is charged its own counts.
+    const whole = await spentBy("whole");
+    assert.ok(Math.abs(whole - priceOf(1000, 7, PRICES["claude-haiku-5-5"]!)) < 1e-12, `${whole}`);
+  });
+
   it("N2: takes Claude Code's and OpenCode's own requests only in runs opened for them, by their client's profile", async () => {
     const upA = await fake("anthropic", turns(4));
     const up = await fake("openai", turns(4));
-    const m = await startMeter("clients", { dsa: anthUp(upA.url, "deepseek-flash"), deep: deep(up.url) }, { dayCapUsd: 10 });
+    const upOther = await fake("anthropic", turns(2));
+    const m = await startMeter(
+      "clients",
+      { "deepseek-anthropic": anthUp(upA.url, "deepseek-flash"), deepseek: deep(up.url), anthropic: anthUp(upOther.url, "deepseek-flash") },
+      { dayCapUsd: 10 },
+    );
     type Captured = { path: string; headers: Record<string, string>; body: Record<string, unknown> };
     const fixture = (name: string): Captured => JSON.parse(readFileSync(join(ROOT, "test", "fixtures", "meter-clients", `${name}.json`), "utf8")) as Captured;
     const cc = fixture("claude-code");
@@ -885,8 +912,8 @@ describe("the metering proxy", () => {
     // As each harness posts through the meter: Claude Code to <base>/v1/messages?beta=true, OpenCode to <base>/chat/completions.
     const send = (token: string, f: Captured, headers: Record<string, string> = {}, body = f.body) =>
       f.path.startsWith("/v1/messages")
-        ? post(`${m.base}/dsa${f.path}`, { ...f.headers, "x-api-key": token, ...headers }, JSON.stringify(body))
-        : post(`${m.base}/deep/chat/completions`, { ...f.headers, authorization: `Bearer ${token}`, ...headers }, JSON.stringify(body));
+        ? post(`${m.base}/deepseek-anthropic${f.path}`, { ...f.headers, "x-api-key": token, ...headers }, JSON.stringify(body))
+        : post(`${m.base}/deepseek/chat/completions`, { ...f.headers, authorization: `Bearer ${token}`, ...headers }, JSON.stringify(body));
     const openFor = async (run: string, capUsd: number, client?: string): Promise<string> => {
       const r = await control(m.socket, "POST", "/runs", { run, capUsd, ...(client === undefined ? {} : { client }) });
       assert.equal(r.status, 200, JSON.stringify(r.json));
@@ -907,21 +934,69 @@ describe("the metering proxy", () => {
     assert.equal(taken.status, 200, taken.text);
     const got = upA.requests.at(-1)!;
     assert.equal(got.path, "/v1/messages", "the query stays at the meter");
-    assert.equal(got.headers["anthropic-beta"], cc.headers["anthropic-beta"]);
+    // The five betas in Anthropic's reference go on; the two it doesn't document never reach the provider.
+    assert.equal(
+      got.headers["anthropic-beta"],
+      "interleaved-thinking-2025-05-14,context-management-2025-06-27,mid-conversation-tool-changes-2026-07-01,advanced-tool-use-2025-11-20,effort-2025-11-24",
+    );
+    assert.deepEqual(CLIENTS["claude-code"].betas, [
+      "interleaved-thinking-2025-05-14",
+      "context-management-2025-06-27",
+      "mid-conversation-tool-changes-2026-07-01",
+      "advanced-tool-use-2025-11-20",
+      "effort-2025-11-24",
+    ]);
+    assert.deepEqual(CLIENTS["claude-code"].dropped, ["claude-code-20250219", "thinking-token-count-2026-05-13"]);
+    assert.deepEqual([CLIENTS["claude-code"].upstreams, CLIENTS.opencode.upstreams], [["deepseek-anthropic"], ["deepseek"]]);
     assert.deepEqual(Object.keys(got.body as object).sort(), Object.keys(cc.body).sort());
-    const otherBeta = await send(claude, cc, { "anthropic-beta": `${cc.headers["anthropic-beta"]},fast-mode-2026-02-01` });
-    assert.deepEqual([otherBeta.status, message(otherBeta)], [400, "meter: beta headers aren't allowed"]);
+    for (const extra of ["fast-mode-2026-02-01", "context-1m-2025-08-07", "web-search-2025-03-05"]) {
+      const otherBeta = await send(claude, cc, { "anthropic-beta": `${cc.headers["anthropic-beta"]},${extra}` });
+      assert.deepEqual([otherBeta.status, message(otherBeta)], [400, "meter: beta headers aren't allowed"], extra);
+    }
     for (const [extra, want] of [
       [{ speed: "fast" }, "meter: speed isn't allowed: only the standard speed is metered"],
       [{ service_tier: "priority" }, 'meter: the request field "service_tier" isn\'t allowed'],
       [{ thinking: { type: "enabled", budget_tokens: 1000, extra: 1 } }, 'meter: the request field "thinking.extra" isn\'t allowed'],
+      [{ metadata: { user_id: "u", other: 1 } }, 'meter: the request field "metadata.other" isn\'t allowed'],
+      [{ context_management: { edits: [], trigger: 1 } }, 'meter: the request field "context_management.trigger" isn\'t allowed'],
+      [
+        { context_management: { edits: [{ type: "compact_20260112", trigger: { type: "input_tokens", value: 1 } }] } },
+        'meter: the request field "context_management.edits.type" isn\'t allowed',
+      ],
+      [
+        { context_management: { edits: [{ type: "clear_thinking_20251015", keep: "all", anything: {} }] } },
+        'meter: the request field "context_management.edits.anything" isn\'t allowed',
+      ],
+      [{ context_management: { edits: "all" } }, 'meter: the request field "context_management.edits" isn\'t allowed'],
+      ...(["999999", 1.5, -5, 0] as const).map(
+        (budget) =>
+          [
+            { thinking: { type: "enabled", budget_tokens: budget } },
+            'meter: the request field "thinking.budget_tokens" must be a whole number above 0',
+          ] as const,
+      ),
     ] as const) {
       const r = await send(claude, cc, {}, { ...cc.body, ...extra });
       assert.deepEqual([r.status, message(r)], [400, want], JSON.stringify(extra));
     }
-    // Claude Code's profile is the Anthropic format's: over an OpenAI-style upstream its run has IA's rules.
-    const crossed = await send(claude, title);
-    assert.equal(crossed.status, 400);
+    // Claude Code's profile is DeepSeek's Anthropic endpoint alone: not Anthropic's own, not the OpenAI-style one.
+    const toAnthropic = await post(`${m.base}/anthropic${cc.path}`, { ...cc.headers, "x-api-key": claude }, JSON.stringify(cc.body));
+    assert.equal(toAnthropic.status, 403, toAnthropic.text);
+    assert.equal(upOther.requests.length, 0, "nothing reached Anthropic");
+    assert.equal((await send(claude, title)).status, 403);
+    // A thinking budget is reserved on top of max_tokens: 100,000 more tokens of output don't fit a cap of $0.01.
+    const tight = await openFor("claude-tight", 0.01, "claude-code");
+    const budgeted = await send(tight, cc, {}, { ...cc.body, max_tokens: 1000, thinking: { type: "enabled", budget_tokens: 100_000 } });
+    assert.equal(budgeted.status, 402, budgeted.text);
+    // IA's own runs: a blank or empty beta header is refused, as any beta is.
+    for (const blank of ["", " , "]) {
+      const r = await post(
+        `${m.base}/anthropic/v1/messages`,
+        { "x-api-key": ia, "anthropic-version": "2023-06-01", "anthropic-beta": blank },
+        JSON.stringify({ model: "deepseek-flash", max_tokens: 100, stream: true, messages: [{ role: "user", content: "hi" }] }),
+      );
+      assert.deepEqual([r.status, message(r)], [400, "meter: beta headers aren't allowed"], JSON.stringify(blank));
+    }
 
     // A run of OpenCode's: its title request is reserved at the most a request may ask (1M tokens, $0.60 at these prices).
     const small = await openFor("opencode-small", 0.5, "opencode");
