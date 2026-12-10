@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""The rule for the next round's quality fixes (bench/plans/README.md), set before any of their runs. Each fix's A/B
+has two steps: the traps first, then, only if they held, the 14 TB2 development tasks (bench/plans/dev14-ab.sh). Paired
+by unit (a trap or a task), with effort-low's bootstrap, seed and resamples (bench/plans/effort_rule.py, unchanged).
+
+    python3 -I bench/plans/quality_rule.py traps <results.json>          # deepseek-aa.sh's: arms "before" and "after"
+    python3 -I bench/plans/quality_rule.py tb2 <base job> <after job>    # two Harbor job folders
+
+It prints the statistics, their bootstrap bounds and the verdict, and exits 0 when the step's rule holds, 1 when it
+doesn't, 2 on bad input. It only reads, with the standard library alone, so it runs isolated (-I) anywhere.
+
+The rule, per step (its numbers are the constants below):
+- **Step 1, the traps:** no fewer successes (D, after's successes less before's, is 0 or more), and R, after's total
+  cost over before's, at most TRAPS_COST. The bootstrap's bounds are printed, not ruled on.
+- **Step 2, TB2:** D's bootstrap lower bound is at least -TB2_MARGIN (of 42), and the cost per pass, after's over
+  before's, is at most TB2_COST_PER_PASS.
+- **The bootstrap:** effort_rule's: RESAMPLES resamples of the units, with replacement, a unit's two arms together,
+  random.Random(SEED); the lower bound is the sorted resamples' value at index floor(QUANTILE * (n - 1)).
+
+What counts is effort_rule's: a trap run succeeds when its record says so and costs its costUsd; a TB2 trial passes at a
+reward of 1 or more, an error doesn't pass, and it costs IA's own cost_usd. A run with no cost counts $0, named.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import random
+import sys
+from pathlib import Path
+from typing import Any
+
+_spec = importlib.util.spec_from_file_location("effort_rule", Path(__file__).resolve().parent / "effort_rule.py")
+assert _spec and _spec.loader
+effort_rule = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(effort_rule)
+
+SEED = effort_rule.SEED            # 20261210
+RESAMPLES = effort_rule.RESAMPLES  # 10,000
+QUANTILE = effort_rule.QUANTILE    # 0.10: one-sided 90% bounds
+TRAPS_COST = 1.10                  # step 1: R at most this, and no fewer successes
+TB2_MARGIN = 2                     # step 2: D's lower bound at least -2 (of 42)
+TB2_COST_PER_PASS = 1.10           # step 2: cost per pass at most 1.10 x the base's
+
+Runs = dict[str, dict[str, list[tuple[bool, float]]]]
+
+
+def per_pass(runs: Runs, arm: str) -> float:
+    """An arm's cost per success: inf with none."""
+    succ = sum(ok for arms in runs.values() for ok, _ in arms[arm])
+    cost = sum(c for arms in runs.values() for _, c in arms[arm])
+    return cost / succ if succ else float("inf")
+
+
+def decide(runs: Runs, step: str, before: str, after: str, resamples: int = RESAMPLES, seed: int = SEED) -> dict[str, Any]:
+    """The step's numbers and verdict."""
+    names = sorted(runs)
+    if not names:
+        raise ValueError("no units")
+    for name in names:
+        for arm in (before, after):
+            if not runs[name].get(arm):
+                raise ValueError(f"unit {name} has no runs in the {arm} arm: the arms must be paired")
+    d, r = effort_rule.statistics(runs, before, after)
+    rng = random.Random(seed)
+    ds: list[float] = []
+    rs: list[float] = []
+    for _ in range(resamples):
+        sample = {f"{i}": runs[rng.choice(names)] for i in range(len(names))}
+        sd, sr = effort_rule.statistics(sample, before, after)
+        ds.append(sd)
+        rs.append(sr)
+    d_lower = effort_rule.rank(ds, QUANTILE)
+    r_upper = effort_rule.rank(rs, 1 - QUANTILE)
+    pb, pa = per_pass(runs, before), per_pass(runs, after)
+    cpp = pa / pb if pb not in (0.0, float("inf")) else (0.0 if pa != float("inf") else float("inf"))
+    if step == "traps":
+        cost_ok, succ_ok = r <= TRAPS_COST, d >= 0
+    elif step == "tb2":
+        cost_ok, succ_ok = cpp <= TB2_COST_PER_PASS, d_lower >= -TB2_MARGIN
+    else:
+        raise ValueError(f"no such step: {step}")
+    return {
+        "step": step,
+        "units": len(names),
+        "runs": {arm: sum(len(runs[n][arm]) for n in names) for arm in (before, after)},
+        "successes": {arm: sum(ok for n in names for ok, _ in runs[n][arm]) for arm in (before, after)},
+        "cost_usd": {arm: round(sum(c for n in names for _, c in runs[n][arm]), 6) for arm in (before, after)},
+        "D": d,
+        "D_lower": d_lower,
+        "R": round(r, 4),
+        "R_upper": round(r_upper, 4),
+        "cost_per_pass_ratio": round(cpp, 4) if cpp != float("inf") else None,
+        "resamples": resamples,
+        "seed": seed,
+        "quantile": QUANTILE,
+        "cost_ok": cost_ok,
+        "successes_ok": succ_ok,
+        "holds": cost_ok and succ_ok,
+    }
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="The next round's quality fixes: their A/B's rule, by step.")
+    sub = parser.add_subparsers(dest="step", required=True)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--json", action="store_true", help="print JSON")
+    traps = sub.add_parser("traps", parents=[common], help="step 1: deepseek-aa.sh's results.json, arms before and after")
+    traps.add_argument("results", type=Path)
+    tb2 = sub.add_parser("tb2", parents=[common], help="step 2: the base arm's job folder and the after arm's")
+    tb2.add_argument("base", type=Path)
+    tb2.add_argument("after", type=Path)
+    args = parser.parse_args(argv)
+    try:
+        if args.step == "traps":
+            runs, unpriced = effort_rule.traps_runs(args.results)
+            verdict = decide(runs, "traps", "before", "after")
+        else:
+            for job in (args.base, args.after):
+                if not job.is_dir():
+                    raise ValueError(f"{job} is not a folder")
+            low_named, unpriced = effort_rule.tb2_runs(args.base, args.after)
+            runs = {u: {"base": arms.get("base", []), "after": arms.get("low", [])} for u, arms in low_named.items()}
+            unpriced = [u.replace("low ", "after ", 1) for u in unpriced]
+            verdict = decide(runs, "tb2", "base", "after")
+    except (OSError, ValueError) as e:
+        print(f"quality_rule: {e}", file=sys.stderr)
+        return 2
+    verdict["unpriced"] = unpriced
+    if args.json:
+        print(json.dumps(verdict, indent=1))
+    else:
+        v = verdict
+        arms = list(v["runs"])
+        print(f"{v['step']}: {v['units']} units; " + ", ".join(f"{a} {v['successes'][a]}/{v['runs'][a]} at ${v['cost_usd'][a]:.4f}" for a in arms))
+        print(f"successes D = {v['D']:+d} (lower bound {v['D_lower']:+.0f}); cost R = {v['R']} (upper bound {v['R_upper']}); cost per pass ratio {v['cost_per_pass_ratio']}")
+        if v["step"] == "traps":
+            print(f"step 1: no fewer successes ({'yes' if v['successes_ok'] else 'no'}), R at most {TRAPS_COST} ({'yes' if v['cost_ok'] else 'no'})")
+        else:
+            print(f"step 2: D's lower bound at least -{TB2_MARGIN} ({'yes' if v['successes_ok'] else 'no'}), cost per pass at most {TB2_COST_PER_PASS}x ({'yes' if v['cost_ok'] else 'no'})")
+        print(f"bootstrap: {v['resamples']} paired resamples of the units, seed {v['seed']}, one-sided {1 - v['quantile']:.0%} bounds")
+        if unpriced:
+            print(f"unpriced (counted at $0): {', '.join(unpriced)}")
+        print("the rule holds" if v["holds"] else "the rule doesn't hold")
+    return 0 if verdict["holds"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
