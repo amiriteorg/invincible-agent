@@ -18,7 +18,12 @@ const lock = (version: string, packages: Record<string, unknown> = {}, root: Rec
 const DEPENDENCY = { "node_modules/some-dependency": { version: "1.0.0", resolved: "https://registry.npmjs.org/some-dependency/-/some-dependency-1.0.0.tgz" } };
 
 /** The first `name` on PATH's folders, or undefined. */
-const onPath = (name: string, path: string): string | undefined => path.split(delimiter).filter(Boolean).map((d) => join(d, name)).find((p) => existsSync(p));
+const onPath = (name: string, path: string): string | undefined =>
+  path
+    .split(delimiter)
+    .filter(Boolean)
+    .map((d) => join(d, name))
+    .find((p) => existsSync(p));
 
 interface Outcome {
   ok: boolean;
@@ -31,7 +36,12 @@ interface Outcome {
  * run.ts copied in; then prepareCheckout of that commit, run by this node with PATH = a folder holding git, /usr/bin
  * and /bin. Skips when that PATH would still find node or npm, or this node has no npm beside it.
  */
-function checkout(t: TestContext, armLock: string, rootLock: string, opts: { nodeModules?: boolean; npmDir?: string } = {}): { out: Outcome; home: string; repo: string; cleanup: () => void } | undefined {
+function checkout(
+  t: TestContext,
+  armLock: string,
+  rootLock: string,
+  opts: { nodeModules?: boolean; npmDir?: string } = {},
+): { out: Outcome; home: string; repo: string; cleanup: () => void } | undefined {
   const scratch = tempDir("arm-lock-");
   const home = join(scratch.path, "home");
   const bin = join(scratch.path, "bin");
@@ -51,7 +61,18 @@ function checkout(t: TestContext, armLock: string, rootLock: string, opts: { nod
     t.skip(found.length ? `${found.join(" and ")} on /usr/bin or /bin here: PATH can't leave them out` : "no npm beside this node");
     return undefined;
   }
-  const env = { PATH: path, HOME: home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(home, "none"), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid", npm_config_cache: join(home, "npm-cache"), npm_config_update_notifier: "false" };
+  const env = {
+    PATH: path,
+    HOME: home,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: join(home, "none"),
+    GIT_AUTHOR_NAME: "t",
+    GIT_AUTHOR_EMAIL: "t@example.invalid",
+    GIT_COMMITTER_NAME: "t",
+    GIT_COMMITTER_EMAIL: "t@example.invalid",
+    npm_config_cache: join(home, "npm-cache"),
+    npm_config_update_notifier: "false",
+  };
   const repo = join(scratch.path, "repo");
   execFileSync(git, ["init", "-q", "-b", "main", repo], { env });
   writeFileSync(join(repo, "package.json"), `${JSON.stringify({ name: "arm", version: "1.0.0" })}\n`);
@@ -80,7 +101,10 @@ describe("an arm's checkout whose lockfile isn't this checkout's", () => {
     if (!c) return;
     try {
       assert.deepEqual([c.out.ok, c.out.error], [true, undefined]);
-      assert.ok(!existsSync(join(c.out.dir!, "node_modules")) || !lstatSync(join(c.out.dir!, "node_modules")).isSymbolicLink(), "its own install, not this checkout's node_modules");
+      assert.ok(
+        !existsSync(join(c.out.dir!, "node_modules")) || !lstatSync(join(c.out.dir!, "node_modules")).isSymbolicLink(),
+        "its own install, not this checkout's node_modules",
+      );
       assert.ok(readdirSync(join(c.home, "npm-cache", "_logs")).length > 0, "npm ran: it left its log");
     } finally {
       c.cleanup();
@@ -128,11 +152,27 @@ describe("an arm's checkout whose lockfile isn't this checkout's", () => {
       const base = file("base.json", lock("1.0.0", DEPENDENCY));
       const cases: [string, string, boolean][] = [
         ["the same", lock("1.0.0", DEPENDENCY), true],
-        ["its version bumped, at the top and in packages[\"\"]", lock("2.0.0", DEPENDENCY), true],
-        ["its version bumped at the top alone", lock("1.0.0", DEPENDENCY).replace('"version": "1.0.0",\n  "lockfileVersion"', '"version": "2.0.0",\n  "lockfileVersion"'), true],
-        ["the same, keys in another order", `${JSON.stringify({ packages: JSON.parse(lock("1.0.0", DEPENDENCY)).packages, requires: true, lockfileVersion: 3, version: "1.0.0", name: "arm" })}\n`, true],
-        ["a dependency at another version", lock("1.0.0", { "node_modules/some-dependency": { ...DEPENDENCY["node_modules/some-dependency"], version: "1.0.1" } }), false],
-        ["a dependency resolved elsewhere", lock("1.0.0", { "node_modules/some-dependency": { ...DEPENDENCY["node_modules/some-dependency"], resolved: "https://example.invalid/x.tgz" } }), false],
+        ['its version bumped, at the top and in packages[""]', lock("2.0.0", DEPENDENCY), true],
+        [
+          "its version bumped at the top alone",
+          lock("1.0.0", DEPENDENCY).replace('"version": "1.0.0",\n  "lockfileVersion"', '"version": "2.0.0",\n  "lockfileVersion"'),
+          true,
+        ],
+        [
+          "the same, keys in another order",
+          `${JSON.stringify({ packages: JSON.parse(lock("1.0.0", DEPENDENCY)).packages, requires: true, lockfileVersion: 3, version: "1.0.0", name: "arm" })}\n`,
+          true,
+        ],
+        [
+          "a dependency at another version",
+          lock("1.0.0", { "node_modules/some-dependency": { ...DEPENDENCY["node_modules/some-dependency"], version: "1.0.1" } }),
+          false,
+        ],
+        [
+          "a dependency resolved elsewhere",
+          lock("1.0.0", { "node_modules/some-dependency": { ...DEPENDENCY["node_modules/some-dependency"], resolved: "https://example.invalid/x.tgz" } }),
+          false,
+        ],
         ["a dependency more", lock("1.0.0", { ...DEPENDENCY, "node_modules/another": { version: "2.0.0" } }), false],
         ["a dependency fewer", lock("1.0.0"), false],
         ["the root's dependencies changed", lock("1.0.0", DEPENDENCY, { dependencies: { "some-dependency": "^1.0.0" } }), false],

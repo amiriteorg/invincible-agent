@@ -31,7 +31,10 @@ describe("headless runs", () => {
   it("creates a file, runs it and finishes (OpenAI-style model)", async () => {
     const work = join(dir.path, "hello");
     const model = await startFakeModel("openai", [
-      { text: "I'll write the script.", toolCalls: [{ name: "write", arguments: { path: "hello.js", content: "console.log('hello from ' + process.argv[2]);\n" } }] },
+      {
+        text: "I'll write the script.",
+        toolCalls: [{ name: "write", arguments: { path: "hello.js", content: "console.log('hello from ' + process.argv[2]);\n" } }],
+      },
       { toolCalls: [{ name: "bash", arguments: { command: "node hello.js agent" } }] },
       (req) => {
         assert.match(lastToolResult(req), /hello from agent/);
@@ -62,7 +65,22 @@ describe("headless runs", () => {
       assert.equal(first.headers.authorization, "Bearer sk-test-not-a-real-key-0123456789");
       assert.deepEqual(
         (first.body.tools as { function: { name: string } }[]).map((t) => t.function.name),
-        ["bash", "read", "edit", "apply_patch", "write", "glob", "grep", "plan", "bash_output", "bash_kill", "verify", "terminal_start", "terminal_send", "terminal_close"],
+        [
+          "bash",
+          "read",
+          "edit",
+          "apply_patch",
+          "write",
+          "glob",
+          "grep",
+          "plan",
+          "bash_output",
+          "bash_kill",
+          "verify",
+          "terminal_start",
+          "terminal_send",
+          "terminal_close",
+        ],
       );
       assert.match(lastToolResult(model.requests[1]!), /\[turn 1 of 200\]/);
       // The key never reaches stdout or stderr.
@@ -162,7 +180,15 @@ describe("headless runs", () => {
     const model = await startFakeModel("openai", [
       {
         toolCalls: [
-          { name: "plan", arguments: { items: [{ text: "write calc.js", status: "in_progress" }, { text: "test it", status: "pending" }] } },
+          {
+            name: "plan",
+            arguments: {
+              items: [
+                { text: "write calc.js", status: "in_progress" },
+                { text: "test it", status: "pending" },
+              ],
+            },
+          },
           { name: "write", arguments: { path: "calc.js", content: "console.log(2 + 2);\n" } },
         ],
       },
@@ -175,7 +201,15 @@ describe("headless runs", () => {
         return {
           toolCalls: [
             { name: "bash", arguments: { command: "node calc.js" } },
-            { name: "plan", arguments: { items: [{ text: "write calc.js", status: "completed" }, { text: "test it", status: "completed" }] } },
+            {
+              name: "plan",
+              arguments: {
+                items: [
+                  { text: "write calc.js", status: "completed" },
+                  { text: "test it", status: "completed" },
+                ],
+              },
+            },
           ],
         };
       },
@@ -202,7 +236,13 @@ describe("headless runs", () => {
       { text: "   " },
       (req) => {
         assert.match(String(openAIMessages(req).at(-1)!.content), /Your last reply was empty/);
-        return { toolCalls: [{ name: "read", arguments: { path: "x.txt" } }, { name: "read", arguments: { path: "y.txt" } }, { name: "grep", arguments: { pattern: "y" } }] };
+        return {
+          toolCalls: [
+            { name: "read", arguments: { path: "x.txt" } },
+            { name: "read", arguments: { path: "y.txt" } },
+            { name: "grep", arguments: { pattern: "y" } },
+          ],
+        };
       },
       { text: "The answer is", finish: "length" },
       (req) => {
@@ -232,7 +272,12 @@ describe("headless runs", () => {
     const model = await startFakeModel("openai", [
       { toolCalls: [{ name: "bash", arguments: { command: "sleep 2.5; echo slow-done", run_in_background: true } }] },
       // Both read-only, so they run together: the first finishes last.
-      { toolCalls: [{ name: "bash_output", arguments: { id: "bg1", wait_seconds: 5 } }, { name: "read", arguments: { path: "fast.txt" } }] },
+      {
+        toolCalls: [
+          { name: "bash_output", arguments: { id: "bg1", wait_seconds: 5 } },
+          { name: "read", arguments: { path: "fast.txt" } },
+        ],
+      },
       { text: "done" },
     ]);
     try {
@@ -280,7 +325,10 @@ describe("headless runs", () => {
   it("gives up with a clear error when retries run out, exit code 1", async () => {
     const work = join(dir.path, "giveup");
     await import("node:fs").then((fs) => fs.mkdirSync(work));
-    const model = await startFakeModel("openai", Array.from({ length: 20 }, () => ({ status: 503 })));
+    const model = await startFakeModel(
+      "openai",
+      Array.from({ length: 20 }, () => ({ status: 503 })),
+    );
     try {
       const run = await runCli(["-p", "Say hello.", "--cwd", work, "--json", ...modelArgs(model.url)], {
         env: testEnv({ INVINCIBLE_AGENT_RETRY_ATTEMPTS: "3" }),
@@ -309,7 +357,9 @@ describe("headless runs", () => {
       { text: "Done." },
     ]);
     try {
-      const run = await runCli(["-p", "Look.", "--cwd", work, "--json", ...modelArgs(model.url, "openai", [])], { env: testEnv({ INVINCIBLE_AGENT_API_KEY_FILE: keyFile }) });
+      const run = await runCli(["-p", "Look.", "--cwd", work, "--json", ...modelArgs(model.url, "openai", [])], {
+        env: testEnv({ INVINCIBLE_AGENT_API_KEY_FILE: keyFile }),
+      });
       expectExit(run, 0, model);
       assert.deepEqual(
         model.requests.map((r) => r.headers.authorization),
@@ -453,7 +503,9 @@ describe("headless runs", () => {
       const checked = await runCli(["-p", "Write the config.", "--cwd", work, "--json", ...modelArgs(on.url)]);
       expectExit(checked, 0, on);
       assert.deepEqual(final(checked.events).files_not_parsing, ["conf.json"]);
-      const unchecked = await runCli(["-p", "Write the config.", "--cwd", work, "--json", ...modelArgs(off.url)], { env: testEnv({ INVINCIBLE_AGENT_SYNTAX_CHECK: "off" }) });
+      const unchecked = await runCli(["-p", "Write the config.", "--cwd", work, "--json", ...modelArgs(off.url)], {
+        env: testEnv({ INVINCIBLE_AGENT_SYNTAX_CHECK: "off" }),
+      });
       expectExit(unchecked, 0, off);
       assert.equal(final(unchecked.events).files_not_parsing, null, "not checked: not known");
       assert.equal(counters(unchecked.events).syntax_errors_after_edit, 0);
@@ -469,7 +521,13 @@ describe("headless runs", () => {
   it("refuses a commit that would add the run's API key, never showing it, and counts it in tool_errors_by (bash:secret)", async () => {
     const work = join(dir.path, "secret-commit");
     await import("node:fs").then((fs) => fs.mkdirSync(work));
-    for (const args of [["init", "-q"], ["config", "user.email", "test@example.com"], ["config", "user.name", "Test"], ["config", "commit.gpgsign", "false"], ["config", "core.hooksPath", ".git/no-hooks"]]) {
+    for (const args of [
+      ["init", "-q"],
+      ["config", "user.email", "test@example.com"],
+      ["config", "user.name", "Test"],
+      ["config", "commit.gpgsign", "false"],
+      ["config", "core.hooksPath", ".git/no-hooks"],
+    ]) {
       execFileSync("git", args, { cwd: work });
     }
     const key = testEnv().FAKE_KEY!;
@@ -503,7 +561,10 @@ describe("headless runs", () => {
   it("stops at the turn limit with exit code 1", async () => {
     const work = join(dir.path, "turns");
     await import("node:fs").then((fs) => fs.mkdirSync(work));
-    const model = await startFakeModel("openai", Array.from({ length: 5 }, () => ({ toolCalls: [{ name: "bash", arguments: { command: "true" } }] })));
+    const model = await startFakeModel(
+      "openai",
+      Array.from({ length: 5 }, () => ({ toolCalls: [{ name: "bash", arguments: { command: "true" } }] })),
+    );
     try {
       const run = await runCli(["-p", "Loop.", "--cwd", work, "--json", "--max-turns", "3", ...modelArgs(model.url)]);
       assert.equal(run.code, 1);
@@ -538,7 +599,10 @@ describe("headless runs", () => {
     await import("node:fs").then((fs) => fs.mkdirSync(work));
     // Input next to free and output $2 per million tokens, with replies of at most 100 tokens: a request's worst case is
     // $0.0002, and each request here costs $0.0001 (the fake model's 50 tokens out).
-    const model = await startFakeModel("openai", Array.from({ length: 6 }, () => ({ toolCalls: [{ name: "bash", arguments: { command: "true" } }] })));
+    const model = await startFakeModel(
+      "openai",
+      Array.from({ length: 6 }, () => ({ toolCalls: [{ name: "bash", arguments: { command: "true" } }] })),
+    );
     try {
       const run = await runCli(["-p", "Loop.", "--cwd", work, "--json", "--max-budget-usd", "0.00045", "--max-output-tokens", "100", ...modelArgs(model.url)], {
         env: testEnv({ INVINCIBLE_AGENT_PRICE: "0.000001,2" }),
@@ -549,7 +613,10 @@ describe("headless runs", () => {
       assert.equal(end.status, "max_budget");
       assert.equal(end.exit_code, 1);
       assert.equal(model.requests.length, 3, "$0.0003 spent: a fourth could pass $0.00045");
-      assert.match(String(end.error), /The spend ceiling \(\$0\.00045\) could be crossed by the next request: the run cost \$0\.0003, and the next could cost up to \$0\.0002\./);
+      assert.match(
+        String(end.error),
+        /The spend ceiling \(\$0\.00045\) could be crossed by the next request: the run cost \$0\.0003, and the next could cost up to \$0\.0002\./,
+      );
       assert.ok(Number(end.cost_usd) <= 0.00045 && Math.abs(Number(end.cost_usd) - 0.0003) < 1e-8, `cost_usd ${end.cost_usd}`);
       assert.match(lastToolResult(model.requests[1]!), /\[turn 1 of 200, \$0\.0001 of \$0\.00045 spent: little budget is left/);
     } finally {
@@ -604,7 +671,9 @@ describe("headless runs", () => {
       },
     ]);
     try {
-      const run = await runCli(["-p", "Make three files.", "--cwd", work, "--json", ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_BLOCK: "touch, git push" }) });
+      const run = await runCli(["-p", "Make three files.", "--cwd", work, "--json", ...modelArgs(model.url)], {
+        env: testEnv({ INVINCIBLE_AGENT_BLOCK: "touch, git push" }),
+      });
       assert.equal(run.code, 0, run.stderr);
       if (model.errors.length) throw model.errors[0];
       for (const file of ["a.txt", "b.txt", "c.txt"]) assert.equal(existsSync(join(work, file)), false, file);
@@ -631,7 +700,9 @@ describe("headless runs", () => {
         },
       ]);
       try {
-        const run = await runCli(["-p", "Read config.env.", "--cwd", work, "--json", ...modelArgs(model.url)], { env: testEnv(setting ? { INVINCIBLE_AGENT_MASK_SECRETS: setting } : {}) });
+        const run = await runCli(["-p", "Read config.env.", "--cwd", work, "--json", ...modelArgs(model.url)], {
+          env: testEnv(setting ? { INVINCIBLE_AGENT_MASK_SECRETS: setting } : {}),
+        });
         assert.equal(run.code, 0, run.stderr);
         if (model.errors.length) throw model.errors[0];
         assert.equal(JSON.stringify(ofType(run.events, "tool_result")).includes(FAKE.github), !masked, "and the events");
@@ -660,11 +731,20 @@ describe("headless runs", () => {
       },
       (req) => {
         refused(req, "write");
-        return { toolCalls: [{ name: "edit", arguments: { path: "config.env", old_string: `${placeholder}\nDEBUG=false`, new_string: `${placeholder}\nDEBUG=true` } }] };
+        return {
+          toolCalls: [{ name: "edit", arguments: { path: "config.env", old_string: `${placeholder}\nDEBUG=false`, new_string: `${placeholder}\nDEBUG=true` } }],
+        };
       },
       (req) => {
         refused(req, "edit");
-        return { toolCalls: [{ name: "apply_patch", arguments: { input: `*** Begin Patch\n*** Update File: config.env\n@@\n ${placeholder}\n-DEBUG=false\n+DEBUG=true\n*** End Patch` } }] };
+        return {
+          toolCalls: [
+            {
+              name: "apply_patch",
+              arguments: { input: `*** Begin Patch\n*** Update File: config.env\n@@\n ${placeholder}\n-DEBUG=false\n+DEBUG=true\n*** End Patch` },
+            },
+          ],
+        };
       },
       (req) => {
         refused(req, "apply_patch");
@@ -696,7 +776,9 @@ describe("headless runs", () => {
       },
     ]);
     try {
-      const run = await runCli(["-p", "Turn DEBUG on in config.env.", "--cwd", work, "--json", ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_MASK_SECRETS: "on" }) });
+      const run = await runCli(["-p", "Turn DEBUG on in config.env.", "--cwd", work, "--json", ...modelArgs(model.url)], {
+        env: testEnv({ INVINCIBLE_AGENT_MASK_SECRETS: "on" }),
+      });
       if (model.errors.length) throw model.errors[0];
       assert.equal(run.code, 0, run.stderr);
       assert.equal(model.requests.length, 11, "every turn was played");
@@ -761,7 +843,9 @@ describe("headless runs", () => {
       assert.ok(system.indexOf("ROOT-RULE") > 0 && system.indexOf("ROOT-RULE") < system.indexOf("PKG-RULE"), "the root's first, then the working directory's");
       assert.deepEqual(ofType(run.events, "start")[0]!.instructions, ["../AGENTS.md", "CLAUDE.md"]);
       assert.deepEqual(ofType(run.events, "start")[0]!.instructions_skipped, []);
-      const off = await runCli(["-p", "Say whether there is anything to do.", "--cwd", pkg, "--json", ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_INSTRUCTIONS: "off" }) });
+      const off = await runCli(["-p", "Say whether there is anything to do.", "--cwd", pkg, "--json", ...modelArgs(model.url)], {
+        env: testEnv({ INVINCIBLE_AGENT_INSTRUCTIONS: "off" }),
+      });
       expectExit(off, 0, model);
       assert.doesNotMatch(systemOf(model.requests[1]!), /ROOT-RULE|PKG-RULE|Project instructions/);
       assert.deepEqual(ofType(off.events, "start")[0]!.instructions, []);
@@ -869,7 +953,10 @@ describe("headless runs", () => {
   it("compacts the history when it outgrows the window, and carries on", async () => {
     const work = join(dir.path, "compact");
     await import("node:fs").then((fs) => fs.mkdirSync(work));
-    writeFileSync(join(work, "big.txt"), Array.from({ length: 1000 }, (_, i) => `this is line number ${String(i + 1).padStart(6, "0")} of big`).join("\n") + "\n");
+    writeFileSync(
+      join(work, "big.txt"),
+      Array.from({ length: 1000 }, (_, i) => `this is line number ${String(i + 1).padStart(6, "0")} of big`).join("\n") + "\n",
+    );
     // Usage as a real endpoint would count it, so the estimate calibrates.
     const usage = (req: { body: Record<string, unknown> }) => ({ input: Math.ceil(JSON.stringify(req.body).length / 3.5), output: 20 });
     const model = await startFakeModel("openai", [
@@ -893,7 +980,18 @@ describe("headless runs", () => {
       },
     ]);
     try {
-      const run = await runCli(["-p", "How many lines does big.txt have?", "--cwd", work, "--json", "--context-window", "12000", "--max-output-tokens", "1000", ...modelArgs(model.url)]);
+      const run = await runCli([
+        "-p",
+        "How many lines does big.txt have?",
+        "--cwd",
+        work,
+        "--json",
+        "--context-window",
+        "12000",
+        "--max-output-tokens",
+        "1000",
+        ...modelArgs(model.url),
+      ]);
       expectExit(run, 0, model);
       assert.equal(counters(run.events).compactions, 1);
       const notice = ofType(run.events, "notice").find((n) => n.kind === "compaction");
@@ -919,7 +1017,9 @@ describe("headless runs", () => {
       { text: "Checked: out.txt holds hi. Done." },
     ]);
     try {
-      const run = await runCli(["-p", "Write hi to out.txt.", "--cwd", work, "--json", ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_FINAL_CHECK: "on" }) });
+      const run = await runCli(["-p", "Write hi to out.txt.", "--cwd", work, "--json", ...modelArgs(model.url)], {
+        env: testEnv({ INVINCIBLE_AGENT_FINAL_CHECK: "on" }),
+      });
       expectExit(run, 0, model);
       const f = final(run.events);
       assert.equal(f.status, "done");
@@ -953,7 +1053,9 @@ describe("headless runs", () => {
       },
     ]);
     try {
-      const run = await runCli(["-p", "What is in shot.png?", "--cwd", work, "--json", ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_IMAGES: "on" }) });
+      const run = await runCli(["-p", "What is in shot.png?", "--cwd", work, "--json", ...modelArgs(model.url)], {
+        env: testEnv({ INVINCIBLE_AGENT_IMAGES: "on" }),
+      });
       expectExit(run, 0, model);
       assert.equal(final(run.events).summary, "It is a red rectangle.");
       assert.doesNotMatch(run.stdout, new RegExp(file.toString("base64").slice(0, 40).replace(/[+/]/g, "\\$&")), "no base64 in the events");
@@ -996,7 +1098,9 @@ describe("headless runs", () => {
         const ids = openAIMessages(req).flatMap((m) => (m.tool_calls ?? []).map((c) => (c as { id: string }).id));
         assert.equal(ids.length, 3);
         assert.equal(new Set(ids).size, 3, `ids: ${ids.join(", ")}`);
-        const answered = openAIMessages(req).filter((m) => m.role === "tool").map((m) => m.tool_call_id);
+        const answered = openAIMessages(req)
+          .filter((m) => m.role === "tool")
+          .map((m) => m.tool_call_id);
         assert.deepEqual(answered, ids);
         return { text: "missing.txt doesn't exist; nothing to show." };
       },
@@ -1105,7 +1209,11 @@ describe("headless runs", () => {
       (req) => {
         const tools = (req.body.tools as { function: { name: string } }[]).map((t) => t.function.name);
         for (const name of ["mcp__calc__add", "mcp__calc__keys", "mcp__remote__echo"]) assert.ok(tools.includes(name), `${name} is offered`);
-        assert.match(String(openAIMessages(req)[0]!.content), /# MCP servers[^]*## calc\nUse add for any arithmetic\./, "the server's instructions are in the system prompt");
+        assert.match(
+          String(openAIMessages(req)[0]!.content),
+          /# MCP servers[\s\S]*## calc\nUse add for any arithmetic\./,
+          "the server's instructions are in the system prompt",
+        );
         return {
           toolCalls: [
             { name: "mcp__calc__add", arguments: { a: 2, b: 3 } },
@@ -1141,8 +1249,14 @@ describe("headless runs", () => {
       assert.equal(notices.length, 2, notices.join("\n"));
       assert.match(notices[0]!, /MCP server "legacy" uses the SSE transport/);
       assert.match(notices[1]!, /MCP server "broken" didn't start: could not run \/no\/such\/mcp-server.* Its tools are not available in this run\./);
-      assert.ok(http.requests.some((r) => r.headers.authorization === "Bearer test-token"), "the header took the variable's value");
-      assert.ok(http.requests.some((r) => r.method === "DELETE"), "the HTTP server's session ended with the run");
+      assert.ok(
+        http.requests.some((r) => r.headers.authorization === "Bearer test-token"),
+        "the header took the variable's value",
+      );
+      assert.ok(
+        http.requests.some((r) => r.method === "DELETE"),
+        "the HTTP server's session ended with the run",
+      );
       child = Number(/^child (\d+)$/m.exec(readFileSync(log, "utf8"))![1]);
       for (let waited = 0; alive(child) && waited < 3000; waited += 50) await new Promise((r) => setTimeout(r, 50));
       assert.equal(alive(child), false, "the stdio server was stopped with the run, and what it started too");
@@ -1164,7 +1278,9 @@ describe("headless runs", () => {
       assert.deepEqual(model.requests[0]!.body.thinking, { type: "disabled" });
       assert.equal(model.requests[0]!.body.reasoning_effort, "high");
 
-      const fromEnv = await runCli(["-p", "Say done.", "--cwd", dir.path, "--json", ...modelArgs(model.url)], { env: testEnv({ INVINCIBLE_AGENT_EFFORT: "low" }) });
+      const fromEnv = await runCli(["-p", "Say done.", "--cwd", dir.path, "--json", ...modelArgs(model.url)], {
+        env: testEnv({ INVINCIBLE_AGENT_EFFORT: "low" }),
+      });
       expectExit(fromEnv, 0, model);
       assert.deepEqual(final(fromEnv.events).reasoning, { thinking: null, effort: "low", budget_tokens: null });
       assert.equal(model.requests[1]!.body.reasoning_effort, "low");
@@ -1228,10 +1344,7 @@ describe("headless runs", () => {
       const run = await runCli(["-p", "Make the four files.", "--cwd", work, "--json", ...modelArgs(model.url)]);
       expectExit(run, 0, model);
       const c = counters(run.events);
-      assert.deepEqual(
-        [c.edits_with_patch, c.edits_with_diff, c.edits_with_patch_in_bash, c.edits_with_edit, c.edits_with_write],
-        [1, 1, 1, 1, 1],
-      );
+      assert.deepEqual([c.edits_with_patch, c.edits_with_diff, c.edits_with_patch_in_bash, c.edits_with_edit, c.edits_with_write], [1, 1, 1, 1, 1]);
       assert.equal(c.tool_errors, 0);
     } finally {
       await model.close();

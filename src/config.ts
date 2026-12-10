@@ -131,7 +131,9 @@ const HOST_KEYS: [RegExp, string][] = [
  * The key variables kept out of the shell by default: the provider table's, the standard names for the two API styles
  * spoken here, and this agent's own. A task's commands don't need another provider's key, and a model shouldn't see one.
  */
-export const KNOWN_KEY_VARS: readonly string[] = [...new Set([...HOST_KEYS.map(([, name]) => name), "OPENAI_API_KEY", "ANTHROPIC_AUTH_TOKEN", "INVINCIBLE_AGENT_API_KEY"])];
+export const KNOWN_KEY_VARS: readonly string[] = [
+  ...new Set([...HOST_KEYS.map(([, name]) => name), "OPENAI_API_KEY", "ANTHROPIC_AUTH_TOKEN", "INVINCIBLE_AGENT_API_KEY"]),
+];
 
 const hostOf = (baseUrl: string): string => {
   try {
@@ -158,7 +160,6 @@ export function currentKey(config: Pick<AgentConfig, "apiKey" | "apiKeyFile">): 
   const read = readKeyFile(config.apiKeyFile);
   return "key" in read ? read.key : undefined;
 }
-
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -221,7 +222,8 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
   else provider = /anthropic/i.test(baseUrl) || (/^claude/i.test(model) && !baseUrl) ? "anthropic" : "openai";
   if (!baseUrl) {
     if (provider === "anthropic") baseUrl = "https://api.anthropic.com";
-    else if (!options.allowUnset) throw new UsageError("No base URL: pass --base-url <url> (an OpenAI-compatible API, e.g. https://api.deepseek.com) or set INVINCIBLE_AGENT_BASE_URL.");
+    else if (!options.allowUnset)
+      throw new UsageError("No base URL: pass --base-url <url> (an OpenAI-compatible API, e.g. https://api.deepseek.com) or set INVINCIBLE_AGENT_BASE_URL.");
     else {
       // Without a model, whether it needs a URL isn't known yet: then the model is named alone.
       if (unset.length === 0) unset.push("INVINCIBLE_AGENT_BASE_URL");
@@ -259,7 +261,9 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
       apiKeyEnv = guess;
       apiKey = env[guess]!.trim();
     } else if (!localEndpoint(baseUrl)) {
-      warnings.push(`No API key: none of --api-key-env, INVINCIBLE_AGENT_API_KEY_ENV, --api-key-file, INVINCIBLE_AGENT_API_KEY_FILE, INVINCIBLE_AGENT_API_KEY${guess ? ` or ${guess}` : ""} gave one. Requests go without a key.`);
+      warnings.push(
+        `No API key: none of --api-key-env, INVINCIBLE_AGENT_API_KEY_ENV, --api-key-file, INVINCIBLE_AGENT_API_KEY_FILE, INVINCIBLE_AGENT_API_KEY${guess ? ` or ${guess}` : ""} gave one. Requests go without a key.`,
+      );
     }
   }
   const signIn = apiKey ? subscriptionCredential(apiKey) : null;
@@ -293,7 +297,10 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
   const givenMaxOutput = positiveInt("--max-output-tokens", values["max-output-tokens"]) ?? null;
   const givenWindow = positiveInt("--context-window", values["context-window"]) ?? null;
   const maxOutputTokens = givenMaxOutput ?? info.maxOutputTokens;
-  const listed = (values.models ?? env.INVINCIBLE_AGENT_MODELS ?? "").split(",").map((m) => m.trim()).filter(Boolean);
+  const listed = (values.models ?? env.INVINCIBLE_AGENT_MODELS ?? "")
+    .split(",")
+    .map((m) => m.trim())
+    .filter(Boolean);
   const badModel = listed.find((m) => !/^[\w.:/@+-]{1,200}$/.test(m));
   if (badModel !== undefined) throw new UsageError(`--models takes model ids separated by commas, not "${badModel}".`);
   const models = [...new Set([model, ...listed])];
@@ -303,11 +310,14 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
   const finalCheck = env.INVINCIBLE_AGENT_FINAL_CHECK?.trim();
   if (finalCheck && finalCheck !== "on" && finalCheck !== "off") throw new UsageError(`INVINCIBLE_AGENT_FINAL_CHECK must be on or off, not "${finalCheck}".`);
   const syntaxCheck = env.INVINCIBLE_AGENT_SYNTAX_CHECK?.trim();
-  if (syntaxCheck && syntaxCheck !== "on" && syntaxCheck !== "off") throw new UsageError(`INVINCIBLE_AGENT_SYNTAX_CHECK must be on or off, not "${syntaxCheck}".`);
+  if (syntaxCheck && syntaxCheck !== "on" && syntaxCheck !== "off")
+    throw new UsageError(`INVINCIBLE_AGENT_SYNTAX_CHECK must be on or off, not "${syntaxCheck}".`);
   const instructions = env.INVINCIBLE_AGENT_INSTRUCTIONS?.trim();
-  if (instructions && instructions !== "on" && instructions !== "off") throw new UsageError(`INVINCIBLE_AGENT_INSTRUCTIONS must be on or off, not "${instructions}".`);
+  if (instructions && instructions !== "on" && instructions !== "off")
+    throw new UsageError(`INVINCIBLE_AGENT_INSTRUCTIONS must be on or off, not "${instructions}".`);
   const maskSecrets = env.INVINCIBLE_AGENT_MASK_SECRETS?.trim();
-  if (maskSecrets && maskSecrets !== "on" && maskSecrets !== "off") throw new UsageError(`INVINCIBLE_AGENT_MASK_SECRETS must be on or off, not "${maskSecrets}".`);
+  if (maskSecrets && maskSecrets !== "on" && maskSecrets !== "off")
+    throw new UsageError(`INVINCIBLE_AGENT_MASK_SECRETS must be on or off, not "${maskSecrets}".`);
   const effort = (values.effort ?? env.INVINCIBLE_AGENT_EFFORT ?? "").trim().toLowerCase();
   if (effort && !(EFFORTS as readonly string[]).includes(effort)) throw new UsageError(`--effort must be one of ${EFFORTS.join(", ")}, not "${effort}".`);
   const budgetRaw = (values["thinking-budget"] ?? env.INVINCIBLE_AGENT_THINKING_BUDGET ?? "").trim();
@@ -330,20 +340,20 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
   }
 
   const mode = (values.mode ?? env.INVINCIBLE_AGENT_MODE ?? "auto").trim().toLowerCase();
-  if (mode !== "auto" && mode !== "ask" && mode !== "accept-edits" && mode !== "plan") throw new UsageError(`--mode must be auto, ask, accept-edits or plan, not "${mode}".`);
+  if (mode !== "auto" && mode !== "ask" && mode !== "accept-edits" && mode !== "plan")
+    throw new UsageError(`--mode must be auto, ask, accept-edits or plan, not "${mode}".`);
 
-  const passEnv = values["pass-env"]?.length
-    ? values["pass-env"].map((n) => n.trim())
-    : (env.INVINCIBLE_AGENT_PASS_ENV ?? "")
-        .split(/[\s,]+/)
-        .filter(Boolean);
+  const passEnv = values["pass-env"]?.length ? values["pass-env"].map((n) => n.trim()) : (env.INVINCIBLE_AGENT_PASS_ENV ?? "").split(/[\s,]+/).filter(Boolean);
   const badName = passEnv.find((n) => !ENV_NAME.test(n));
   if (badName !== undefined) throw new UsageError(`--pass-env takes names of environment variables, not "${badName}".`);
   const hiddenEnv = [...new Set([...(apiKeyEnv ? [apiKeyEnv] : []), ...KNOWN_KEY_VARS])].filter((n) => !passEnv.includes(n));
 
   let mcpServers: McpServerConfig[] = [];
   try {
-    mcpServers = readMcpConfigs((values["mcp-config"] ?? []).map((path) => resolve(path)), env);
+    mcpServers = readMcpConfigs(
+      (values["mcp-config"] ?? []).map((path) => resolve(path)),
+      env,
+    );
   } catch (error) {
     throw new UsageError((error as Error).message);
   }
@@ -417,7 +427,14 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
  * profile's settings don't suit it (an effort the model lacks), the flags' alone, with a note saying so; flags that
  * don't suit it throw, as before, saying why.
  */
-export function reasoningFor(given: Reasoning, profile: ModelProfile, provider: "openai" | "anthropic", model: string, host: string, maxOutputTokens: number): { reasoning: Reasoning; notes: string[] } {
+export function reasoningFor(
+  given: Reasoning,
+  profile: ModelProfile,
+  provider: "openai" | "anthropic",
+  model: string,
+  host: string,
+  maxOutputTokens: number,
+): { reasoning: Reasoning; notes: string[] } {
   const merged = withProfile(given, profile);
   const same = merged.thinking === given.thinking && merged.effort === given.effort && merged.budgetTokens === given.budgetTokens;
   if (!same) {

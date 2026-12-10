@@ -31,7 +31,10 @@ const GIT_LOOK = new Set("status diff log show branch remote ls-files blame rev-
 
 /** Whether a command only inspects (ls, cat, grep, git status …) rather than running or building something. */
 export function looksOnly(command: string): boolean {
-  const segments = command.split(/&&|\|\||[;|\n]/).map((s) => s.trim()).filter(Boolean);
+  const segments = command
+    .split(/&&|\|\||[;|\n]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
   if (!segments.length) return true;
   return segments.every((segment) => {
     const words = segment.split(/\s+/).filter((w) => !/^\w+=/.test(w) && w !== "sudo" && w !== "command" && w !== "builtin");
@@ -44,7 +47,8 @@ export function looksOnly(command: string): boolean {
 }
 
 /** Files whose content is code: only running something checks a change to one. */
-const CODE = /\.(?:py|pyx|js|mjs|cjs|ts|tsx|jsx|go|rs|c|cc|cpp|cxx|h|hh|hpp|java|kt|kts|scala|rb|php|cs|fs|swift|m|mm|sh|bash|zsh|pl|pm|lua|r|jl|ex|exs|erl|hs|ml|clj|dart|zig|nim|sql|vue|svelte|mk|cmake|gradle)$|(?:^|\/)(?:Makefile|Dockerfile|CMakeLists\.txt|Rakefile|Gemfile)$/i;
+const CODE =
+  /\.(?:py|pyx|js|mjs|cjs|ts|tsx|jsx|go|rs|c|cc|cpp|cxx|h|hh|hpp|java|kt|kts|scala|rb|php|cs|fs|swift|m|mm|sh|bash|zsh|pl|pm|lua|r|jl|ex|exs|erl|hs|ml|clj|dart|zig|nim|sql|vue|svelte|mk|cmake|gradle)$|(?:^|\/)(?:Makefile|Dockerfile|CMakeLists\.txt|Rakefile|Gemfile)$/i;
 
 /**
  * A command ran. Something that runs (a test, a build, the program) checks every change so far. A command that only
@@ -89,7 +93,9 @@ function format(result: CommandResult, ctx: ToolContext, timeoutS: number, maxTi
       `[timed out after ${timeoutS} s: the command and every process it started were killed. If it needs longer, pass a larger timeout (up to ${maxTimeoutS} s); if it never ends on its own (a server, a watcher, an interactive program), start it with run_in_background and check it with bash_output.]`,
     );
   } else if (result.flooded) {
-    lines.push(`[the command wrote more than ${MAX_COMMAND_OUTPUT / 1024 / 1024} MB of output and was killed: send its output to a file and look at it with head, tail or grep]`);
+    lines.push(
+      `[the command wrote more than ${MAX_COMMAND_OUTPUT / 1024 / 1024} MB of output and was killed: send its output to a file and look at it with head, tail or grep]`,
+    );
   } else if (result.cancelled) lines.push("[cancelled: the command was killed]");
   else if (result.exitCode === null) lines.push(`[killed by ${result.signal ?? "a signal"}]`);
   else lines.push(`[exit code ${result.exitCode}${result.durationMs >= 10_000 ? `, ${formatDuration(result.durationMs)}` : ""}]`);
@@ -143,7 +149,12 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
       type: "object",
       properties: {
         command: { type: "string", description: "The command to run (bash syntax)." },
-        timeout: { type: "integer", minimum: 1, maximum: maxTimeoutS, description: `Seconds before it is killed (default ${defaultTimeoutS}, at most ${maxTimeoutS}).` },
+        timeout: {
+          type: "integer",
+          minimum: 1,
+          maximum: maxTimeoutS,
+          description: `Seconds before it is killed (default ${defaultTimeoutS}, at most ${maxTimeoutS}).`,
+        },
         run_in_background: { type: "boolean", description: "Start it and return at once with a job id, for servers and other long-running processes." },
       },
       required: ["command"],
@@ -242,7 +253,13 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
       // where there is no one to ask (headless). The one question about this command.
       const secrets = ctx.findSecrets ? await goingOut(command, ctx.shell.cwd, ctx.root, ctx.findSecrets, ctx.signal) : null;
       const allowed = secrets
-        ? await ctx.permissions.ask("secret", { toolCallId: ctx.callId, title: goingOutTitle(command, secrets), toolKind: "execute", rawInput: args, ...(danger ? { destructive: danger } : {}) })
+        ? await ctx.permissions.ask("secret", {
+            toolCallId: ctx.callId,
+            title: goingOutTitle(command, secrets),
+            toolKind: "execute",
+            rawInput: args,
+            ...(danger ? { destructive: danger } : {}),
+          })
         : await ctx.permissions.ask("command", {
             toolCallId: ctx.callId,
             title: `Run ${preview(command, 200)}`,
@@ -252,7 +269,8 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
             ...(danger ? { destructive: danger } : {}),
           });
       if (!allowed && secrets) return fail(goingOutRefusal(secrets), { errorKind: "secret" });
-      if (!allowed) return fail("The user declined to run this command. Don't run it again; choose another approach or explain what you need.", { errorKind: "declined" });
+      if (!allowed)
+        return fail("The user declined to run this command. Don't run it again; choose another approach or explain what you need.", { errorKind: "declined" });
       // The record keeps every destructive command run, asked about or not.
       if (danger) ctx.onNotice?.("destructive", destroyedNote(danger, command));
       if (args.run_in_background === true) {
@@ -273,7 +291,8 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
       let timeoutS = typeof args.timeout === "number" ? args.timeout : defaultTimeoutS;
       const left = secondsLeft(ctx);
       if (left !== null) {
-        if (left <= 0) return fail("There is no time left in this run to start a command. Finish now with a summary of what was done.", { errorKind: "no_time" });
+        if (left <= 0)
+          return fail("There is no time left in this run to start a command. Finish now with a summary of what was done.", { errorKind: "no_time" });
         timeoutS = Math.max(1, Math.min(timeoutS, Math.floor(left)));
       }
       const wait = timeoutS > foregroundWaitS ? { detachAfterMs: foregroundWaitS * 1000 } : {};
@@ -367,7 +386,9 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
       job.endShown = true;
       const read = await ctx.shell.readJob(job, 0);
       const tail = read.output.trimEnd();
-      return ok(`${wasDone ? `${job.id} had already exited (code ${job.exitCode ?? job.signal}).` : `Stopped ${job.id}.`}${tail ? `\nIts last output:\n${tail}` : ""}`);
+      return ok(
+        `${wasDone ? `${job.id} had already exited (code ${job.exitCode ?? job.signal}).` : `Stopped ${job.id}.`}${tail ? `\nIts last output:\n${tail}` : ""}`,
+      );
     },
   };
 
@@ -409,11 +430,13 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
     kind: "execute",
     aliases: ["verifyrequirements", "checkrequirements", "runchecks"],
     argAliases: { requirements: "checks", tests: "checks" },
-    title: (args) => `Verify ${Array.isArray(args.checks) ? args.checks.length : 0} requirement${Array.isArray(args.checks) && args.checks.length === 1 ? "" : "s"}`,
+    title: (args) =>
+      `Verify ${Array.isArray(args.checks) ? args.checks.length : 0} requirement${Array.isArray(args.checks) && args.checks.length === 1 ? "" : "s"}`,
     async run(args, ctx) {
       const checks = (Array.isArray(args.checks) ? args.checks : []) as { requirement?: unknown; command?: unknown; timeout?: unknown }[];
       if (!checks.length) return fail("Give at least one check: a requirement, and a command that exits 0 only if it holds.", { errorKind: "bad_args" });
-      if (checks.length > 30) return fail(`Give at most 30 checks in a call, not ${checks.length}: the requirements that matter most first.`, { errorKind: "bad_args" });
+      if (checks.length > 30)
+        return fail(`Give at most 30 checks in a call, not ${checks.length}: the requirements that matter most first.`, { errorKind: "bad_args" });
       const lines: string[] = [];
       let passed = 0;
       const failed: string[] = [];

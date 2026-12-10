@@ -26,7 +26,11 @@ const splits = (): Splits => JSON.parse(read("bench", "splits", "tb2-2.0.json"))
 
 /** The 89 tasks of the manifest's terminal-bench 2.0, and the one commit they are pinned to. */
 function manifest(): { names: string[]; commit: string } {
-  const registry = JSON.parse(read("bench", "datasets", "registry.json")) as { name: string; version: string; tasks: { name: string; git_commit_id: string }[] }[];
+  const registry = JSON.parse(read("bench", "datasets", "registry.json")) as {
+    name: string;
+    version: string;
+    tasks: { name: string; git_commit_id: string }[];
+  }[];
   const tb2 = registry.find((d) => d.name === "terminal-bench" && d.version === "2.0");
   assert.ok(tb2, "the manifest has terminal-bench 2.0");
   const commits = [...new Set(tb2.tasks.map((t) => t.git_commit_id))];
@@ -48,7 +52,10 @@ describe("the TB2 task splits", () => {
     assert.match(s.date, /^\d{4}-\d{2}-\d{2}$/);
     assert.ok(s.about.trim());
     // The rig's task order holds the same 89.
-    const order = read("bench", "datasets", "terminal-bench-2.0.order").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+    const order = read("bench", "datasets", "terminal-bench-2.0.order")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith("#"));
     assert.deepEqual(sorted(order), names);
     for (const key of ["dev", "selected", "heldout", "untouched"] as const) {
       const list = s[key];
@@ -61,11 +68,18 @@ describe("the TB2 task splits", () => {
   it("split the 89 into dev and heldout, with selected inside heldout and untouched the rest of it", () => {
     const s = splits();
     const { names } = manifest();
-    assert.deepEqual(s.dev.filter((t) => s.heldout.includes(t)), [], "dev and heldout are disjoint");
+    assert.deepEqual(
+      s.dev.filter((t) => s.heldout.includes(t)),
+      [],
+      "dev and heldout are disjoint",
+    );
     assert.deepEqual(sorted([...s.dev, ...s.heldout]), names, "together, every task");
     assert.deepEqual(minus(s.selected, s.heldout), [], "every selected task is held out");
     assert.deepEqual(s.untouched, sorted(minus(s.heldout, s.selected)), "untouched is heldout minus selected");
-    assert.deepEqual(s.untouched.filter((t) => s.selected.includes(t)), []);
+    assert.deepEqual(
+      s.untouched.filter((t) => s.selected.includes(t)),
+      [],
+    );
   });
 
   it("say where each dev task was read, and account for each of the 9 Dec batches' tasks", () => {

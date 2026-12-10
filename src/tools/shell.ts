@@ -15,7 +15,20 @@
  * `run_in_background` jobs run the same way, detached, their output to a log read with `bash_output`.
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanTerminalOutput, collapseRepeatedLines, formatInt, truncateMiddle } from "../util/text.ts";
@@ -119,7 +132,18 @@ const NONINTERACTIVE_ENV: Record<string, string> = {
 };
 
 /** What the bash tool sets to keep commands from asking anything; a terminal gets the environment's own values back. */
-const INTERACTIVE_AGAIN = ["CI", "NPM_CONFIG_YES", "GIT_TERMINAL_PROMPT", "GIT_EDITOR", "EDITOR", "VISUAL", "PIP_NO_INPUT", "DEBIAN_FRONTEND", "TERM", "NO_COLOR"];
+const INTERACTIVE_AGAIN = [
+  "CI",
+  "NPM_CONFIG_YES",
+  "GIT_TERMINAL_PROMPT",
+  "GIT_EDITOR",
+  "EDITOR",
+  "VISUAL",
+  "PIP_NO_INPUT",
+  "DEBIAN_FRONTEND",
+  "TERM",
+  "NO_COLOR",
+];
 
 /** A terminal's environment over the base one: a real terminal type, pagers that don't page. */
 const TERMINAL_ENV: Record<string, string> = Object.fromEntries([
@@ -346,11 +370,14 @@ export class ShellSession {
       if (moved) hardKill.unref();
     };
     this.running = { child, kill: stop };
-    const timer = setTimeout(() => {
-      timedOut = true;
-      if (moved) moved.timedOut = true;
-      stop();
-    }, Math.max(1, options.timeoutMs));
+    const timer = setTimeout(
+      () => {
+        timedOut = true;
+        if (moved) moved.timedOut = true;
+        stop();
+      },
+      Math.max(1, options.timeoutMs),
+    );
     // A command that floods its output (cat /dev/urandom, a runaway loop) is stopped before it fills the disk.
     let flooded = false;
     const watchdog = setInterval(() => {
@@ -377,7 +404,10 @@ export class ShellSession {
     const first =
       options.detachAfterMs === undefined
         ? await exited
-        : await Promise.race([exited, new Promise<"wait over">((resolve) => (waitTimer = setTimeout(() => resolve("wait over"), Math.max(1, options.detachAfterMs!))))]);
+        : await Promise.race([
+            exited,
+            new Promise<"wait over">((resolve) => (waitTimer = setTimeout(() => resolve("wait over"), Math.max(1, options.detachAfterMs!)))),
+          ]);
     clearTimeout(waitTimer);
 
     if (first === "wait over" && !timedOut && !cancelled && !flooded) {
@@ -650,9 +680,7 @@ function readTail(path: string, bytes: number): string {
 function unquoteShell(s: string): string {
   if (s.startsWith("'") && s.endsWith("'")) return s.slice(1, -1).replaceAll("'\\''", "'");
   if (s.startsWith("$'")) {
-    return s
-      .slice(2, -1)
-      .replace(/\\(.)/g, (_, c: string) => ({ n: "\n", t: "\t", r: "\r", "\\": "\\", "'": "'" })[c] ?? c);
+    return s.slice(2, -1).replace(/\\(.)/g, (_, c: string) => ({ n: "\n", t: "\t", r: "\r", "\\": "\\", "'": "'" })[c] ?? c);
   }
   return s.replace(/\\(.)/g, "$1");
 }

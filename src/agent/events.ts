@@ -264,7 +264,11 @@ export class Transcript implements EventSink {
 /** Progress for a person, on stderr. */
 /** The reasoning settings in a few words, for the start line: nothing when none was set. */
 function reasoningWords(r: ReasoningRecord): string {
-  const words = [r.thinking ? `thinking ${r.thinking}` : "", r.budget_tokens !== null ? `budget ${formatInt(r.budget_tokens)}` : "", r.effort ? `effort ${r.effort}` : ""].filter(Boolean);
+  const words = [
+    r.thinking ? `thinking ${r.thinking}` : "",
+    r.budget_tokens !== null ? `budget ${formatInt(r.budget_tokens)}` : "",
+    r.effort ? `effort ${r.effort}` : "",
+  ].filter(Boolean);
   return words.length ? ` · ${words.join(", ")}` : "";
 }
 
@@ -278,13 +282,24 @@ export class Pretty implements EventSink {
   emit(event: AgentEvent): void {
     switch (event.type) {
       case "start":
-        this.write(`invincible-agent ${event.version} · ${event.model} (${event.provider}, ${event.base_url})${reasoningWords(event.reasoning)} · ${event.cwd}\n`);
+        this.write(
+          `invincible-agent ${event.version} · ${event.model} (${event.provider}, ${event.base_url})${reasoningWords(event.reasoning)} · ${event.cwd}\n`,
+        );
         break;
       case "assistant":
         if (event.text.trim()) this.write(`\n${event.text.trim()}\n\n`);
         break;
       case "tool_call":
-        this.write(`▸ ${event.name} ${preview(typeof event.args === "object" && event.args ? Object.values(event.args as Record<string, unknown>).map(String).join(" ") : String(event.args), 100)}\n`);
+        this.write(
+          `▸ ${event.name} ${preview(
+            typeof event.args === "object" && event.args
+              ? Object.values(event.args as Record<string, unknown>)
+                  .map(String)
+                  .join(" ")
+              : String(event.args),
+            100,
+          )}\n`,
+        );
         break;
       case "tool_result": {
         const first = preview(event.content.split("\n").find((l) => l.trim()) ?? "", 100);

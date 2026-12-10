@@ -85,14 +85,22 @@ function openAIEvents(turn: FakeTurn, n: number): string[] {
     }
     const args = typeof call.arguments === "string" ? call.arguments : JSON.stringify(call.arguments);
     events.push(chunk({ tool_calls: [{ ...index, id: callId, type: "function", function: { name: call.name, arguments: "" }, ...call.extra }] }));
-    for (const p of pieces(args, turn.chunk)) events.push(chunk({ tool_calls: [{ ...index, ...(turn.noIndex ? { id: callId } : {}), function: { arguments: p } }] }));
+    for (const p of pieces(args, turn.chunk))
+      events.push(chunk({ tool_calls: [{ ...index, ...(turn.noIndex ? { id: callId } : {}), function: { arguments: p } }] }));
   });
   const finish = turn.finish ?? (turn.toolCalls?.length ? "tool_calls" : "stop");
   events.push(chunk({}, finish));
   if (turn.usage !== null) {
     const u = turn.usage ?? { input: 1000, output: 50 };
     const reasoning = u.reasoning ? { completion_tokens_details: { reasoning_tokens: u.reasoning } } : {};
-    events.push(JSON.stringify({ id, object: "chat.completion.chunk", choices: [], usage: { prompt_tokens: u.input, completion_tokens: u.output, prompt_tokens_details: { cached_tokens: u.cached ?? 0 }, ...reasoning } }));
+    events.push(
+      JSON.stringify({
+        id,
+        object: "chat.completion.chunk",
+        choices: [],
+        usage: { prompt_tokens: u.input, completion_tokens: u.output, prompt_tokens_details: { cached_tokens: u.cached ?? 0 }, ...reasoning },
+      }),
+    );
   }
   events.push("[DONE]");
   return events.map((e) => `data: ${e}\n\n`);
@@ -110,7 +118,13 @@ function openAIJson(turn: FakeTurn, n: number): string {
           role: "assistant",
           content: turn.text ?? null,
           ...(turn.toolCalls?.length
-            ? { tool_calls: turn.toolCalls.map((c, i) => ({ id: c.id ?? `call_${n}_${i}`, type: "function", function: { name: c.name, arguments: typeof c.arguments === "string" ? c.arguments : JSON.stringify(c.arguments) } })) }
+            ? {
+                tool_calls: turn.toolCalls.map((c, i) => ({
+                  id: c.id ?? `call_${n}_${i}`,
+                  type: "function",
+                  function: { name: c.name, arguments: typeof c.arguments === "string" ? c.arguments : JSON.stringify(c.arguments) },
+                })),
+              }
             : {}),
         },
         finish_reason: turn.finish ?? (turn.toolCalls?.length ? "tool_calls" : "stop"),
@@ -127,31 +141,48 @@ function anthropicEvents(turn: FakeTurn, n: number): string[] {
     "message_start",
     {
       type: "message_start",
-      message: { id: `msg_${n}`, type: "message", role: "assistant", model: "fake", content: [], stop_reason: null, usage: { input_tokens: u.input, output_tokens: 1, cache_read_input_tokens: u.cached ?? 0, cache_creation_input_tokens: u.written ?? 0 } },
+      message: {
+        id: `msg_${n}`,
+        type: "message",
+        role: "assistant",
+        model: "fake",
+        content: [],
+        stop_reason: null,
+        usage: { input_tokens: u.input, output_tokens: 1, cache_read_input_tokens: u.cached ?? 0, cache_creation_input_tokens: u.written ?? 0 },
+      },
     },
   ]);
   let index = 0;
   if (turn.reasoning) {
     events.push(["content_block_start", { type: "content_block_start", index, content_block: { type: "thinking", thinking: "" } }]);
-    for (const p of pieces(turn.reasoning, turn.chunk)) events.push(["content_block_delta", { type: "content_block_delta", index, delta: { type: "thinking_delta", thinking: p } }]);
+    for (const p of pieces(turn.reasoning, turn.chunk))
+      events.push(["content_block_delta", { type: "content_block_delta", index, delta: { type: "thinking_delta", thinking: p } }]);
     events.push(["content_block_delta", { type: "content_block_delta", index, delta: { type: "signature_delta", signature: `sig-${n}` } }]);
     events.push(["content_block_stop", { type: "content_block_stop", index }]);
     index++;
   }
   if (turn.text) {
     events.push(["content_block_start", { type: "content_block_start", index, content_block: { type: "text", text: "" } }]);
-    for (const p of pieces(turn.text, turn.chunk)) events.push(["content_block_delta", { type: "content_block_delta", index, delta: { type: "text_delta", text: p } }]);
+    for (const p of pieces(turn.text, turn.chunk))
+      events.push(["content_block_delta", { type: "content_block_delta", index, delta: { type: "text_delta", text: p } }]);
     events.push(["content_block_stop", { type: "content_block_stop", index }]);
     index++;
   }
   for (const [i, call] of (turn.toolCalls ?? []).entries()) {
-    events.push(["content_block_start", { type: "content_block_start", index, content_block: { type: "tool_use", id: call.id ?? `toolu_${n}_${i}`, name: call.name, input: {} } }]);
+    events.push([
+      "content_block_start",
+      { type: "content_block_start", index, content_block: { type: "tool_use", id: call.id ?? `toolu_${n}_${i}`, name: call.name, input: {} } },
+    ]);
     const args = typeof call.arguments === "string" ? call.arguments : JSON.stringify(call.arguments);
-    for (const p of pieces(args, turn.chunk)) events.push(["content_block_delta", { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: p } }]);
+    for (const p of pieces(args, turn.chunk))
+      events.push(["content_block_delta", { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: p } }]);
     events.push(["content_block_stop", { type: "content_block_stop", index }]);
     index++;
   }
-  events.push(["message_delta", { type: "message_delta", delta: { stop_reason: turn.finish ?? (turn.toolCalls?.length ? "tool_use" : "end_turn") }, usage: { output_tokens: u.output } }]);
+  events.push([
+    "message_delta",
+    { type: "message_delta", delta: { stop_reason: turn.finish ?? (turn.toolCalls?.length ? "tool_use" : "end_turn") }, usage: { output_tokens: u.output } },
+  ]);
   events.push(["message_stop", { type: "message_stop" }]);
   return events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
 }

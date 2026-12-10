@@ -38,7 +38,10 @@ function imageAt(abs: string, size: number): ImageInfo | null {
 function readImage(ctx: ToolContext, path: ResolvedPath, size: number, info: ImageInfo): ToolResult {
   const what = `a ${info.width}×${info.height} ${IMAGE_LABEL[info.mediaType]} image`;
   if (!ctx.images) {
-    return fail(`${path.display} is ${what} (${formatInt(size)} bytes), and this model isn't shown images: look at it with a command (file, identify, or python3 with PIL), or analyse it in code.`, { errorKind: "image_unsupported" });
+    return fail(
+      `${path.display} is ${what} (${formatInt(size)} bytes), and this model isn't shown images: look at it with a command (file, identify, or python3 with PIL), or analyse it in code.`,
+      { errorKind: "image_unsupported" },
+    );
   }
   if (size > MAX_IMAGE_BYTES || info.width > MAX_IMAGE_SIDE || info.height > MAX_IMAGE_SIDE) {
     const why = size > MAX_IMAGE_BYTES ? `of ${formatInt(size)} bytes, too large to show` : `too large to show (more than ${MAX_IMAGE_SIDE} pixels a side)`;
@@ -152,7 +155,23 @@ export const readTool: Tool = {
   },
   readOnly: true,
   kind: "read",
-  aliases: ["readfile", "view", "viewfile", "cat", "open", "openfile", "getfile", "fileread", "readtextfile", "readfilecontent", "showfile", "ls", "listdir", "listdirectory", "readdir"],
+  aliases: [
+    "readfile",
+    "view",
+    "viewfile",
+    "cat",
+    "open",
+    "openfile",
+    "getfile",
+    "fileread",
+    "readtextfile",
+    "readfilecontent",
+    "showfile",
+    "ls",
+    "listdir",
+    "listdirectory",
+    "readdir",
+  ],
   argAliases: {
     ...pathAliases,
     startline: "offset",
@@ -208,14 +227,22 @@ export const readTool: Tool = {
       const size = statSync(path.abs).size;
       const image = size ? imageAt(path.abs, size) : null;
       if (image) return readImage(ctx, path, size, image);
-      if (looksBinary(path.abs)) return fail(`${path.display} is a binary file (${formatInt(size)} bytes): look at it with a command (file, xxd, od, strings).`, { errorKind: "binary" });
-      if (size > MAX_TEXT_BYTES) return fail(`${path.display} is ${formatInt(size)} bytes, too large to read whole: use bash (head, tail, sed -n, grep) to look at the part you need.`, { errorKind: "too_large" });
+      if (looksBinary(path.abs))
+        return fail(`${path.display} is a binary file (${formatInt(size)} bytes): look at it with a command (file, xxd, od, strings).`, {
+          errorKind: "binary",
+        });
+      if (size > MAX_TEXT_BYTES)
+        return fail(`${path.display} is ${formatInt(size)} bytes, too large to read whole: use bash (head, tail, sed -n, grep) to look at the part you need.`, {
+          errorKind: "too_large",
+        });
     }
     let text: string;
     try {
       text = await ctx.files.readText(path.abs);
     } catch (error) {
-      return existsSync(path.abs) ? fail(`${path.display} can't be read: ${(error as Error).message}`, { errorKind: "unreadable" }) : fail(notFound(ctx, raw, path), { errorKind: "not_found" });
+      return existsSync(path.abs)
+        ? fail(`${path.display} can't be read: ${(error as Error).message}`, { errorKind: "unreadable" })
+        : fail(notFound(ctx, raw, path), { errorKind: "not_found" });
     }
     if (text === "") return ok(`${path.display} is empty.`, { locations: [{ path: path.abs }] });
     const lines = text.split("\n");
@@ -286,7 +313,9 @@ export const writeTool: Tool = {
     const before = await readExisting(ctx, path);
     if (before === content) return ok(`${path.display} already has exactly this content: nothing changed.`);
     const diff = { path: path.abs, oldText: before, newText: content };
-    if (!(await ctx.permissions.ask("edit", { toolCallId: ctx.callId, title: `Write ${path.display}`, toolKind: "edit", rawInput: { path: path.abs }, diff }))) {
+    if (
+      !(await ctx.permissions.ask("edit", { toolCallId: ctx.callId, title: `Write ${path.display}`, toolKind: "edit", rawInput: { path: path.abs }, diff }))
+    ) {
       return fail("The user declined this change. Don't make it again; choose another approach or explain what you need.", { errorKind: "declined" });
     }
     try {
@@ -298,7 +327,10 @@ export const writeTool: Tool = {
     const syntax = await syntaxAfterEdit(ctx, path.display, before, content);
     const lines = content === "" ? 0 : content.split("\n").length - (content.endsWith("\n") ? 1 : 0);
     const size = `${plural(lines, "line")}, ${plural(Buffer.byteLength(content), "byte")}`;
-    const what = before === null ? `Created ${path.display} (${size})` : `Replaced ${path.display} (${size}; it had ${plural(before.split("\n").length - (before.endsWith("\n") ? 1 : 0), "line")})`;
+    const what =
+      before === null
+        ? `Created ${path.display} (${size})`
+        : `Replaced ${path.display} (${size}; it had ${plural(before.split("\n").length - (before.endsWith("\n") ? 1 : 0), "line")})`;
     return ok(`${what}${note}.${syntax ? `\n${syntax.note}` : ""}`, { diff, locations: [{ path: path.abs }], ...(syntax?.broken ? { syntaxErrors: 1 } : {}) });
   },
 };
@@ -396,10 +428,13 @@ export const editTool: Tool = {
     const syntax = await syntaxAfterEdit(ctx, path.display, before, applied.text);
     const at = applied.lines;
     const where = `${plural(applied.count, "replacement")} at line${at.length === 1 ? "" : "s"} ${at.slice(0, 12).join(", ")}${at.length > 12 ? ", …" : ""}`;
-    return ok(`Edited ${path.display}: ${where}${applied.how ? ` (${applied.how})` : ""}.\n${snippetAround(applied.text, at[0]!, applied.size)}${syntax ? `\n${syntax.note}` : ""}`, {
-      diff,
-      locations: [{ path: path.abs, line: at[0]! }],
-      ...(syntax?.broken ? { syntaxErrors: 1 } : {}),
-    });
+    return ok(
+      `Edited ${path.display}: ${where}${applied.how ? ` (${applied.how})` : ""}.\n${snippetAround(applied.text, at[0]!, applied.size)}${syntax ? `\n${syntax.note}` : ""}`,
+      {
+        diff,
+        locations: [{ path: path.abs, line: at[0]! }],
+        ...(syntax?.broken ? { syntaxErrors: 1 } : {}),
+      },
+    );
   },
 };

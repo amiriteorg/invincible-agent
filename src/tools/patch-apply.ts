@@ -63,7 +63,9 @@ export function parsePatch(raw: string): ParsedPatch {
   const text = unwrap(raw);
   if (isUnifiedDiff(text)) return { ops: parseUnified(text), format: "diff" };
   if (!/^\*\*\* (Add|Update|Delete) File:/m.test(text)) {
-    throw new PatchError(`No file named: a patch names each file it changes ("*** Update File: path", "*** Add File: path" or "*** Delete File: path"). A patch looks like:\n${EXAMPLE}`);
+    throw new PatchError(
+      `No file named: a patch names each file it changes ("*** Update File: path", "*** Add File: path" or "*** Delete File: path"). A patch looks like:\n${EXAMPLE}`,
+    );
   }
   const lines = text.split("\n");
   const begin = lines.findIndex((l) => l.trim() === BEGIN);
@@ -81,7 +83,12 @@ export function parsePatch(raw: string): ParsedPatch {
     const del = header(line, "Delete File");
     const update = header(line, "Update File");
     if (add !== null || del !== null || update !== null) {
-      current = add !== null ? { type: "add", path: add, lines: [] } : del !== null ? { type: "delete", path: del } : { type: "update", path: update!, moveTo: null, hunks: [] };
+      current =
+        add !== null
+          ? { type: "add", path: add, lines: [] }
+          : del !== null
+            ? { type: "delete", path: del }
+            : { type: "update", path: update!, moveTo: null, hunks: [] };
       ops.push(current);
       hunk = null;
       continue;
@@ -93,7 +100,10 @@ export function parsePatch(raw: string): ParsedPatch {
       continue;
     }
     if (current === null) {
-      if (line.trim()) throw new PatchError(`The patch must name a file first ("*** Update File: path", "*** Add File: path" or "*** Delete File: path"), not start with: ${line.slice(0, 80)}`);
+      if (line.trim())
+        throw new PatchError(
+          `The patch must name a file first ("*** Update File: path", "*** Add File: path" or "*** Delete File: path"), not start with: ${line.slice(0, 80)}`,
+        );
       continue;
     }
     if (current.type === "add") {
@@ -106,7 +116,10 @@ export function parsePatch(raw: string): ParsedPatch {
       continue;
     }
     if (line.startsWith("@@")) {
-      const anchor = line.replace(/^@@+/, "").replace(/@@+\s*$/, "").trim();
+      const anchor = line
+        .replace(/^@@+/, "")
+        .replace(/@@+\s*$/, "")
+        .trim();
       hunk = { anchor: anchor || null, old: [], next: [], atEnd: false };
       current.hunks.push(hunk);
       continue;
@@ -139,7 +152,10 @@ export function parsePatch(raw: string): ParsedPatch {
         }
       }
       op.hunks = op.hunks.filter((h) => h.old.length || h.next.length);
-      if (!op.hunks.length && !op.moveTo) throw new PatchError(`"*** Update File: ${op.path}" has no changes: give each one after "@@", its lines kept after a space, taken out after "-", put in after "+".`);
+      if (!op.hunks.length && !op.moveTo)
+        throw new PatchError(
+          `"*** Update File: ${op.path}" has no changes: give each one after "@@", its lines kept after a space, taken out after "-", put in after "+".`,
+        );
     }
   }
   return { ops, format: "patch" };
@@ -163,7 +179,12 @@ function parseUnified(text: string): PatchOp[] {
       i++;
       hunk = null;
       if (from === null && to === null) throw new PatchError("A file in the diff is /dev/null on both sides.");
-      current = from === null ? { type: "add", path: to!, lines: [] } : to === null ? { type: "delete", path: from } : { type: "update", path: from, moveTo: to !== from ? to : null, hunks: [] };
+      current =
+        from === null
+          ? { type: "add", path: to!, lines: [] }
+          : to === null
+            ? { type: "delete", path: from }
+            : { type: "update", path: from, moveTo: to !== from ? to : null, hunks: [] };
       ops.push(current);
       continue;
     }
@@ -277,7 +298,10 @@ export function applyHunks(content: string, hunks: readonly Hunk[], display: str
     }
     const found = find(lines, hunk.old, from, hunk.atEnd);
     if (!found) {
-      const shown = hunk.old.slice(0, 12).map((l) => `  ${l}`).join("\n");
+      const shown = hunk.old
+        .slice(0, 12)
+        .map((l) => `  ${l}`)
+        .join("\n");
       const near = closestLines(lines.join("\n"), hunk.old.join("\n"));
       return {
         ok: false,
