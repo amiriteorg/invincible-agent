@@ -38,6 +38,7 @@ def _bash() -> str | None:
 
 BASH = _bash()
 CURL = shutil.which("curl")
+PGREP = shutil.which("pgrep")
 SKIP = "needs bash 4+ and curl"
 
 
@@ -90,6 +91,15 @@ class Sandbox:
             #!/bin/sh
             shift 2
             exec "$@"
+            """)
+        # No CI job on this host, as run.sh's CI gate asks it (pgrep -x Runner.Worker): under GitHub Actions the test
+        # itself runs inside Runner.Worker, the real pgrep finds it, and the gate holds run.sh until the job ends, which
+        # is never. Every other question (meter.sh's pgrep -P <pid> -f 'harbor run') goes to the real pgrep. The gate's
+        # own behaviour is test_ci_gate.py's.
+        _script(self.bin / "pgrep", f"""
+            #!/bin/sh
+            if [ "$1" = -x ] && [ "$2" = Runner.Worker ]; then exit 1; fi
+            exec {PGREP or "pgrep-is-missing"} "$@"
             """)
         _script(self.bin / "docker", """
             #!/bin/sh
