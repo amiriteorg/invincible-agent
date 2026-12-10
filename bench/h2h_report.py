@@ -14,7 +14,9 @@ Multi-part resumed runs: if a logical run was stopped mid-way (e.g. by the TB2 w
 and resumed in a later window, join its part job directories with ``+`` in one argument
 (``PART1+PART2``). The script merges completed trials across parts, checks that every split task
 completed once per harness with zero duplicates and matching harness/commit/version across parts,
-and lists every individual part UUID in the Job Traceability Manifest.
+and lists every individual part UUID in the Job Traceability Manifest. The results' cost and cost per
+clean pass count the completed trials; the spend on attempts that didn't finish (cancelled by the
+window, or cut off) is shown on its own line per harness, so that the results reconcile with the ledger.
 
 Strictly read-only: reads Harbor job folders, ``invbench-run.json``, spend ledgers, gate logs, and
 a splits JSON file; writes nothing inside any job or state folder. Uses only the standard library
@@ -540,6 +542,9 @@ class JobRecord:
     ledger_files: list[str]
     parts: list[JobRecord] = field(default_factory=list)
     part_mismatch_reasons: list[str] = field(default_factory=list)
+    # Attempts that didn't finish (cancelled, cut off, unreadable): (task, trial, ledger cost or None). Their spend is
+    # in the ledger but in neither the results' cost nor cost per clean pass, so it is shown on its own line.
+    cancelled_attempts: list[tuple[str, str, float | None]] = field(default_factory=list)
 
 
 def _trial_dirs(job_dir: Path) -> list[Path]:
@@ -645,17 +650,23 @@ def load_job(
 
     trials: dict[str, TrialRecord] = {}
     unfinished: list[str] = []
+    cancelled: list[tuple[str, str, float | None]] = []
     duplicate_tasks: list[str] = []
     versions: Counter[str] = Counter()
+
+    def unreadable(tdir: Path) -> None:
+        unfinished.append(tdir.name)
+        task = _normalize_task_name(tdir.name.rsplit("__", 1)[0], benchmark)
+        cancelled.append((task, tdir.name, ledger.lookup(job_name, tdir.name)[0]))
 
     for tdir in _trial_dirs(resolved):
         try:
             tres = _load_json(tdir / "result.json")
         except (OSError, ValueError):
-            unfinished.append(tdir.name)
+            unreadable(tdir)
             continue
         if not isinstance(tres, dict):
-            unfinished.append(tdir.name)
+            unreadable(tdir)
             continue
         trial_name = str(tres.get("trial_name") or tdir.name)
         raw_task_name = str(tres.get("task_name") or trial_name.rsplit("__", 1)[0])
@@ -701,6 +712,8 @@ def load_job(
         agent_sec = _span_sec(tres.get("agent_execution"))
         trial_sec = _span_sec(tres)
         cost_usd, est = ledger.lookup(job_name, trial_name)
+        if not finished:
+            cancelled.append((task_name, trial_name, cost_usd))
 
         if task_name in trials:
             duplicate_tasks.append(task_name)
@@ -755,6 +768,7 @@ def load_job(
         duplicate_tasks=sorted(set(duplicate_tasks)),
         block_audit_rows=audit_rows,
         ledger_files=ledger.files_for_job(job_name),
+        cancelled_attempts=cancelled,
     )
     rec.parts = [rec]
     return rec
@@ -845,6 +859,7 @@ def merge_job_parts(parts: list[JobRecord]) -> JobRecord:
         ledger_files=sorted({f for p in parts for f in p.ledger_files}),
         parts=list(parts),
         part_mismatch_reasons=mismatches,
+        cancelled_attempts=[a for p in parts for a in p.cancelled_attempts],
     )
 
 
@@ -1008,8 +1023,16 @@ def split_harness_stats(
     agent_secs: list[float] = []
     trial_secs: list[float] = []
     job_walls: list[float] = []
+    task_set = set(tasks)
+    cancelled_per_run: list[int] = []
+    cancelled_cost_per_run: list[float] = []
+    cancelled_unpriced = 0
 
     for j in valid_jobs:
+        in_split = [cost for task, _trial, cost in j.cancelled_attempts if task in task_set]
+        cancelled_per_run.append(len(in_split))
+        cancelled_cost_per_run.append(round(sum(c for c in in_split if c is not None), 4))
+        cancelled_unpriced += sum(1 for c in in_split if c is None)
         clean_c = 0
         raw_c = 0
         err_c = 0
@@ -1103,6 +1126,10 @@ def split_harness_stats(
         "ledger_complete": ledger_complete,
         "ledger_estimated_trials": ledger_estimated_total,
         "cost_per_clean_pass_usd": cost_per_clean_pass,
+        "cancelled_attempts_per_run": cancelled_per_run,
+        "cancelled_cost_per_run_usd": cancelled_cost_per_run,
+        "cancelled_cost_total_usd": round(sum(cancelled_cost_per_run), 4),
+        "cancelled_attempts_unpriced": cancelled_unpriced,
         "median_trial_agent_sec": round(statistics.median(agent_secs), 1) if agent_secs else None,
         "median_trial_wall_sec": round(statistics.median(trial_secs), 1) if trial_secs else None,
     }
@@ -1906,6 +1933,20 @@ def render_markdown(report: dict[str, Any]) -> str:
                 f"| `{sname}` ({n_tasks}) | `{h}` | {runs_str} | {mean_str} | {err_str} | "
                 f"{cost_str} | {cpp_str} | {wall_str} | {jids} |"
             )
+    lines.append("")
+    # The ledger's spend is the cost above plus the attempts that didn't finish (cancelled by the window, or cut off),
+    # whose tasks were run again; cost per clean pass leaves them out.
+    lines.append("Spend in the ledger outside the cost above and cost per clean pass, on all tasks:")
+    lines.append("")
+    for h in H2H_HARNESSES:
+        st = report["per_split"]["all"][h]
+        n = sum(st["cancelled_attempts_per_run"])
+        unpriced = st["cancelled_attempts_unpriced"]
+        note = f", {unpriced} with no ledger entry" if unpriced else ""
+        lines.append(
+            f"- `{h}`: cancelled attempts: {fmt_usd(st['cancelled_cost_total_usd'])} "
+            f"({n} attempt{'' if n == 1 else 's'}{note})"
+        )
     lines.append("")
 
     # Drift check
