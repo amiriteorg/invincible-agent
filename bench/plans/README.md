@@ -251,3 +251,48 @@ Two "do less" levers were measured from the recorded runs and closed. Don't reop
   Bash syntax failures: 1 in 1,091. Unclosed: 2.
 - **Moving them to `write`** would cost the same characters and split each write-and-run in two: about 3.3 more requests
   a trial, about +10% (inferred). Not a lever.
+
+## dev14-ab.sh and quality_rule.py: the next round's quality fixes
+
+**What they're for.** Each quality fix of the next round is measured with the same A/B before it merges, as AGENTS.md
+asks of a change to what the model sees. The fixes are the done-gate's numbers line, the cleanup wording and the time
+notes. Each fix's own section, added with its pull request, names its label and its commits. The rule is this one.
+
+**When.** Not before the TB2 repeats and the head-to-head have finished; the orchestrator schedules each. The
+head-to-head and the SWE-bench run stay pinned at 6a2a2a5.
+
+**Step 1, the traps A/B,** on two commits: before, main's commit on the day; after, the fix's.
+
+```sh
+BEFORE=<main's commit> AFTER=<the fix's commit> NODE=... CHECKOUT=... OUT=<out> sh bench/traps/paid/deepseek-aa.sh
+python3 -I bench/plans/quality_rule.py traps <out>/run/results.json
+```
+
+Go on to step 2 only if both hold:
+- **Successes:** none fewer than before (D ≥ 0).
+- **Cost:** R, the after arm's total over the before arm's, at most 1.10. A fix may cost a little more.
+
+**Step 2, the 14 TB2 development tasks,** with `dev14-ab.sh` (the same tasks and settings as `effort-low.sh`, arms base
+and after):
+
+```sh
+bench/plans/dev14-ab.sh --label <the fix's label> --base-commit <sha> --after-commit <sha>          # the dry run
+bench/plans/dev14-ab.sh --label <the fix's label> --base-commit <sha> --after-commit <sha> --run
+python3 -I bench/plans/quality_rule.py tb2 <jobs>/<label>-base__… <jobs>/<label>-after__…
+```
+
+Merge the fix only if both hold:
+- **Passes:** D's lower bound is −2 or more, of 42. That's effort-low's paired bootstrap: 10,000 resamples of the tasks,
+  `random.Random(20261210)`, a one-sided 90% bound.
+- **Cost per pass:** the after arm's is at most 1.10 × the base arm's.
+
+**On the record.** On the 9 Dec traps A/Bs (`bench/tests/fixtures`), step 1 would have judged as the record did:
+- fixes 1–3 go on (42/45 → 45/45, R 0.95);
+- fix 4 stops (46/51 → 44/51, R 1.12);
+- thinking off stops (48/51 → 43/51), though cheaper;
+- the A/A, which changes nothing, goes on (D 0, R 0.96).
+
+**Fixed before any run.** This rule, `bench/plans/quality_rule.py` with its constants, was fixed in #PR on 10 Dec
+2026, before any of these runs.
+
+**Tests:** `bench/tests/test_dev14_ab.py`, for the script; `bench/tests/test_quality_rule.py`, for the rule.
