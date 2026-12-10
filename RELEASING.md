@@ -51,3 +51,25 @@ Settings → Trusted publishing → GitHub Actions:
 
 **On GitHub,** the environment `npm` is made by the workflow's first run. A required reviewer added to it (Settings →
 Environments → npm) holds each publish until they approve it.
+
+## Rolling back a release
+
+A published version can't be changed, and its number can't be used again. So a bad release is undone by going forward:
+1. **Stop new installs of it.** Point `latest` back at the last good version, then deprecate the bad one:
+
+   ```sh
+   npm dist-tag add invincible-agent@1.2.2 latest
+   npm deprecate invincible-agent@1.2.3 "<what's wrong>; use 1.2.2, or 1.2.4 once it's out"
+   ```
+
+   Both need a maintainer's npm login with 2FA. Trusted publishing covers publishing only. It covers dist-tags only if
+   the trusted publisher allows `npm dist-tag` and npm is 11.21.0 or later, and it never covers deprecation.
+2. **Ship the fix as the next patch.** That's a release commit on `main` raising the patch version, tagged and pushed as
+   above. npm makes it `latest`.
+3. **Leave the git tag.** It records what was published. Don't move or delete a published version's tag.
+4. **If it's a security problem,** follow `SECURITY.md`: an advisory naming the fixed version.
+
+**Unpublishing is a last resort:** npm's policy limits it, and the number stays used.
+
+**Not yet rehearsed:** try the dist-tag and deprecate commands on a scratch package before they're needed.
+
