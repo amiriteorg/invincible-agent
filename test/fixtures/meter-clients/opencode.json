@@ -1,0 +1,159 @@
+{
+  "captured": "OpenCode 2.4.5, opencode run, its DeepSeek provider: the turn (texts replaced, shape kept)",
+  "path": "/v1/chat/completions",
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "model": "deepseek-flash",
+    "messages": [
+      {
+        "role": "system",
+        "content": "<text>"
+      },
+      {
+        "role": "user",
+        "content": "Say hi."
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "edit",
+          "description": "<text>",
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          },
+          "strict": false
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "glob",
+          "description": "<text>",
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          },
+          "strict": false
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "grep",
+          "description": "<text>",
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          },
+          "strict": false
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "question",
+          "description": "<text>",
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          },
+          "strict": false
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "read",
+          "description": "<text>",
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          },
+          "strict": false
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "shell",
+          "description": "<text>",
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          },
+          "strict": false
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "skill",
+          "description": "<text>",
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          },
+          "strict": false
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "subagent",
+          "description": "<text>",
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          },
+          "strict": false
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "webfetch",
+          "description": "<text>",
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          },
+          "strict": false
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "write",
+          "description": "<text>",
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          },
+          "strict": false
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "execute",
+          "description": "<text>",
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          },
+          "strict": false
+        }
+      }
+    ],
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    },
+    "max_tokens": 256000
+  }
+}

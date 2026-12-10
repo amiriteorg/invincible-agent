@@ -97,11 +97,91 @@ export const NESTED_FIELDS: Readonly<Record<string, readonly string[]>> = {
   thinking: ["type"],
 };
 
-/** The first field (dotted when nested) a request carries that IA's own requests don't, else null. */
-function strayField(format: Upstream["format"], parsed: Record<string, unknown>): string | null {
+/** The harness a run's requests come from, set by root when it opens the run (POST /runs `client`). */
+export type Client = "invincible-agent" | "claude-code" | "opencode";
+
+/**
+ * What a harness other than IA may send beyond IA's own requests, for comparison runs priced by the same meter. Each
+ * entry was read off the harness's own requests (test/fixtures/meter-clients), and none can raise a request's cost past
+ * its worst case: speed, service tiers, server tools and URL content stay refused for every client.
+ * - `fields` and `nested`: more top-level fields, and the keys allowed inside them.
+ * - `upstreams`: the only upstreams its runs may use: a profile is DeepSeek's alone, never another provider's.
+ * - `betas`: anthropic-beta values passed on, each in Anthropic's API reference and none billed apart from the reply's
+ *   counts. `dropped`: values the harness sends that the meter keeps from the provider, so they can't change what it
+ *   bills. Any other value is refused.
+ * - `edits`: the context_management edit types allowed, each with only its listed keys.
+ * - `query`: the one query string allowed on the path.
+ * - `maxTokens: "unbounded"`: a request without max_tokens gets the provider's default, which IA's table can't vouch
+ *   for (DeepSeek's page gives Flash 384K output, the table 32K): it is reserved at the most any request may ask,
+ *   MAX_TOKENS_ASKED.
+ */
+interface ClientProfile {
+  format: Upstream["format"];
+  upstreams: readonly string[];
+  dropped?: readonly string[];
+  edits?: Readonly<Record<string, readonly string[]>>;
+  fields?: readonly string[];
+  nested?: Readonly<Record<string, readonly string[]>>;
+  betas?: readonly string[];
+  query?: string;
+  maxTokens?: "unbounded";
+}
+
+export const CLIENTS: Record<Exclude<Client, "invincible-agent">, ClientProfile> = {
+  // Claude Code 2.1.x over an Anthropic-style endpoint (DeepSeek's), as its print mode sends it.
+  "claude-code": {
+    format: "anthropic",
+    upstreams: ["deepseek-anthropic"],
+    fields: ["metadata", "thinking", "context_management"],
+    nested: {
+      metadata: ["user_id"],
+      thinking: ["type", "display", "budget_tokens"],
+      context_management: ["edits"],
+    },
+    betas: [
+      "interleaved-thinking-2025-05-14",
+      "context-management-2025-06-27",
+      "mid-conversation-tool-changes-2026-07-01",
+      "advanced-tool-use-2025-11-20",
+      "effort-2025-11-24",
+    ],
+    // Not in the API reference: what they switch on can't be shown to cost nothing, so they never reach the provider.
+    dropped: ["claude-code-20250219", "thinking-token-count-2026-05-13"],
+    // Clearing old thinking blocks only shortens the prompt; compaction (billed apart from the counts) is refused.
+    edits: { clear_thinking_20251015: ["type", "keep"] },
+    query: "?beta=true",
+  },
+  // OpenCode 2.4.x with its DeepSeek provider: its title request gives no max_tokens.
+  opencode: { format: "openai", upstreams: ["deepseek"], maxTokens: "unbounded" },
+};
+
+/** The client's profile for this upstream, or none for IA; undefined when the client's runs may not use it. */
+const profileOf = (client: Client, upstream: string): ClientProfile | null | undefined => {
+  if (client === "invincible-agent") return null;
+  const profile = CLIENTS[client];
+  return profile.upstreams.includes(upstream) ? profile : undefined;
+};
+
+/** The first problem of a client's context_management edits, as a dotted field name, else null. */
+function strayEdit(profile: ClientProfile | null, parsed: Record<string, unknown>): string | null {
+  const cm = parsed.context_management as Record<string, unknown> | undefined;
+  if (cm === undefined) return null;
+  if (!Array.isArray(cm.edits)) return "context_management.edits";
+  for (const edit of cm.edits) {
+    const e = edit as Record<string, unknown> | null;
+    const keys = e && typeof e === "object" && typeof e.type === "string" ? profile?.edits?.[e.type] : undefined;
+    if (!keys) return "context_management.edits.type";
+    const stray = Object.keys(e as object).find((k) => !keys.includes(k));
+    if (stray !== undefined) return `context_management.edits.${stray}`;
+  }
+  return null;
+}
+
+/** The first field (dotted when nested) a request carries that IA's own requests, or its client's, don't, else null. */
+function strayField(format: Upstream["format"], parsed: Record<string, unknown>, profile: ClientProfile | null = null): string | null {
   for (const [k, v] of Object.entries(parsed)) {
-    if (!BODY_FIELDS[format].includes(k)) return k;
-    const inner = NESTED_FIELDS[k];
+    if (!BODY_FIELDS[format].includes(k) && !profile?.fields?.includes(k)) return k;
+    const inner = profile?.nested?.[k] ?? NESTED_FIELDS[k];
     if (!inner) continue;
     if (!v || typeof v !== "object" || Array.isArray(v)) return k;
     const stray = Object.keys(v).find((n) => !inner.includes(n));
@@ -110,11 +190,24 @@ function strayField(format: Upstream["format"], parsed: Record<string, unknown>)
   return null;
 }
 
+/** The most output tokens a request may ask for. */
+const MAX_TOKENS_ASKED = 1_000_000;
+
 /** The output a request may cost: the larger of max_tokens and max_completion_tokens; null unless each given is a count. */
 export function maxTokensOf(o: Record<string, unknown>): number | null {
   const given = [o.max_tokens, o.max_completion_tokens].filter((v) => v !== undefined);
-  if (!given.length || !given.every((v) => isCount(v) && v > 0 && v <= 1_000_000)) return null;
+  if (!given.length || !given.every((v) => isCount(v) && v > 0 && v <= MAX_TOKENS_ASKED)) return null;
   return Math.max(...(given as number[]));
+}
+
+/** An anthropic-beta header's values, comma-separated and trimmed, or null when there is none. */
+function betasOf(header: string | string[] | undefined): string[] | null {
+  if (header === undefined) return null;
+  return [header]
+    .flat()
+    .flatMap((h) => h.split(","))
+    .map((b) => b.trim())
+    .filter((b) => b !== "");
 }
 
 /** The content IA sends: these block types (Anthropic) and part types (OpenAI-style), each inline. */
@@ -279,6 +372,8 @@ export class UsageMeter {
   private readonly decoder = new TextDecoder();
   private usage: Usage | null = null;
   private bad = false;
+  /** An Anthropic-style reply's output count came after its message_start: without it, its counts are partial. */
+  private finalOutput = false;
   /** The last usage object as sent, for the shape record. */
   raw: unknown = null;
   /** A speed or service tier the reply reports other than the standard one (fast mode costs twice as much). */
@@ -322,6 +417,7 @@ export class UsageMeter {
       const u = (o.type === "message_start" ? (o.message as Record<string, unknown> | undefined)?.usage : o.usage) as Record<string, unknown> | undefined;
       if (!u || typeof u !== "object") return;
       this.raw = u;
+      if (o.type !== "message_start" && u.output_tokens !== undefined) this.finalOutput = true;
       this.standard(u.speed, ["standard"]);
       this.standard(u.service_tier, ["standard"]);
       const prior = this.usage ?? { input: 0, cacheRead: 0, write5m: 0, write1h: 0, output: 0 };
@@ -378,6 +474,8 @@ export class UsageMeter {
         // not one JSON body
       }
     }
+    // A stream that ended before its final counts is charged its whole reservation, never its first counts.
+    if (this.format === "anthropic" && this.usage && !this.finalOutput) return null;
     return this.bad ? null : this.usage;
   }
 }
@@ -402,6 +500,8 @@ interface Run {
   refused: { runCap: number; dayCap: number };
   /** Its own cap for each UTC day (POST /runs dayCapUsd), or null: then only its cap and the instance's day cap hold it. */
   dayCapUsd: number | null;
+  /** The harness its requests come from (POST /runs client): what they may send beyond IA's own (CLIENTS). */
+  client: Client;
   /** The UTC day it is counted on, and its spend and its requests' worst cases that day. A request counts on the day
    * it was reserved, when it settles too. */
   day: string;
@@ -600,7 +700,13 @@ export class Meter {
    * shows its name spent today, so a run reopened (after a restart, say) stays within its day cap; a day spent in full
    * opens, and refuses until the next. The instance's day cap must hold what it could reserve today.
    */
-  openRun(run: string, capUsd: number, upstreams: string[] | null, dayCapUsd: number | null = null): { token: string } | { refused: string } {
+  openRun(
+    run: string,
+    capUsd: number,
+    upstreams: string[] | null,
+    dayCapUsd: number | null = null,
+    client: Client = "invincible-agent",
+  ): { token: string } | { refused: string } {
     if (!(Number.isFinite(capUsd) && capUsd > 0)) return { refused: "a run needs a cap above 0" };
     if (dayCapUsd !== null && !(Number.isFinite(dayCapUsd) && dayCapUsd > 0)) return { refused: "a run's day cap must be above 0" };
     this.rollDay();
@@ -627,6 +733,7 @@ export class Meter {
       day: this.day,
       daySpentUsd: spentToday,
       dayReservedUsd: 0,
+      client,
     });
     this.ledger({ kind: "open", run: name, usd: capUsd, ...(dayCapUsd === null ? {} : { dayUsd: dayCapUsd, daySpentUsd: spentToday }) });
     return { token };
@@ -701,6 +808,12 @@ export class Meter {
     return this.config.prices?.[model] ?? modelInfo(model, {}).price;
   }
 
+  /** The run token a request carries, as its Bearer key or its x-api-key. */
+  private tokenOf(req: IncomingMessage): string {
+    const auth = String(req.headers.authorization ?? "");
+    return auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : String(req.headers["x-api-key"] ?? "").trim();
+  }
+
   /** A request on the listening side: POST /<upstream><its one path>, with an open run's token for its key. */
   async forward(req: IncomingMessage, res: ServerResponse): Promise<void> {
     let url: URL;
@@ -714,15 +827,17 @@ export class Meter {
     const upstream = Object.hasOwn(this.config.upstreams, name) ? this.config.upstreams[name] : undefined;
     if (!upstream) return fail(res, "noUpstream");
     const path = slash === -1 ? "" : url.pathname.slice(slash);
-    if (req.method !== "POST" || path !== ALLOWED[upstream.format] || url.search !== "" || (req.url ?? "").includes("..")) return fail(res, "notAllowed");
-    const auth = String(req.headers.authorization ?? "");
-    const token = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : String(req.headers["x-api-key"] ?? "").trim();
-    const run = this.runs.get(token);
+    if (req.method !== "POST" || path !== ALLOWED[upstream.format] || (req.url ?? "").includes("..")) return fail(res, "notAllowed");
+    const run = this.runs.get(this.tokenOf(req));
     if (!run || !run.open) return fail(res, "token");
     if (run.stopped) return fail(res, "stopped");
     if (run.upstreams && !run.upstreams.includes(name)) return fail(res, "upstreamDenied");
-    // A beta header can switch on features the worst case doesn't cover; IA sends none.
-    if (req.headers["anthropic-beta"] !== undefined) return fail(res, "beta");
+    const profile = profileOf(run.client, name);
+    if (profile === undefined) return fail(res, "upstreamDenied");
+    if (url.search !== "" && url.search !== profile?.query) return fail(res, "notAllowed");
+    // A beta header can switch on features the worst case doesn't cover; IA sends none, and a client only those named.
+    const betas = betasOf(req.headers["anthropic-beta"]);
+    if (betas !== null && (betas.length === 0 || !betas.every((b) => profile?.betas?.includes(b) || profile?.dropped?.includes(b)))) return fail(res, "beta");
 
     // The slot comes before the body is read, and one deadline runs from here to the reply's last byte. So a client
     // that sends or reads slowly, or a provider that hangs, holds a slot (and keeps its run from closing) no longer.
@@ -788,7 +903,7 @@ export class Meter {
       // What could raise the price past the worst case is refused by name first, then every field IA doesn't send.
       if (parsed.speed !== undefined) return fail(res, "speed");
       if (parsed.n !== undefined && parsed.n !== 1) return fail(res, "n");
-      const stray = strayField(upstream.format, parsed);
+      const stray = strayField(upstream.format, parsed, profile) ?? strayEdit(profile, parsed);
       if (stray !== null) return send(res, 400, `meter: the request field "${capped(stray.replace(/[^\w.-]/g, "?"))}" isn't allowed`);
       const tools = Array.isArray(parsed.tools) ? (parsed.tools as Record<string, unknown>[]) : [];
       const serverTools =
@@ -798,8 +913,14 @@ export class Meter {
       if (serverTools) return fail(res, "serverTools");
       const { problem, images } = inspectContent(upstream.format, parsed);
       if (problem) return fail(res, problem);
-      const maxTokens = maxTokensOf(parsed);
+      const given = [parsed.max_tokens, parsed.max_completion_tokens].some((v) => v !== undefined);
+      const maxTokens = !given && profile?.maxTokens === "unbounded" ? MAX_TOKENS_ASKED : maxTokensOf(parsed);
       if (maxTokens === null) return fail(res, "maxTokens");
+      // A thinking budget a client gives may run past max_tokens (interleaved thinking): it is reserved on top.
+      const thinking = parsed.thinking as Record<string, unknown> | undefined;
+      if (thinking?.budget_tokens !== undefined && !(isCount(thinking.budget_tokens) && thinking.budget_tokens > 0))
+        return send(res, 400, 'meter: the request field "thinking.budget_tokens" must be a whole number above 0');
+      const budget = profile && thinking ? Number(thinking.budget_tokens ?? 0) : 0;
       const price = this.price(model);
       if (!price) return fail(res, "noPrice");
 
@@ -809,7 +930,7 @@ export class Meter {
         price,
         upstream.format,
         body.length,
-        maxTokens + (upstream.thinkingAllowance ?? 0),
+        maxTokens + budget + (upstream.thinkingAllowance ?? 0),
         now,
         images * (upstream.imageTokens ?? IMAGE_TOKENS),
       );
@@ -903,6 +1024,11 @@ export class Meter {
   ): Promise<Outcome> {
     const headers: Record<string, string> = { "content-type": "application/json", accept: String(req.headers.accept ?? "text/event-stream, application/json") };
     if (typeof req.headers["anthropic-version"] === "string") headers["anthropic-version"] = req.headers["anthropic-version"];
+    // Only a client's named betas get this far (forward); those it passes on go as sent, the dropped ones never.
+    const client = this.runs.get(this.tokenOf(req))?.client ?? "invincible-agent";
+    const profile = profileOf(client, name);
+    const betas = (betasOf(req.headers["anthropic-beta"]) ?? []).filter((b) => profile?.betas?.includes(b));
+    if (betas.length > 0) headers["anthropic-beta"] = betas.join(",");
     const key = this.keys.get(name)!;
     if (upstream.format === "anthropic") headers["x-api-key"] = key;
     else headers.authorization = `Bearer ${key}`;
@@ -1001,10 +1127,11 @@ export class Meter {
         requests: r.requests,
         stopped: r.stopped,
         refused: { ...r.refused },
+        client: r.client,
       }));
   }
 
-  /** The control socket (root only): POST /runs {run, capUsd, upstreams?}, DELETE /runs/<token>, GET /runs, GET /status. */
+  /** The control socket (root only): POST /runs {run, capUsd, upstreams?, dayCapUsd?, client?}, DELETE /runs/<token>, GET /runs, GET /status. */
   private async controlRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const json = (status: number, o: unknown): void => {
       const text = JSON.stringify(o);
@@ -1016,7 +1143,7 @@ export class Meter {
     if (req.method === "GET" && path === "/runs") return json(200, { runs: this.openRuns() });
     if (req.method === "POST" && path === "/runs") {
       const body = await readBody(req, 64 * 1024);
-      let o: { run?: unknown; capUsd?: unknown; upstreams?: unknown; dayCapUsd?: unknown };
+      let o: { run?: unknown; capUsd?: unknown; upstreams?: unknown; dayCapUsd?: unknown; client?: unknown };
       try {
         o = JSON.parse(body?.toString("utf8") || "{}") as typeof o;
       } catch {
@@ -1024,7 +1151,10 @@ export class Meter {
       }
       const upstreams = Array.isArray(o.upstreams) ? o.upstreams.map(String) : null;
       if (upstreams?.some((u) => !Object.hasOwn(this.config.upstreams, u))) return json(400, { error: "an unknown upstream" });
-      const opened = this.openRun(String(o.run ?? ""), Number(o.capUsd), upstreams, o.dayCapUsd === undefined ? null : Number(o.dayCapUsd));
+      const client = o.client === undefined ? "invincible-agent" : o.client;
+      if (client !== "invincible-agent" && !(typeof client === "string" && Object.hasOwn(CLIENTS, client)))
+        return json(400, { error: `client: one of invincible-agent, ${Object.keys(CLIENTS).join(", ")}` });
+      const opened = this.openRun(String(o.run ?? ""), Number(o.capUsd), upstreams, o.dayCapUsd === undefined ? null : Number(o.dayCapUsd), client as Client);
       return "token" in opened ? json(200, { token: opened.token }) : json(402, { error: opened.refused });
     }
     if (req.method === "DELETE" && path.startsWith("/runs/")) {
