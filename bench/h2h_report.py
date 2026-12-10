@@ -44,7 +44,8 @@ Two benchmark modes, auto-detected from ``--splits`` (zero task names hard-coded
      above **4 points** (``4.0 / 100`` = ``+4.0`` percentage points, i.e. ``> 4.0`` tasks on 100).
 
 If any required run is missing, duplicated, mismatched, or incomplete, the script refuses to
-conclude in either mode (verdict ``inconclusive``, exit code 1).
+conclude in either mode (verdict ``inconclusive``, exit code 1). Mismatched includes the runs of one
+harness disagreeing on harness version, agent commit, rig commit, dataset commit or model.
 """
 
 from __future__ import annotations
@@ -102,6 +103,8 @@ DEFAULT_EXPECTED_RUNS = 3
 DEFAULT_BOOTSTRAP = 10_000
 DEFAULT_SEED = 20261216
 DRIFT_ERROR_SPIKE_RATE = 0.20
+# What every run of one harness must agree on, as merge_job_parts requires of one run's parts.
+RUN_AGREEMENT_FIELDS = ("harness_version", "agent_source_commit", "rig_commit", "dataset_commit", "model")
 
 VERDICT_BEST = "best"
 VERDICT_NOT_BEST = "not_best"
@@ -923,6 +926,12 @@ def check_completeness(
                 reasons.append(
                     f"{harness}: {j.job_name} missing {len(missing)} of {len(required_tasks)} split task(s) ({sample})"
                 )
+        # The runs of one harness agree as the parts of one run must (merge_job_parts): a run at another commit or
+        # version would be averaged in with the rest.
+        for field_name in RUN_AGREEMENT_FIELDS:
+            vals = sorted({v for j in jobs if j.exists and (v := getattr(j, field_name))})
+            if len(vals) > 1:
+                reasons.append(f"{harness}: runs disagree on {field_name}: {vals}")
 
     if drift_job is not None:
         if not drift_job.exists:
