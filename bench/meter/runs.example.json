@@ -8,7 +8,11 @@
       "inFlight": 2,
       "requests": 37,
       "stopped": false,
-      "refused": { "runCap": 0, "dayCap": 0 }
+      "refused": {
+        "runCap": 0,
+        "dayCap": 0
+      },
+      "client": "invincible-agent"
     }
   ]
 }

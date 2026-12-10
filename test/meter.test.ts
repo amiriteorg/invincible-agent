@@ -873,6 +873,71 @@ describe("the metering proxy", () => {
     assert.equal(up.requests.length, 1);
   });
 
+  it("N2: takes Claude Code's and OpenCode's own requests only in runs opened for them, by their client's profile", async () => {
+    const upA = await fake("anthropic", turns(4));
+    const up = await fake("openai", turns(4));
+    const m = await startMeter("clients", { dsa: anthUp(upA.url, "deepseek-flash"), deep: deep(up.url) }, { dayCapUsd: 10 });
+    type Captured = { path: string; headers: Record<string, string>; body: Record<string, unknown> };
+    const fixture = (name: string): Captured => JSON.parse(readFileSync(join(ROOT, "test", "fixtures", "meter-clients", `${name}.json`), "utf8")) as Captured;
+    const cc = fixture("claude-code");
+    const oc = fixture("opencode");
+    const title = fixture("opencode-title");
+    // As each harness posts through the meter: Claude Code to <base>/v1/messages?beta=true, OpenCode to <base>/chat/completions.
+    const send = (token: string, f: Captured, headers: Record<string, string> = {}, body = f.body) =>
+      f.path.startsWith("/v1/messages")
+        ? post(`${m.base}/dsa${f.path}`, { ...f.headers, "x-api-key": token, ...headers }, JSON.stringify(body))
+        : post(`${m.base}/deep/chat/completions`, { ...f.headers, authorization: `Bearer ${token}`, ...headers }, JSON.stringify(body));
+    const openFor = async (run: string, capUsd: number, client?: string): Promise<string> => {
+      const r = await control(m.socket, "POST", "/runs", { run, capUsd, ...(client === undefined ? {} : { client }) });
+      assert.equal(r.status, 200, JSON.stringify(r.json));
+      return String(r.json.token);
+    };
+
+    // A run of IA's: Claude Code's query and betas, and OpenCode's title request without max_tokens, are refused.
+    const ia = await openFor("ia", 2);
+    const asIa = await send(ia, cc);
+    assert.deepEqual([asIa.status, message(asIa)], [404, "meter: no such route"]);
+    const titleAsIa = await send(ia, title);
+    assert.deepEqual([titleAsIa.status, message(titleAsIa)], [400, "meter: the request must give max_tokens, a whole number"]);
+    assert.equal((await send(ia, oc)).status, 200, "OpenCode's turn is within IA's own fields");
+
+    // A run of Claude Code's: its request goes through as sent, betas included; another beta or field stays refused.
+    const claude = await openFor("claude", 2, "claude-code");
+    const taken = await send(claude, cc);
+    assert.equal(taken.status, 200, taken.text);
+    const got = upA.requests.at(-1)!;
+    assert.equal(got.path, "/v1/messages", "the query stays at the meter");
+    assert.equal(got.headers["anthropic-beta"], cc.headers["anthropic-beta"]);
+    assert.deepEqual(Object.keys(got.body as object).sort(), Object.keys(cc.body).sort());
+    const otherBeta = await send(claude, cc, { "anthropic-beta": `${cc.headers["anthropic-beta"]},fast-mode-2026-02-01` });
+    assert.deepEqual([otherBeta.status, message(otherBeta)], [400, "meter: beta headers aren't allowed"]);
+    for (const [extra, want] of [
+      [{ speed: "fast" }, "meter: speed isn't allowed: only the standard speed is metered"],
+      [{ service_tier: "priority" }, 'meter: the request field "service_tier" isn\'t allowed'],
+      [{ thinking: { type: "enabled", budget_tokens: 1000, extra: 1 } }, 'meter: the request field "thinking.extra" isn\'t allowed'],
+    ] as const) {
+      const r = await send(claude, cc, {}, { ...cc.body, ...extra });
+      assert.deepEqual([r.status, message(r)], [400, want], JSON.stringify(extra));
+    }
+    // Claude Code's profile is the Anthropic format's: over an OpenAI-style upstream its run has IA's rules.
+    const crossed = await send(claude, title);
+    assert.equal(crossed.status, 400);
+
+    // A run of OpenCode's: its title request is reserved at the most a request may ask (1M tokens, $0.60 at these prices).
+    const small = await openFor("opencode-small", 0.5, "opencode");
+    const refused = await send(small, title);
+    assert.equal(refused.status, 402, "a cap under the reservation refuses it");
+    const opencode = await openFor("opencode", 2, "opencode");
+    assert.equal((await send(opencode, title)).status, 200);
+    assert.equal((await send(opencode, oc)).status, 200);
+
+    const runs = await control(m.socket, "GET", "/runs");
+    const clients = Object.fromEntries((runs.json.runs as { run: string; client: string }[]).map((r) => [r.run, r.client]));
+    assert.deepEqual([clients.ia, clients.claude, clients.opencode], ["invincible-agent", "claude-code", "opencode"]);
+    const unknown = await control(m.socket, "POST", "/runs", { run: "x", capUsd: 1, client: "goose" });
+    assert.equal(unknown.status, 400, "an unknown client is refused");
+  });
+
   it("N2: reserves for the larger of max_tokens and max_completion_tokens", async () => {
     const { maxTokensOf } = (await import("../bench/meter/proxy.ts")) as { maxTokensOf?: (o: Record<string, unknown>) => number | null };
     assert.ok(maxTokensOf, "the proxy has maxTokensOf");
