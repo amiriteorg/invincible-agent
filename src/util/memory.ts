@@ -3,8 +3,8 @@
  * (`docker run --memory=2g`, a cgroup's memory.max) doesn't change what they show, so a 2 GiB container can show
  * 181 GiB, and a build sized to that (32 compile jobs) fills the limit and the container crawls.
  */
-import { readFileSync } from "node:fs";
 import { totalmem } from "node:os";
+import { type ReadText, readSystemFile } from "./sysfs.ts";
 
 export interface MemoryInfo {
   /** What commands can use, in bytes: the machine's memory, or the container's limit when that is lower. */
@@ -13,26 +13,25 @@ export interface MemoryInfo {
   reported: number;
 }
 
-function readText(path: string): string | null {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return null;
-  }
+/** The machine's memory as free shows it: MemTotal in /proc/meminfo, or `total` (os.totalmem()) where there's none. */
+export function machineMemory(read: ReadText = readSystemFile, total: () => number = totalmem): number {
+  const kib = /^MemTotal:[ \t]+(\d+)[ \t]+kB[ \t]*$/m.exec(read("/proc/meminfo") ?? "")?.[1];
+  return kib === undefined ? total() : Number(kib) * 1024;
 }
 
 /** The cgroup's memory limit in bytes, or null without one. */
-export function cgroupMemoryLimit(read: (path: string) => string | null = readText): number | null {
+export function cgroupMemoryLimit(read: ReadText = readSystemFile): number | null {
   // cgroup v2: bytes, or "max" without a limit. cgroup v1: bytes, a number near 2^63 without one.
   const text = (read("/sys/fs/cgroup/memory.max") ?? read("/sys/fs/cgroup/memory/memory.limit_in_bytes"))?.trim();
-  if (text === undefined || text === "max") return null;
+  if (text === undefined || !/^\d+$/.test(text)) return null;
   const bytes = Number(text);
-  return Number.isFinite(bytes) && bytes > 0 ? bytes : null;
+  return bytes > 0 ? bytes : null;
 }
 
-export function memoryInfo(read?: (path: string) => string | null, total: number = totalmem()): MemoryInfo {
+export function memoryInfo(read: ReadText = readSystemFile, total: () => number = totalmem): MemoryInfo {
+  const reported = machineMemory(read, total);
   const limit = cgroupMemoryLimit(read);
-  return { usable: limit === null ? total : Math.min(total, limit), reported: total };
+  return { usable: limit === null ? reported : Math.min(reported, limit), reported };
 }
 
 /** Bytes as memory sizes are read: "512 MiB", "1.5 GiB", "181 GiB". */

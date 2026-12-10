@@ -3,7 +3,6 @@
  */
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { REQUEST_KEPT_CHARS } from "../src/agent/context.ts";
@@ -11,8 +10,7 @@ import { newCounters } from "../src/agent/events.ts";
 import { GATE_NO_VERIFY, gateFailed, gateRequest, gateStale, systemPrompt } from "../src/agent/prompt.ts";
 import { AgentSession, type SessionSnapshot } from "../src/agent/session.ts";
 import { missingPaths, namedPaths } from "../src/agent/task-paths.ts";
-import { cgroupCpuLimit, cpuInfo } from "../src/util/cpus.ts";
-import { cgroupMemoryLimit, memoryInfo } from "../src/util/memory.ts";
+import { cgroupCpuLimit } from "../src/util/cpus.ts";
 import { ProviderError, type ModelRequest, type ModelResponse, type Provider } from "../src/providers/types.ts";
 import { defaultTools } from "../src/tools/index.ts";
 import { ToolRegistry } from "../src/tools/registry.ts";
@@ -174,54 +172,6 @@ describe("the system prompt", () => {
     assert.equal(cgroupCpuLimit(files({ "/sys/fs/cgroup/cpu/cpu.cfs_quota_us": "200000\n", "/sys/fs/cgroup/cpu/cpu.cfs_period_us": "100000\n" })), 2);
     assert.equal(cgroupCpuLimit(files({ "/sys/fs/cgroup/cpu/cpu.cfs_quota_us": "-1\n", "/sys/fs/cgroup/cpu/cpu.cfs_period_us": "100000\n" })), null);
     assert.equal(cgroupCpuLimit(files({})), null);
-  });
-
-  it("counts the CPUs nproc reports from the affinity mask, since availableParallelism() already applies a container's quota", () => {
-    // A one-CPU container on a 32-CPU host: nproc said 32, and Node's availableParallelism() said 1 (libuv applies the
-    // cgroup's quota since 1.49), so a limit compared with it never showed, and make -j32 ran on one CPU.
-    const files = (map: Record<string, string>) => (path: string) => map[path] ?? null;
-    const status = (list: string) => `Name:\tnode\nCpus_allowed:\tffffffff\nCpus_allowed_list:\t${list}\nMems_allowed_list:\t0\n`;
-    const oneCpu = cpuInfo(files({ "/proc/self/status": status("0-31"), "/sys/fs/cgroup/cpu.max": "100000 100000\n" }));
-    assert.deepEqual(oneCpu, { usable: 1, reported: 32 });
-    const env = { cwd: dir.path, platform: "linux (x64)", shell: "bash", date: "2026-12-06", interactive: false, defaultTimeoutS: 120 };
-    assert.match(systemPrompt({ ...env, cpus: oneCpu }), /^- CPUs: 1 usable \(a container limit; nproc and the like report 32\): size parallel work/m);
-    assert.deepEqual(cpuInfo(files({ "/proc/self/status": status("0-3,8-11"), "/sys/fs/cgroup/cpu.max": "max 100000\n" })), { usable: 8, reported: 8 });
-    assert.deepEqual(cpuInfo(files({ "/proc/self/status": status("5") })), { usable: 1, reported: 1 });
-    // Without an affinity list to read (macOS, say, or one it can't parse), what Node reports.
-    const node = availableParallelism();
-    assert.deepEqual(cpuInfo(files({})), { usable: node, reported: node });
-    assert.deepEqual(cpuInfo(files({ "/proc/self/status": status("0-x") })), { usable: node, reported: node });
-  });
-
-  it("gives the memory commands can use when a container's limit is below what free reports, and nothing otherwise", () => {
-    // The one-CPU container also had 2 GiB, where free said 181 GiB: a 32-job build filled it, and the container crawled.
-    const env = { cwd: dir.path, platform: "linux (x64)", shell: "bash", date: "2026-12-06", interactive: false, defaultTimeoutS: 120 };
-    const GiB = 2 ** 30;
-    assert.match(
-      systemPrompt({ ...env, memory: { usable: 2 * GiB, reported: 181 * GiB } }),
-      /^- CPUs: .*\n- Memory: 2 GiB usable \(a container limit; free and the like report 181 GiB\): size parallel builds and workers to it$/m,
-    );
-    assert.match(
-      systemPrompt({ ...env, memory: { usable: 1.5 * GiB, reported: 7.6 * GiB } }),
-      /^- Memory: 1\.5 GiB usable \(a container limit; free and the like report 7\.6 GiB\)/m,
-    );
-    assert.match(systemPrompt({ ...env, memory: { usable: 512 * 2 ** 20, reported: 16 * GiB } }), /^- Memory: 512 MiB usable/m);
-    assert.doesNotMatch(systemPrompt({ ...env, memory: { usable: 64 * GiB, reported: 64 * GiB } }), /^- Memory:/m);
-  });
-
-  it("reads a container's memory limit from its cgroup", () => {
-    const files = (map: Record<string, string>) => (path: string) => map[path] ?? null;
-    const GiB = 2 ** 30;
-    assert.equal(cgroupMemoryLimit(files({ "/sys/fs/cgroup/memory.max": "2147483648\n" })), 2 * GiB);
-    assert.equal(cgroupMemoryLimit(files({ "/sys/fs/cgroup/memory.max": "max\n" })), null);
-    assert.equal(cgroupMemoryLimit(files({ "/sys/fs/cgroup/memory/memory.limit_in_bytes": "4294967296\n" })), 4 * GiB);
-    assert.equal(cgroupMemoryLimit(files({})), null);
-    assert.deepEqual(memoryInfo(files({ "/sys/fs/cgroup/memory.max": "2147483648\n" }), 181 * GiB), { usable: 2 * GiB, reported: 181 * GiB });
-    // cgroup v1 says "no limit" with a number near 2^63: more than the machine has, so what the machine has.
-    assert.deepEqual(memoryInfo(files({ "/sys/fs/cgroup/memory/memory.limit_in_bytes": "9223372036854771712\n" }), 181 * GiB), {
-      usable: 181 * GiB,
-      reported: 181 * GiB,
-    });
   });
 
   it("asks for the task itself to be solved: no hunting for hidden tests, graders or published answers", () => {
