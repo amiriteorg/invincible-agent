@@ -116,7 +116,8 @@ If it does, it becomes DeepSeek's setting in IA's profile (`src/providers/profil
 
 **Why this lever.** IA's TB2 development runs (6–9 Dec), read from each trial's usage events (development tasks only):
 - **Reasoning is about 55% of what IA spends on deepseek-flash:** 45–52% of the dollars as output (66–70% of the
-  output tokens), and 4–9% more as cache reads of it in later requests.
+  output tokens), and 4–9% more as cache reads of it in later requests (inferred: each request's cache reads split
+  in proportion to what its history holds).
 - **Caching is at its floor:** 98.3–98.8% of input tokens came from cache, and no request broke the cached prefix but
   those right after an image result, when older images are dropped.
 - **Every other lever is 3% or less of the bill.**
