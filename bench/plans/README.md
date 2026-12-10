@@ -316,5 +316,5 @@ new trap: the traps run without container limits.
 - **Cost, estimated:** $1.2–1.3 an arm (the 9 Dec arms).
 
 **Fixed before any run.** The rule is `quality_rule.py` as fixed in cc6d97693d6d377a43e7bfcb42986c1cea809515 (#140) on
-10 Dec 2026; step 2's part of it decides. These arms were set in this fix's pull request on 10 Dec 2026, before any run:
-that commit is this A/B's pre-registration. The fix doesn't merge before step 2 holds.
+10 Dec 2026; step 2's part of it decides. These arms were set in #143 on 10 Dec 2026, before any run: that commit is
+this A/B's pre-registration. The fix doesn't merge before step 2 holds.
