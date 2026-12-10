@@ -1,0 +1,143 @@
+"""bench/plans/quality_rule.py, the rule for the next round's quality fixes, set before any of their runs.
+
+Its constants as pre-registered; its numbers on made-up runs; the 9 Dec traps A/Bs it must judge as the record did
+(fixes 1-3 go on; fix 4 and thinking off stop; the A/A changes nothing and so goes on); reading two Harbor job folders;
+and its command line's exit codes.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+BENCH = Path(__file__).resolve().parents[1]
+RULE = BENCH / "plans" / "quality_rule.py"
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+_spec = importlib.util.spec_from_file_location("quality_rule", RULE)
+assert _spec and _spec.loader
+rule = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(rule)
+
+
+def paired(units: int, before: list[tuple[bool, float]], after: list[tuple[bool, float]]) -> dict:
+    return {f"u{i:02d}": {"before": list(before), "after": list(after)} for i in range(units)}
+
+
+class ConstantsTest(unittest.TestCase):
+    def test_the_rule_is_the_pre_registered_one(self):
+        # Changing any of these changes the rule after the fact: bench/plans/README.md holds them, set before any run.
+        self.assertEqual((rule.SEED, rule.RESAMPLES, rule.QUANTILE), (20261210, 10_000, 0.10))
+        self.assertEqual((rule.TRAPS_COST, rule.TB2_MARGIN, rule.TB2_COST_PER_PASS), (1.10, 2, 1.10))
+
+
+class DecideTest(unittest.TestCase):
+    def test_traps_no_fewer_successes_at_a_little_more_cost_holds(self):
+        v = rule.decide(paired(17, [(True, 0.010)] * 3, [(True, 0.011)] * 3), "traps", "before", "after")
+        self.assertEqual((v["D"], v["R"], v["holds"]), (0, 1.1, True))
+
+    def test_traps_one_success_fewer_doesnt_hold(self):
+        runs = paired(16, [(True, 0.010)] * 3, [(True, 0.010)] * 3)
+        runs["lost"] = {"before": [(True, 0.01)] * 3, "after": [(False, 0.01)] + [(True, 0.01)] * 2}
+        v = rule.decide(runs, "traps", "before", "after")
+        self.assertEqual((v["D"], v["successes_ok"], v["holds"]), (-1, False, False))
+
+    def test_traps_more_than_ten_percent_dearer_doesnt_hold(self):
+        v = rule.decide(paired(17, [(True, 0.010)] * 3, [(True, 0.0112)] * 3), "traps", "before", "after")
+        self.assertEqual((v["successes_ok"], v["cost_ok"], v["holds"]), (True, False, False))
+
+    def test_tb2_within_the_margin_at_the_same_cost_per_pass_holds(self):
+        runs = paired(13, [(True, 0.03)] * 3, [(True, 0.03)] * 3)
+        runs["one"] = {"before": [(True, 0.03)] * 3, "after": [(False, 0.03)] + [(True, 0.03)] * 2}
+        v = rule.decide(runs, "tb2", "before", "after")
+        self.assertEqual(v["D"], -1)
+        self.assertGreaterEqual(v["D_lower"], -2)
+        self.assertLessEqual(v["cost_per_pass_ratio"], 1.10)
+        self.assertTrue(v["holds"])
+
+    def test_tb2_a_loss_past_the_margin_doesnt_hold(self):
+        runs = paired(10, [(True, 0.03)] * 3, [(True, 0.03)] * 3)
+        runs.update({f"lost{i}": {"before": [(True, 0.03)] * 3, "after": [(False, 0.03)] + [(True, 0.03)] * 2} for i in range(4)})
+        v = rule.decide(runs, "tb2", "before", "after")
+        self.assertLess(v["D_lower"], -2)
+        self.assertFalse(v["holds"])
+
+    def test_tb2_cost_per_pass_counts_the_passes(self):
+        # The same total cost, a pass fewer in each of three tasks: 42 / 39 = 1.077 more a pass.
+        runs = paired(11, [(True, 0.03)] * 3, [(True, 0.03)] * 3)
+        runs.update({f"t{i}": {"before": [(True, 0.03)] * 3, "after": [(False, 0.03)] + [(True, 0.03)] * 2} for i in range(3)})
+        self.assertAlmostEqual(rule.decide(runs, "tb2", "before", "after")["cost_per_pass_ratio"], round(42 / 39, 4))
+
+    def test_an_unpaired_unit_is_refused(self):
+        runs = paired(3, [(True, 0.03)], [(True, 0.02)])
+        runs["alone"] = {"before": [(True, 0.03)]}
+        with self.assertRaisesRegex(ValueError, "unit alone has no runs in the after arm"):
+            rule.decide(runs, "traps", "before", "after")
+
+
+class RecordTest(unittest.TestCase):
+    """The 9 Dec traps A/Bs (bench/tests/fixtures), as step 1 would have judged them."""
+
+    def verdict(self, name: str) -> dict:
+        runs, unpriced = rule.effort_rule.traps_runs(FIXTURES / name)
+        self.assertEqual(unpriced, [])
+        return rule.decide(runs, "traps", "before", "after")
+
+    def test_fixes_1_to_3_go_on(self):
+        v = self.verdict("traps-fixes13-20261209.json")
+        self.assertEqual((v["successes"], v["D"], v["holds"]), ({"before": 42, "after": 45}, 3, True))
+
+    def test_fix_4_stops(self):
+        v = self.verdict("traps-fix4-20261209.json")
+        self.assertEqual((v["successes"], v["D"], v["successes_ok"], v["cost_ok"]), ({"before": 46, "after": 44}, -2, False, False))
+
+    def test_thinking_off_stops_though_cheaper(self):
+        v = self.verdict("traps-thinking-off-20261209.json")
+        self.assertEqual((v["D"], v["cost_ok"], v["holds"]), (-5, True, False))
+
+    def test_the_a_a_goes_on(self):
+        v = self.verdict("traps-aa-20261209.json")
+        self.assertEqual((v["D"], v["holds"]), (0, True))
+
+
+class ReadTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def trial(self, job: str, name: str, reward, cost) -> None:
+        d = self.root / job / name
+        (d / "agent").mkdir(parents=True)
+        (d / "result.json").write_text(json.dumps({"verifier_result": {"rewards": {"reward": reward}}}))
+        (d / "agent" / "invincible-agent.jsonl").write_text(json.dumps({"type": "final", "cost_usd": cost}) + "\n" if cost is not None else "")
+
+    def test_the_command_line(self):
+        cmd = [sys.executable, "-I", str(RULE)]
+        stopped = subprocess.run([*cmd, "traps", str(FIXTURES / "traps-fix4-20261209.json")], capture_output=True, text=True, timeout=120)
+        self.assertEqual(stopped.returncode, 1, stopped.stderr)
+        self.assertIn("successes D = -2", stopped.stdout)
+        self.assertIn("the rule doesn't hold", stopped.stdout)
+        for arm in ("base", "after"):
+            for task in range(14):
+                for k in range(3):
+                    self.trial(arm, f"t{task:02d}__{k}", 1.0, 0.03)
+        self.trial("after", "t00__x", None, None)   # an error with no cost: named, counted $0
+        held = subprocess.run([*cmd, "tb2", str(self.root / "base"), str(self.root / "after"), "--json"], capture_output=True, text=True, timeout=120)
+        verdict = json.loads(held.stdout)
+        self.assertEqual(held.returncode, 0 if verdict["holds"] else 1, held.stderr)
+        self.assertEqual((verdict["runs"], verdict["successes"]), ({"base": 42, "after": 43}, {"base": 42, "after": 42}))
+        self.assertEqual(verdict["unpriced"], ["after t00__x"])
+        missing = subprocess.run([*cmd, "tb2", str(self.root / "nowhere"), str(self.root / "after")], capture_output=True, text=True, timeout=120)
+        self.assertEqual(missing.returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
