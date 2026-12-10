@@ -57,3 +57,24 @@ jobs:
       - run: npm ci --ignore-scripts
       # The one gate: build, lint, format check, typecheck, and the tests, the published bin's included.
       - run: npm run check
+
+  bench-python:
+    # The bench's Python tests, which produce the public numbers: on the Python and the Harbor the rig host runs.
+    name: bench tests, Python 3.13, Harbor from requirements.lock
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      # Harbor and everything under it as requirements.lock pins them (built for Python 3.13 on x86-64 Linux), each
+      # package checked against its hash.
+      - run: python -m pip install --require-hashes --no-deps -r bench/requirements.lock
+      # Every skip and its reason go to this job's summary. A test skipped because Harbor isn't importable fails the
+      # job: Harbor was just installed, so that skip would mean the install is broken.
+      - run: python -I bench/run_tests.py
+        env:
+          BENCH_REQUIRE_HARBOR: "1"
