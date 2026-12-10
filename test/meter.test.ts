@@ -725,49 +725,88 @@ describe("the metering proxy", () => {
     );
   });
 
-  it("takes reasoning_effort only from IA's own runs on DeepSeek's upstream, at none, low or high: none raises the bill", async () => {
-    const up = await fake("openai", turns(3));
-    const upG = await fake("openai", turns(1));
-    const m = await startMeter("effort", { deepseek: deep(up.url), gemini: { ...deep(upG.url), models: ["models/gemini-4-neon"] } }, { dayCapUsd: 10 });
-    const ia = await open(m.socket, "ia-effort", 5);
-    const opened = await control(m.socket, "POST", "/runs", { run: "opencode-effort", capUsd: 5, client: "opencode" });
-    assert.equal(opened.status, 200, JSON.stringify(opened.json));
-    const opencode = String(opened.json.token);
-    const body = (effort: unknown, model = "deepseek-flash") => JSON.stringify({ ...golden("deepseek-effort-low"), model, reasoning_effort: effort });
-    const ask = (route: string, token: string, effort: unknown, model?: string) =>
-      post(`${m.base}/${route}/chat/completions`, { authorization: `Bearer ${token}` }, body(effort, model));
-    // Thinking off, DeepSeek's low, and its default (high): taken from IA's own runs, as sent.
-    for (const effort of ["none", "low", "high"]) assert.equal((await ask("deepseek", ia, effort)).status, 200, effort);
-    assert.deepEqual(
-      up.requests.map((r) => (r.body as { reasoning_effort?: unknown }).reasoning_effort),
-      ["none", "low", "high"],
-    );
-    // Any other level, max and xhigh among them, is refused by name, and goes nowhere.
-    for (const effort of ["max", "xhigh", "medium", "minimal", "HIGH", 3]) {
-      const r = await ask("deepseek", ia, effort);
-      assert.deepEqual(
-        [r.status, message(r)],
-        [
-          400,
-          `meter: reasoning_effort ${JSON.stringify(String(effort))} isn't allowed: only none, low or high, which can't raise the bill above DeepSeek's default (high)`,
-        ],
-        String(effort),
+  describe("reasoning_effort, per upstream: DeepSeek's takes none, low or high from IA's own runs, every other refuses it", () => {
+    /**
+     * A meter with DeepSeek's two upstreams, as install-ultra.sh names them, and Gemini's as it shapes it: its reasoning
+     * reserved apart from max_tokens (reasoningApart, thinkingAllowance), where an effort's cost isn't bounded by it.
+     */
+    const effortMeter = async (name: string) => {
+      const up = await fake("openai", turns(3));
+      const upG = await fake("openai", turns(1));
+      const upA = await fake("anthropic", turns(1));
+      const m = await startMeter(
+        name,
+        {
+          deepseek: deep(up.url),
+          gemini: { ...deep(upG.url), models: ["models/gemini-4-neon"], reasoningApart: true, thinkingAllowance: 65_536 },
+          "deepseek-anthropic": anthUp(upA.url, "deepseek-flash"),
+        },
+        { dayCapUsd: 10 },
       );
-    }
-    // Only on DeepSeek's upstream, and only in IA's own runs: elsewhere it is a field like any other IA doesn't send.
-    for (const [route, token, model] of [
-      ["gemini", ia, "models/gemini-4-neon"],
-      ["deepseek", opencode, "deepseek-flash"],
-    ] as const) {
-      const r = await ask(route, token, "low", model);
+      const ia = await open(m.socket, `${name}-ia`, 5);
+      const ask = (route: string, effort: unknown, model = "deepseek-flash", token = ia) =>
+        post(
+          `${m.base}/${route}/chat/completions`,
+          { authorization: `Bearer ${token}` },
+          JSON.stringify({ ...golden("deepseek-effort-low"), model, reasoning_effort: effort }),
+        );
+      return { m, up, upG, upA, ia, ask };
+    };
+    const named = (effort: unknown) =>
+      `meter: reasoning_effort ${JSON.stringify(String(effort))} isn't allowed: only none, low or high, which can't raise the bill above DeepSeek's default (high)`;
+    const stray = 'meter: the request field "reasoning_effort" isn\'t allowed';
+
+    it("DeepSeek's upstream takes none, low and high from IA's own runs, as sent", async () => {
+      const { up, ask } = await effortMeter("effort-taken");
+      // Thinking off, DeepSeek's low, and its default (high).
+      for (const effort of ["none", "low", "high"]) assert.equal((await ask("deepseek", effort)).status, 200, effort);
       assert.deepEqual(
-        [r.status, message(r)],
-        [400, 'meter: the request field "reasoning_effort" isn\'t allowed'],
-        `${route}, ${token === ia ? "IA" : "OpenCode"}`,
+        up.requests.map((r) => (r.body as { reasoning_effort?: unknown }).reasoning_effort),
+        ["none", "low", "high"],
       );
-    }
-    assert.equal(up.requests.length, 3, "nothing refused reached DeepSeek");
-    assert.equal(upG.requests.length, 0, "nor Gemini");
+    });
+
+    it("max on DeepSeek's upstream, and xhigh and every other level: a 400 that names it, and nothing goes out", async () => {
+      const { up, ask } = await effortMeter("effort-levels");
+      for (const effort of ["max", "xhigh", "medium", "minimal", "HIGH"]) {
+        const r = await ask("deepseek", effort);
+        assert.deepEqual([r.status, message(r)], [400, named(effort)], effort);
+      }
+      assert.equal(up.requests.length, 0);
+    });
+
+    it("a value that isn't a string, on DeepSeek's upstream: a 400 that names it", async () => {
+      const { up, ask } = await effortMeter("effort-types");
+      for (const effort of [3, true, null]) {
+        const r = await ask("deepseek", effort);
+        assert.deepEqual([r.status, message(r)], [400, named(effort)], String(effort));
+      }
+      assert.equal(up.requests.length, 0);
+    });
+
+    it("low on a Gemini-shaped upstream: refused, where reasoning isn't inside max_tokens", async () => {
+      const { upG, ask } = await effortMeter("effort-gemini");
+      const r = await ask("gemini", "low", "models/gemini-4-neon");
+      assert.deepEqual([r.status, message(r)], [400, stray]);
+      assert.equal(upG.requests.length, 0);
+    });
+
+    it("low on the Anthropic format, DeepSeek's own endpoint for it included: refused", async () => {
+      const { m, upA, ia } = await effortMeter("effort-anthropic");
+      const body = { ...golden("anthropic"), model: "deepseek-flash", reasoning_effort: "low" };
+      const r = await post(`${m.base}/deepseek-anthropic/v1/messages`, { "x-api-key": ia, "anthropic-version": "2023-06-01" }, JSON.stringify(body));
+      assert.deepEqual([r.status, message(r)], [400, stray]);
+      assert.equal(upA.requests.length, 0);
+    });
+
+    it("low in another harness's run, on DeepSeek's upstream: refused, as IA's alone", async () => {
+      const { m, up, ask } = await effortMeter("effort-client");
+      const opened = await control(m.socket, "POST", "/runs", { run: "effort-opencode", capUsd: 5, client: "opencode" });
+      assert.equal(opened.status, 200, JSON.stringify(opened.json));
+      const r = await ask("deepseek", "low", "deepseek-flash", String(opened.json.token));
+      assert.deepEqual([r.status, message(r)], [400, stray]);
+      assert.equal(up.requests.length, 0);
+    });
   });
 
   it("N2: refuses every other top-level field, n above 1, speed and beta headers, forwarding none of them", async () => {
