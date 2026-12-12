@@ -475,6 +475,72 @@ class H2HReportTest(unittest.TestCase):
         self.assertFalse(rep["best"])
         self.assertEqual(rep["verdict"], "not_best")
 
+    def test_runs_of_one_harness_that_disagree_refuse_to_conclude(self) -> None:
+        # "Mismatched" runs refuse: the runs of one harness must agree as the parts of one run must (one agent
+        # commit, one harness version, rig, dataset and model), or a run at another commit or version is averaged in.
+        win = set(ALL_TASKS)
+        lose = set(DEV_TASKS)
+        other_commit = "0" * 40
+        ia_dirs = self._build_arm(
+            prefix="tb2-h2h", harness="invincible-agent", pass_sets=[win] * 2,
+            version=f"0.3.0 (git {NEW_IA_COMMIT[:12]})", agent_commit=NEW_IA_COMMIT,
+        )
+        ia_dirs.append(make_job(
+            self.root, job_name="tb2-h2h-3__invincible-agent__deepseek-deepseek-flash__t58",
+            job_id="uuid-tb2-h2h-invincible-agent-3", harness="invincible-agent", tasks=ALL_TASKS, passing=win,
+            version=f"0.3.1 (git {other_commit[:12]})", agent_commit=other_commit,
+            ledger_path=self.state / "spend-tb2-h2h-3.jsonl",
+        ))
+        droid_dirs = self._build_arm(prefix="tb2-repeat", harness="droid", pass_sets=[lose] * 3, version="1.28.0")
+        cc_dirs = self._build_arm(prefix="tb2-repeat", harness="claude-code", pass_sets=[lose] * 2, version="2.1.337")
+        cc_dirs.append(make_job(
+            self.root, job_name="tb2-repeat-3__claude-code__deepseek-deepseek-flash__t58",
+            job_id="uuid-tb2-repeat-claude-code-3", harness="claude-code", tasks=ALL_TASKS, passing=lose,
+            version="2.1.400", ledger_path=self.state / "spend-tb2-repeat-3.jsonl",
+        ))
+        args = [
+            "--droid", *(str(p) for p in droid_dirs),
+            "--splits", str(self.splits),
+            "--state-dir", str(self.state),
+            "--tasks-dir", str(self.root / "no-cache"),
+            "--bootstrap", "500",
+            "--json",
+        ]
+
+        proc = run_cli("--ia", *(str(p) for p in ia_dirs), "--claude-code", *(str(p) for p in cc_dirs), *args)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        rep = json.loads(proc.stdout)
+        self.assertFalse(rep["concluded"])
+        self.assertEqual(rep["verdict"], "inconclusive")
+        self.assertEqual(rep["claim_tests"], {})
+        self.assertEqual(
+            sorted(rep["refusal_reasons"]),
+            [
+                "claude-code: runs disagree on harness_version: ['2.1.337', '2.1.400']",
+                f"invincible-agent: runs disagree on agent_source_commit: ['{other_commit}', '{NEW_IA_COMMIT}']",
+                f"invincible-agent: runs disagree on harness_version: "
+                f"['0.3.0 (git {NEW_IA_COMMIT[:12]})', '0.3.1 (git {other_commit[:12]})']",
+            ],
+        )
+
+        # The control: the third runs replaced by ones that agree with the first two, and it concludes.
+        ia_dirs[2] = make_job(
+            self.root, job_name="tb2-h2h-4__invincible-agent__deepseek-deepseek-flash__t58",
+            job_id="uuid-tb2-h2h-invincible-agent-4", harness="invincible-agent", tasks=ALL_TASKS, passing=win,
+            version=f"0.3.0 (git {NEW_IA_COMMIT[:12]})", agent_commit=NEW_IA_COMMIT,
+            ledger_path=self.state / "spend-tb2-h2h-4.jsonl",
+        )
+        cc_dirs[2] = make_job(
+            self.root, job_name="tb2-repeat-4__claude-code__deepseek-deepseek-flash__t58",
+            job_id="uuid-tb2-repeat-claude-code-4", harness="claude-code", tasks=ALL_TASKS, passing=lose,
+            version="2.1.337", ledger_path=self.state / "spend-tb2-repeat-4.jsonl",
+        )
+        proc = run_cli("--ia", *(str(p) for p in ia_dirs), "--claude-code", *(str(p) for p in cc_dirs), *args)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rep = json.loads(proc.stdout)
+        self.assertTrue(rep["concluded"])
+        self.assertEqual(rep["refusal_reasons"], [])
+
     def test_missing_run_and_incomplete_jobs_refuse_to_conclude(self) -> None:
         win = set(ALL_TASKS)
         lose = set(DEV_TASKS)
@@ -1459,6 +1525,29 @@ class SweBenchH2HReportTest(unittest.TestCase):
         self.assertEqual(ia_st["median_job_wall_sec"], 270 * 60.0)
         self.assertTrue(ia_st["ledger_complete"])
         self.assertAlmostEqual(ia_st["ledger_cost_total_usd"], 100 * 0.04, places=4)
+        # Attempts that didn't finish (IA's cancelled one, Droid's cut off) stay out of the cost and cost per pass, and
+        # are shown on their own line, so that the results and the ledger (101 trials each) reconcile.
+        d_st = rep["per_split"]["heldout"]["droid"]
+        c_st = rep["per_split"]["heldout"]["claude-code"]
+        self.assertEqual(ia_st["cancelled_attempts_per_run"], [1])
+        self.assertAlmostEqual(ia_st["ledger_cost_total_usd"] + ia_st["cancelled_cost_total_usd"], 101 * 0.04, places=4)
+        self.assertEqual(d_st["cancelled_attempts_per_run"], [1])
+        self.assertAlmostEqual(d_st["ledger_cost_total_usd"] + d_st["cancelled_cost_total_usd"], 101 * 0.05, places=4)
+        self.assertEqual((c_st["cancelled_attempts_per_run"], c_st["cancelled_cost_total_usd"]), ([0], 0.0))
+        self.assertAlmostEqual(ia_st["cost_per_clean_pass_usd"], round(100 * 0.04 / 73, 4), places=4)
+        md = run_cli(
+            "--ia", f"{ia_p1}+{ia_p2}",
+            "--droid", f"{d_p1}+{d_p2}",
+            "--claude-code", f"{c_p1}+{c_p2}",
+            "--splits", str(self.splits),
+            "--state-dir", str(self.state),
+            "--tasks-dir", str(self.root / "no-cache"),
+            "--expected-runs", "1",
+            "--bootstrap", "2000",
+        ).stdout
+        self.assertIn("- `invincible-agent`: cancelled attempts: $0.0400 (1 attempt)\n", md)
+        self.assertIn("- `droid`: cancelled attempts: $0.0500 (1 attempt)\n", md)
+        self.assertIn("- `claude-code`: cancelled attempts: $0.0000 (0 attempts)\n", md)
         # Adjustment is traced to exact part 2 UUID
         self.assertEqual(len(rep["adjustments"]), 1)
         self.assertEqual(rep["adjustments"][0]["job_id"], "uuid-ia-p2")

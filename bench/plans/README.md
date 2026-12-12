@@ -315,3 +315,88 @@ data the task gives, one check must compare them with something the computation 
 **Fixed before any run.** The rule is `quality_rule.py` as fixed in cc6d97693d6d377a43e7bfcb42986c1cea809515 (#140) on
 10 Dec 2026. These arms were set in #141 on 10 Dec 2026, before any run: that commit is this A/B's pre-registration.
 The fix doesn't merge before both steps hold.
+
+## swebv-heldout-2: the second held-out test, pre-registered
+
+**Why.** The first held-out test of SWE-bench Verified (`bench/splits/swebv-heldout.json`, 100 tasks, run 1, DeepSeek
+Flash) was not BEST: clean passes IA 78, Claude Code 70, Droid 34. Against Droid, +44, with a 95% interval of [+34, +54]:
+it passes. Against Claude Code, +8, with [−2, +18]: it fails, because the lower bound is under 0. That test had little power:
+at its own agreement rates, 100 tasks clear the rule against Claude Code 33% of the time. This one is sized
+so that the same true gap clears it with reasonable power. It runs only after the improvements made on development data
+merge. Both results are reported, the first included, side by side and never pooled.
+
+**The sample:** 322 tasks, drawn on 12 Dec 2026 from the 379 of the dataset's 500 that the first sample left (its 100 and
+the 21 it excluded). No other task is named in the repo outside the dataset's own listings. The file is
+`bench/splits/swebv-heldout-2.json`, and `test/swebv-heldout-2.test.ts` redraws it from the file alone.
+- **The seed:** `sha256("swebv-heldout-2-2026-12-12")`. Each candidate's key is `sha256(seed + "\n" + id)`, and the
+  sample is the 322 smallest keys, as the first sample was drawn.
+- **The rule for its trials:** nobody reads them before the report. That means no transcripts, no verifier output and no
+  per-task results beyond the report's totals. None of them is ever mined or used for tuning, and every improvement
+  comes from development data.
+
+**Its size, from the first run's agreement rates** (`bench/plans/swebv_power.py`):
+- **The inputs:** the first run's paired counts against Claude Code: IA only 17, Claude Code only 9, tied 74. Per
+  task that's a gap of 8 points with a discordance of 26%. Only these counts are used, never a trial.
+- **The power of the BEST rule against Claude Code,** at that gap and discordance:
+
+  | Tasks | 100 | 150 | 200 | 250 | 300 | 350 | 379 |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | Power | 0.33 | 0.47 | 0.59 | 0.69 | 0.77 | 0.83 | 0.86 |
+- **The size:** 322 is the smallest that reaches 80%. The whole pool, 379, would give 86% and leave no
+  task for a later test. Against Droid (IA only 44, Droid only 0, tied 56) the power is 1.00 at any of these sizes.
+- **The check:** the normal approximation the script sums over was set against `h2h_report.py`'s own bootstrap on
+  400 simulated samples of 322 tasks. They agree on 398. The 2 that differ both fell on the
+  safe side: the real bootstrap passed them and the approximation didn't. The real bootstrap passed 84% of
+  the samples.
+- **The command:** `python3 -I bench/plans/swebv_power.py --ia-higher 17 --baseline-higher 9 --tied 74 --pool 379`
+
+**The rule, unchanged:** `bench/h2h_report.py`'s SWE-bench BEST rule. BEST only when every required run is complete,
+and, against both Claude Code and Droid, the paired bootstrap's 95% interval has its lower bound above 0 and the
+difference exceeds 4 points of the sample (0.04 × 322 = 12.88 tasks).
+- **Clean passes** as before: the verifier's reward, discounted for a fix fetch or a benchmark URL that went around the
+  block.
+- **Errored trials** as `summarize.py` documents: an error before verification fails, otherwise the reward decides.
+  This was confirmed unchanged on 10 Dec 2026.
+
+**The harnesses and pins: the rule is fixed here, the versions on the day.** Invincible-agent runs its improved main,
+so the baselines run their newest releases too, or "best" would be measured against stale rivals.
+- **Invincible-agent:** main's commit after the improvements merge (#141–#143 if their A/Bs hold, and whatever else
+  merges first).
+- **Claude Code and Droid:** each at its latest stable release on the run's start date (UTC), from the channel the rig
+  installs it from.
+  - **Claude Code:** the `latest` dist-tag of npm's `@anthropic-ai/claude-code`.
+  - **Droid:** Factory's latest released Droid binary (downloads.factory.ai).
+  - **If a release fails the driver's smoke run** (the driver stops with exit 3 before any trial of the sample): that
+    harness runs its previous stable release instead. The release and why are recorded in the same way, before any
+    trial of the sample.
+- **The same model for all three:** DeepSeek Flash, through the metering proxy.
+- **Recorded in one commit to this section before the run:**
+  - **Invincible-agent:** its full hash.
+  - **The two baselines:** their versions, as read that day, with the date and the channel.
+  - **The rig:** that same main commit. It sets `bench/versions.env` and `swebv-heldout.sh`'s expected versions to the
+    baselines' versions.
+  - **Harbor:** `bench/requirements.lock`, now 0.28.0.
+  - **The dataset:** `sha256:b934b0cc3dc800fe945eaf9f1623329db97ee3133c706d20644524c7759fb341`.
+  - **Nothing of the sample has run before that commit.**
+- **The first test's versions differ.** It ran Claude Code 2.1.337 and Droid 1.28.0. The two tests' results are
+  reported side by side and never pooled.
+- **Runs:** one a harness, side by side, as the first.
+
+**The driver:** `RIG_PIN=<the rig's commit> bench/plans/swebv-heldout.sh --run --splits
+bench/splits/swebv-heldout-2.json --label-prefix swebv-heldout2 --ia-commit <IA's hash>`, both hashes the ones recorded
+above. It takes the split's own size since #148. Before that, it required exactly 100 tasks.
+
+**Cost and time, estimated:**
+- **Cost:** the first run cost $6.53 for 100 tasks (IA $2.36, Claude Code $1.77, Droid $2.40), so 322 tasks cost about
+  $21, at the first run's versions. The baselines' newer releases may cost and take otherwise: inferred.
+- **Time:** the first run's jobs took IA 9 h 19 m, Droid 7 h 52 m and Claude Code 6 h 29 m for 100 tasks. They ran side
+  by side at concurrency 1 each, CI-gate holds included. IA sets the pace, so 322 tasks take about 30 hours
+  (scaled from IA's: inferred). The driver runs in the windows between TB2 runs and resumes in parts, so that's two or
+  three days of windows.
+- **The cap:** about $7–9 a day, well under the $40 a day.
+
+**When:** not before the improvements merge and the TB2 head-to-head has finished. The orchestrator schedules it.
+
+**Fixed before any run.** This section, the sample and the power script were set in #147 on 12 Dec 2026, before any run
+on these tasks. That includes the rule that picks the baselines' versions; the versions themselves, and IA's hash, are
+recorded in their own commit before the run, as above.

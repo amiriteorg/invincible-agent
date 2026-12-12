@@ -42,6 +42,8 @@ export interface FakeTurn {
   /** One JSON body instead of a stream. */
   json?: boolean;
   delayMs?: number;
+  /** Answer only once this settles: the test lets the reply go when it chooses, with no clock. */
+  holdUntil?: Promise<unknown>;
 }
 
 export interface RecordedRequest {
@@ -222,6 +224,7 @@ export async function startFakeModel(style: "openai" | "anthropic", script: Scri
         return;
       }
       if (turn.delayMs) await new Promise((r) => setTimeout(r, turn.delayMs));
+      if (turn.holdUntil) await turn.holdUntil;
       if (turn.status) {
         res.writeHead(turn.status, { "content-type": "application/json", ...turn.headers });
         res.end(turn.body ?? JSON.stringify({ error: { message: `fake error ${turn.status}` } }));

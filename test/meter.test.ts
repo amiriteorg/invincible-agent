@@ -33,7 +33,7 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { CLIENTS, Meter, worstCaseUsd, type MeterConfig, type Upstream } from "../bench/meter/proxy.ts";
 import type { Price } from "../src/providers/models.ts";
-import { startFakeModel, type FakeModel, type FakeTurn } from "./helpers/fake-model.ts";
+import { startFakeModel, type FakeModel, type FakeTurn, type Script } from "./helpers/fake-model.ts";
 import { ROOT, shortTempDir, tempDir } from "./helpers/run.ts";
 
 const KEY = "sk-placeholder-upstream-key";
@@ -134,7 +134,7 @@ describe("the metering proxy", () => {
     const { addresses } = await meter.start();
     return { meter, base: `http://${addresses[0]}`, socket: config.control, config };
   };
-  const fake = async (style: "openai" | "anthropic", script: FakeTurn[]): Promise<FakeModel> => {
+  const fake = async (style: "openai" | "anthropic", script: Script[]): Promise<FakeModel> => {
     const f = await startFakeModel(style, script);
     fakes.push(f);
     return f;
@@ -205,17 +205,78 @@ describe("the metering proxy", () => {
           headers: { "content-type": "application/json", "content-length": 200, ...headers },
         },
         (res) => {
+          clearTimeout(timer);
           res.resume();
           resolve(res.statusCode ?? 0);
         },
       );
       req.on("error", () => resolve("no answer"));
       req.flushHeaders();
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         resolve("no answer");
         req.destroy();
       }, waitMs);
     });
+  /**
+   * Deadlines the test fires itself (MeterConfig.deadlineTimer), none by the wall clock: on a loaded machine, a request
+   * the test means to finish can't run out of time. Each deadline started, with its ms; until(n), once n have started.
+   */
+  const testDeadlines = (): {
+    timer: NonNullable<MeterConfig["deadlineTimer"]>;
+    started: { ms: number; fire: () => void }[];
+    until: (n: number) => Promise<void>;
+  } => {
+    const started: { ms: number; fire: () => void }[] = [];
+    const waiting: (() => void)[] = [];
+    return {
+      timer: (fire, ms) => {
+        let cancelled = false;
+        // As with a timer cleared: a deadline cancelled (its request has ended) never fires.
+        started.push({
+          ms,
+          fire: () => {
+            if (!cancelled) fire();
+          },
+        });
+        for (const wake of waiting.splice(0)) wake();
+        return {
+          cancel: () => {
+            cancelled = true;
+          },
+        };
+      },
+      started,
+      until: async (n) => {
+        while (started.length < n) await new Promise<void>((resolve) => waiting.push(resolve));
+      },
+    };
+  };
+  /** A gate the test opens: a reply held on it (FakeTurn.holdUntil) goes only then, never by a clock. */
+  const gate = (): { opened: Promise<void>; open: () => void } => {
+    let open!: () => void;
+    const opened = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    return { opened, open };
+  };
+  /**
+   * A provider's turns that count the requests reaching it: reached(n), once n have. The meter forwards a request only
+   * once it has taken its slot and made its reservation, so by then both are in place.
+   */
+  const counted = (script: FakeTurn[]): { script: Script[]; reached: (n: number) => Promise<void> } => {
+    let count = 0;
+    const waiting: (() => void)[] = [];
+    return {
+      script: script.map((turn) => () => {
+        count++;
+        for (const wake of waiting.splice(0)) wake();
+        return turn;
+      }),
+      reached: async (n) => {
+        while (count < n) await new Promise<void>((resolve) => waiting.push(resolve));
+      },
+    };
+  };
 
   before(() => {
     // The control sockets are in it: a short path, whatever TMPDIR is.
@@ -277,17 +338,27 @@ describe("the metering proxy", () => {
   });
 
   it("1: closes a run only after its requests have ended, and keeps its reservation until then", async () => {
-    const up = await fake("openai", turns(3, { text: "slow", usage: { input: 10, output: 100_000 }, delayMs: 400 }));
+    // The provider answers when the test lets it: the request is under way for as long as the test needs.
+    const reply = gate();
+    const provider = counted(turns(3, { text: "slow", usage: { input: 10, output: 100_000 }, holdUntil: reply.opened }));
+    const up = await fake("openai", provider.script);
     const m = await startMeter("q", { deep: deep(up.url) }, { dayCapUsd: 0.1 });
     const token = await open(m.socket, "slow", 0.09);
     const call = post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat("deepseek-flash", 100_000));
-    await new Promise((r) => setTimeout(r, 100));
-    const started = Date.now();
-    const closing = control(m.socket, "DELETE", `/runs/${token}`);
+    assert.equal(await Promise.race([provider.reached(1).then(() => "under way"), call.then(() => "answered")]), "under way");
+    let closedYet = false;
+    const closing = control(m.socket, "DELETE", `/runs/${token}`).then((r) => {
+      closedYet = true;
+      return r;
+    });
+    // The close has begun once its run is no longer listed as open: a round trip each look, no clock.
+    let listed = true;
+    while (listed) listed = ((await control(m.socket, "GET", "/runs")).json as { runs: { run: string }[] }).runs.some((r) => r.run === "slow");
     assert.equal((await control(m.socket, "POST", "/runs", { run: "more", capUsd: 0.05 })).status, 402, "the closing run's reservation still holds");
+    assert.equal(closedYet, false, "the close waits for the request");
+    reply.open();
     const closed = await closing;
     assert.equal((await call).status, 200);
-    assert.ok(Date.now() - started >= 200, "the close waited for the request");
     assert.ok(Math.abs(Number(closed.json.spentUsd) - priceOf(10, 100_000, PRICES["deepseek-flash"]!)) < 1e-12, JSON.stringify(closed.json));
   });
 
@@ -527,8 +598,11 @@ describe("the metering proxy", () => {
   });
 
   it("11: refuses a body over 6 MB (a large image's base64 fits under it), and a request past the in-flight limit, with fixed text", async () => {
-    const up = await fake("openai", turns(5, { text: "slow", delayMs: 400 }));
-    const m = await startMeter("o", { deep: deep(up.url) }, { maxInFlight: 1 });
+    // The 5 MB body's reply goes at once; the later ones when the test lets them.
+    const reply = gate();
+    const up = await fake("openai", [{ text: "slow" }, ...turns(4, { text: "slow", holdUntil: reply.opened })]);
+    const deadlines = testDeadlines();
+    const m = await startMeter("o", { deep: deep(up.url) }, { maxInFlight: 1, deadlineTimer: deadlines.timer });
     const token = await open(m.socket, "limits", 0.5);
     const auth = { authorization: `Bearer ${token}` };
     const big = await post(
@@ -544,28 +618,43 @@ describe("the metering proxy", () => {
       JSON.stringify({ model: "deepseek-flash", max_tokens: 10, messages: [{ role: "user", content: "x".repeat(5 * 1024 * 1024) }] }),
     );
     assert.notEqual(imageSized.status, 413, "a 5 MB body (one large image in base64) is taken");
+    // The first request's deadline starts once it has taken the one slot (each request before it started one too).
+    const taken = deadlines.started.length + 1;
     const first = post(`${m.base}/deep/chat/completions`, auth, chat());
-    await new Promise((r) => setTimeout(r, 100));
-    const second = await post(`${m.base}/deep/chat/completions`, auth, chat());
+    assert.equal(await Promise.race([deadlines.until(taken).then(() => "under way"), first.then(() => "answered")]), "under way");
+    // Refused, a request takes no slot and starts no deadline: one let through fails here, not on a wait for the provider.
+    const second = await Promise.race([post(`${m.base}/deep/chat/completions`, auth, chat()), deadlines.until(taken + 1).then(() => null)]);
+    assert.ok(second, "the second request took no slot");
     assert.equal(second.status, 429);
     assert.equal(message(second), "meter: too many requests at once; try again");
+    reply.open();
     assert.equal((await first).status, 200);
   });
 
   it("counts each run's requests refused for a full slot, the meter's or its own, in GET /runs and its close", async () => {
-    const up = await fake("openai", turns(6, { text: "slow", delayMs: 600 }));
-    const m = await startMeter("slots", { deep: deep(up.url) }, { maxInFlight: 3, maxInFlightPerRun: 1, dayCapUsd: 5 });
+    // Each request holds its slot until the provider answers, which it does when the test lets it.
+    const reply = gate();
+    const up = await fake("openai", turns(6, { text: "slow", holdUntil: reply.opened }));
+    const deadlines = testDeadlines();
+    const m = await startMeter("slots", { deep: deep(up.url) }, { maxInFlight: 3, maxInFlightPerRun: 1, dayCapUsd: 5, deadlineTimer: deadlines.timer });
     const [mine, other, filler, third] = await Promise.all(["mine", "other", "filler", "third"].map((run) => open(m.socket, run, 0.5)));
     const send = (token: string) => post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat());
-    const settle = () => new Promise((r) => setTimeout(r, 100));
     const held = [send(mine!), send(other!)];
-    await settle();
+    // A request's deadline starts once it has taken its slot. One the slots refuse starts none: one let through fails
+    // here, not on a wait for the provider.
+    const taken = async (n: number): Promise<void> => {
+      assert.equal(await Promise.race([deadlines.until(n).then(() => "under way"), ...held.map((h) => h.then(() => "answered"))]), "under way");
+    };
+    const turnedAway = (token: string): Promise<number | "took a slot"> =>
+      Promise.race([send(token).then((r) => r.status), deadlines.until(deadlines.started.length + 1).then(() => "took a slot" as const)]);
+    await taken(2);
     // Two of the meter's three slots taken: its own one is, so it's refused for its own (runBusy).
-    assert.equal((await send(mine!)).status, 429);
+    assert.equal(await turnedAway(mine!), 429);
     held.push(send(filler!));
-    await settle();
+    await taken(3);
     // All three taken: refused for the meter's (busy).
-    assert.equal((await send(third!)).status, 429);
+    assert.equal(await turnedAway(third!), 429);
+    reply.open();
     await Promise.all(held);
     const runs = (await control(m.socket, "GET", "/runs")).json.runs as { run: string; refused: Record<string, number> }[];
     const refused = Object.fromEntries(runs.map((r) => [r.run, r.refused]));
@@ -601,21 +690,31 @@ describe("the metering proxy", () => {
   it("N1: a client that stops reading holds its slot no longer than the deadline, and its run still closes", async () => {
     const stream = await endless();
     const up = await fake("openai", turns(3));
-    const m = await startMeter("n1", { endless: deep(stream.url), deep: deep(up.url) }, { maxInFlight: 1, upstreamTimeoutMs: 400 });
+    const deadlines = testDeadlines();
+    const m = await startMeter(
+      "n1",
+      { endless: deep(stream.url), deep: deep(up.url) },
+      { maxInFlight: 1, upstreamTimeoutMs: 400, deadlineTimer: deadlines.timer },
+    );
     const stalledToken = await open(m.socket, "stalled", 0.5);
     const token = await open(m.socket, "next", 0.5);
     const body = chat();
     const stalled = await stalledReader(`${m.base}/endless/chat/completions`, { authorization: `Bearer ${stalledToken}` }, body);
     try {
       assert.equal(stalled.status, 200);
-      await new Promise((r) => setTimeout(r, 900));
-      assert.equal(
-        (await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat())).status,
-        200,
-        "the stalled request's slot came back at its deadline",
+      assert.deepEqual(
+        deadlines.started.map((d) => d.ms),
+        [400],
+        "the stalled request's deadline, as configured",
       );
-      const closed = await Promise.race([control(m.socket, "DELETE", `/runs/${stalledToken}`), new Promise<null>((r) => setTimeout(() => r(null), 2000))]);
-      assert.ok(closed, "the stalled request's run closed");
+      const next = (): Promise<{ status: number }> => post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat());
+      assert.equal((await next()).status, 429, "until its deadline, the stalled request holds its slot");
+      deadlines.started[0]!.fire();
+      assert.equal((await next()).status, 200, "the stalled request's slot came back at its deadline");
+      const runs = (await control(m.socket, "GET", "/runs")).json as { runs: { run: string; inFlight: number }[] };
+      assert.equal(runs.runs.find((r) => r.run === "stalled")?.inFlight, 0, "nothing of its run is under way, so its close needn't wait");
+      const closed = await control(m.socket, "DELETE", `/runs/${stalledToken}`);
+      assert.equal(closed.status, 200, "the stalled request's run closed");
       const want = worstCaseUsd(PRICES["deepseek-flash"]!, "openai", Buffer.byteLength(body), 1000, new Date());
       assert.ok(Math.abs(Number(closed.json.spentUsd) - want) < 1e-12, `charged its reservation: ${String(closed.json.spentUsd)} for ${want}`);
     } finally {
@@ -626,27 +725,37 @@ describe("the metering proxy", () => {
 
   it("N1: a client that withholds its body is answered at the deadline, and its slot comes back", async () => {
     const up = await fake("openai", turns(3));
-    const m = await startMeter("n1b", { deep: deep(up.url) }, { maxInFlight: 1, upstreamTimeoutMs: 400 });
+    const deadlines = testDeadlines();
+    const m = await startMeter("n1b", { deep: deep(up.url) }, { maxInFlight: 1, upstreamTimeoutMs: 400, deadlineTimer: deadlines.timer });
     const token = await open(m.socket, "withheld", 0.5);
-    assert.equal(await withheldBody(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, 2000), 408);
+    const answer = withheldBody(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, 10_000);
+    assert.equal(await Promise.race([deadlines.until(1).then(() => "started"), answer]), "started", "its slot taken, its deadline started");
+    assert.deepEqual(
+      deadlines.started.map((d) => d.ms),
+      [400],
+    );
+    deadlines.started[0]!.fire();
+    assert.equal(await answer, 408);
     assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat())).status, 200);
   });
 
   it("N1: closing a run waits a bounded time, then ends its requests still under way, charging their reservations", async () => {
-    const up = await fake("openai", turns(2, { text: "late", delayMs: 3000 }));
-    const m = await startMeter("n1c", { deep: deep(up.url) }, { upstreamTimeoutMs: 10_000, closeWaitMs: 300 });
+    // The provider never answers and the deadline never fires (the test holds both), so only the close's bound can
+    // end the request: the close coming back at all shows the bound.
+    const provider = counted(turns(2, { text: "late", holdUntil: gate().opened }));
+    const up = await fake("openai", provider.script);
+    const m = await startMeter("n1c", { deep: deep(up.url) }, { closeWaitMs: 300, deadlineTimer: testDeadlines().timer });
     const token = await open(m.socket, "closing", 0.5);
     const body = chat();
     const call = post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, body);
-    await new Promise((r) => setTimeout(r, 100));
-    const started = Date.now();
+    assert.equal(await Promise.race([provider.reached(1).then(() => "under way"), call.then(() => "answered")]), "under way");
     const closed = await control(m.socket, "DELETE", `/runs/${token}`);
-    assert.ok(Date.now() - started < 1500, `closed in ${Date.now() - started} ms`);
+    // Its reservation first: a close that hadn't ended the request would have settled nothing, and its call would hang.
+    const want = worstCaseUsd(PRICES["deepseek-flash"]!, "openai", Buffer.byteLength(body), 1000, new Date());
+    assert.ok(Math.abs(Number(closed.json.spentUsd) - want) < 1e-12, `${String(closed.json.spentUsd)} for ${want}`);
     const r = await call;
     assert.equal(r.status, 409);
     assert.equal(message(r), "meter: its run was closed while it was under way");
-    const want = worstCaseUsd(PRICES["deepseek-flash"]!, "openai", Buffer.byteLength(body), 1000, new Date());
-    assert.ok(Math.abs(Number(closed.json.spentUsd) - want) < 1e-12, `${String(closed.json.spentUsd)} for ${want}`);
   });
 
   /** IA's own first request for a family (test/golden/requests), the request the proxy must take as it is. */
