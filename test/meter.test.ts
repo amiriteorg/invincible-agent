@@ -205,17 +205,52 @@ describe("the metering proxy", () => {
           headers: { "content-type": "application/json", "content-length": 200, ...headers },
         },
         (res) => {
+          clearTimeout(timer);
           res.resume();
           resolve(res.statusCode ?? 0);
         },
       );
       req.on("error", () => resolve("no answer"));
       req.flushHeaders();
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         resolve("no answer");
         req.destroy();
       }, waitMs);
     });
+  /**
+   * Deadlines the test fires itself (MeterConfig.deadlineTimer), none by the wall clock: on a loaded machine, a request
+   * the test means to finish can't run out of time. Each deadline started, with its ms; until(n), once n have started.
+   */
+  const testDeadlines = (): {
+    timer: NonNullable<MeterConfig["deadlineTimer"]>;
+    started: { ms: number; fire: () => void }[];
+    until: (n: number) => Promise<void>;
+  } => {
+    const started: { ms: number; fire: () => void }[] = [];
+    const waiting: (() => void)[] = [];
+    return {
+      timer: (fire, ms) => {
+        let cancelled = false;
+        // As with a timer cleared: a deadline cancelled (its request has ended) never fires.
+        started.push({
+          ms,
+          fire: () => {
+            if (!cancelled) fire();
+          },
+        });
+        for (const wake of waiting.splice(0)) wake();
+        return {
+          cancel: () => {
+            cancelled = true;
+          },
+        };
+      },
+      started,
+      until: async (n) => {
+        while (started.length < n) await new Promise<void>((resolve) => waiting.push(resolve));
+      },
+    };
+  };
 
   before(() => {
     // The control sockets are in it: a short path, whatever TMPDIR is.
@@ -601,21 +636,31 @@ describe("the metering proxy", () => {
   it("N1: a client that stops reading holds its slot no longer than the deadline, and its run still closes", async () => {
     const stream = await endless();
     const up = await fake("openai", turns(3));
-    const m = await startMeter("n1", { endless: deep(stream.url), deep: deep(up.url) }, { maxInFlight: 1, upstreamTimeoutMs: 400 });
+    const deadlines = testDeadlines();
+    const m = await startMeter(
+      "n1",
+      { endless: deep(stream.url), deep: deep(up.url) },
+      { maxInFlight: 1, upstreamTimeoutMs: 400, deadlineTimer: deadlines.timer },
+    );
     const stalledToken = await open(m.socket, "stalled", 0.5);
     const token = await open(m.socket, "next", 0.5);
     const body = chat();
     const stalled = await stalledReader(`${m.base}/endless/chat/completions`, { authorization: `Bearer ${stalledToken}` }, body);
     try {
       assert.equal(stalled.status, 200);
-      await new Promise((r) => setTimeout(r, 900));
-      assert.equal(
-        (await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat())).status,
-        200,
-        "the stalled request's slot came back at its deadline",
+      assert.deepEqual(
+        deadlines.started.map((d) => d.ms),
+        [400],
+        "the stalled request's deadline, as configured",
       );
-      const closed = await Promise.race([control(m.socket, "DELETE", `/runs/${stalledToken}`), new Promise<null>((r) => setTimeout(() => r(null), 2000))]);
-      assert.ok(closed, "the stalled request's run closed");
+      const next = (): Promise<{ status: number }> => post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat());
+      assert.equal((await next()).status, 429, "until its deadline, the stalled request holds its slot");
+      deadlines.started[0]!.fire();
+      assert.equal((await next()).status, 200, "the stalled request's slot came back at its deadline");
+      const runs = (await control(m.socket, "GET", "/runs")).json as { runs: { run: string; inFlight: number }[] };
+      assert.equal(runs.runs.find((r) => r.run === "stalled")?.inFlight, 0, "nothing of its run is under way, so its close needn't wait");
+      const closed = await control(m.socket, "DELETE", `/runs/${stalledToken}`);
+      assert.equal(closed.status, 200, "the stalled request's run closed");
       const want = worstCaseUsd(PRICES["deepseek-flash"]!, "openai", Buffer.byteLength(body), 1000, new Date());
       assert.ok(Math.abs(Number(closed.json.spentUsd) - want) < 1e-12, `charged its reservation: ${String(closed.json.spentUsd)} for ${want}`);
     } finally {
@@ -626,9 +671,17 @@ describe("the metering proxy", () => {
 
   it("N1: a client that withholds its body is answered at the deadline, and its slot comes back", async () => {
     const up = await fake("openai", turns(3));
-    const m = await startMeter("n1b", { deep: deep(up.url) }, { maxInFlight: 1, upstreamTimeoutMs: 400 });
+    const deadlines = testDeadlines();
+    const m = await startMeter("n1b", { deep: deep(up.url) }, { maxInFlight: 1, upstreamTimeoutMs: 400, deadlineTimer: deadlines.timer });
     const token = await open(m.socket, "withheld", 0.5);
-    assert.equal(await withheldBody(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, 2000), 408);
+    const answer = withheldBody(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, 10_000);
+    assert.equal(await Promise.race([deadlines.until(1).then(() => "started"), answer]), "started", "its slot taken, its deadline started");
+    assert.deepEqual(
+      deadlines.started.map((d) => d.ms),
+      [400],
+    );
+    deadlines.started[0]!.fire();
+    assert.equal(await answer, 408);
     assert.equal((await post(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat())).status, 200);
   });
 
