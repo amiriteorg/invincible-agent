@@ -177,6 +177,19 @@ It starts nothing. `systemctl start invmeter` and `systemctl stop invmeter` do t
   3. `systemctl start invmeter` (the bind needs the address)
   4. `bench/meter.sh check`
 
+**For the traps runner.** `bench/traps/paid/deepseek-aa.sh` runs its arms as `invbuild`, which Ultra's egress filter
+(`/etc/invapp-egress.nft`) lets reach loopback TCP only on 32768-60999. The proxy's `PORT`, 8787, refuses it.
+- **The traps port:** `TRAPS_PORT` (default 38787) makes the proxy listen on `127.0.0.1:TRAPS_PORT` as well, and
+  `deepseek-aa.sh`'s `METER` defaults to it. The install refuses a port outside 32768-60999, or the same as `PORT`.
+  `TRAPS_PORT=""` leaves it out.
+- **Why one install has both:** TB2 task containers need `172.31.242.1:PORT` and the traps need a loopback port in
+  invbuild's range. One `PORT` couldn't serve both: on 9 Dec the proxy was installed with `PORT=38787` for the traps and
+  no `TASK_NET_ADDR`, and on 12 Dec a reinstall for the containers put it back on 8787, so a traps batch's 108 runs were
+  all refused at their first request, at $0.
+- **The check before a batch:** `deepseek-aa.sh` stops before opening its run unless the proxy answers `invbuild` over
+  HTTP at `METER`, and `bench/plans/quality_rule.py traps` gives no verdict (exit 3) for an arm none of whose runs
+  reached the model.
+
 ## Tests
 
 `test/meter.test.ts` runs the proxy against the fake model standing in for the providers. It has a test for each

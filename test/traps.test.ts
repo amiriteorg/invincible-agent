@@ -940,6 +940,44 @@ describe("the paid A/A script", () => {
     }
   });
 
+  it("defaults to the proxy's traps port, which the runner may reach on a host like Ultra (loopback 32768-60999 only)", () => {
+    assert.match(script(), /^METER=\$\{METER:-http:\/\/127\.0\.0\.1:38787\}$/m);
+  });
+
+  it("stops before the batch when the runner gets no HTTP answer from the proxy, so no batch of refused runs is read as a verdict", async () => {
+    const reach = /^reach_meter\(\) \{\n[\s\S]*?\n\}$/m.exec(script())?.[0];
+    assert.ok(reach, "the script has reach_meter");
+    // runuser -u RUNNER -- cmd...: a stand-in that runs cmd as this user. Async: curl talks to a server in this process.
+    const run = (meter: string): Promise<{ code: number | null; stderr: string }> =>
+      new Promise((resolve) => {
+        const child = spawn("sh", ["-c", `runuser() { shift 3; "$@"; }\nRUNNER=invbuild METER=${meter}\n${reach}\nreach_meter`], {
+          stdio: ["ignore", "ignore", "pipe"],
+        });
+        let stderr = "";
+        child.stderr.setEncoding("utf8");
+        child.stderr.on("data", (d: string) => (stderr += d));
+        child.on("close", (code) => resolve({ code, stderr }));
+      });
+    const proxy = createServer((_req, res) => {
+      res.statusCode = 404;
+      res.end();
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+    const gone = createServer();
+    await new Promise<void>((resolve) => gone.listen(0, "127.0.0.1", resolve));
+    const refused = (gone.address() as AddressInfo).port;
+    await new Promise<void>((resolve) => gone.close(() => resolve()));
+    try {
+      const answered = await run(`http://127.0.0.1:${(proxy.address() as AddressInfo).port}`);
+      assert.equal(answered.code, 0, `any HTTP answer will do: ${answered.stderr}`);
+      const none = await run(`http://127.0.0.1:${refused}`);
+      assert.notEqual(none.code, 0);
+      assert.match(none.stderr, new RegExp(`invbuild gets no HTTP answer from the proxy at http://127\\.0\\.0\\.1:${refused}`));
+    } finally {
+      await new Promise<void>((resolve) => proxy.close(() => resolve()));
+    }
+  });
+
   it("closes the batch's run without its token on any command line: curl reads the URL from its stdin", () => {
     const text = script();
     const close = /^close_run\(\) \{.*\}$/m.exec(text)?.[0];

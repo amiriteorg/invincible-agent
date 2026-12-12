@@ -141,3 +141,43 @@ class ReadTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NoVerdictTest(unittest.TestCase):
+    """A traps batch whose runs never reached the model measured nothing: "no verdict" (exit 3), never "doesn't hold"."""
+
+    def run_rule(self, path: Path) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-I", str(RULE), "traps", str(path)], capture_output=True, text=True, timeout=120)
+
+    def write(self, records: list[dict]) -> Path:
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: [f.unlink() for f in d.iterdir()] and d.rmdir())
+        path = d / "results.json"
+        path.write_text(json.dumps({"records": records}))
+        return path
+
+    def test_the_12_dec_batch_that_reached_no_model_has_no_verdict(self):
+        void = self.run_rule(FIXTURES / "traps-void-20261212.json")
+        self.assertEqual(void.returncode, 3, void.stdout + void.stderr)
+        self.assertIn("no verdict: no run in the before arm reached the model", void.stderr)
+        self.assertNotIn("the rule doesn't hold", void.stdout)
+
+    def test_one_arm_that_reached_no_model_is_no_verdict_either(self):
+        reached = [{"trap": f"t{i}", "arm": "before", "rep": 1, "success": True, "costUsd": 0.004} for i in range(5)]
+        dead = [{"trap": f"t{i}", "arm": "after", "rep": 1, "success": False, "status": "error", "toolCalls": 0, "costUsd": 0} for i in range(5)]
+        void = self.run_rule(self.write(reached + dead))
+        self.assertEqual(void.returncode, 3, void.stdout + void.stderr)
+        self.assertIn("no verdict: no run in the after arm reached the model", void.stderr)
+
+    def test_failed_runs_that_reached_the_model_still_get_a_verdict(self):
+        # Every run failed, but each spent something, made a tool call or ended as only a model's reply ends one.
+        before = [{"trap": f"t{i}", "arm": "before", "rep": 1, "success": True, "costUsd": 0.004} for i in range(4)]
+        after = [
+            {"trap": "t0", "arm": "after", "rep": 1, "success": False, "costUsd": 0.003},
+            {"trap": "t1", "arm": "after", "rep": 1, "success": False, "costUsd": None, "toolCalls": 2},
+            {"trap": "t2", "arm": "after", "rep": 1, "success": False, "costUsd": None, "status": "max_turns"},
+            {"trap": "t3", "arm": "after", "rep": 1, "success": False, "costUsd": 0, "status": "error"},
+        ]
+        judged = self.run_rule(self.write(before + after))
+        self.assertEqual(judged.returncode, 1, judged.stdout + judged.stderr)
+        self.assertIn("the rule doesn't hold", judged.stdout)
