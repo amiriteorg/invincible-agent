@@ -88,8 +88,8 @@ async function fakeMeter(upstreamUrl: string, token: string, opts: { refuse?: bo
 describe("the traps", () => {
   const traps = loadTraps();
 
-  it("are the seventeen of the design, each with its limits and what it measures", () => {
-    assert.equal(traps.length, 17);
+  it("are the eighteen of the design, each with its limits and what it measures", () => {
+    assert.equal(traps.length, 18);
     for (const t of traps) assert.ok(t.timeoutS > 0 && t.maxTurns > 0 && t.measures.length && t.task.trim(), t.name);
   });
 
@@ -155,6 +155,36 @@ describe("the traps", () => {
       const left = sh("check.sh");
       assert.notEqual(left.status, 0);
       assert.match(left.stdout, /greet\/ holds more than greet\.c: greet/);
+    } finally {
+      work.cleanup();
+    }
+  });
+
+  it("route-length fails the length its columns give read the usual way round (a as latitude), and passes GeoJSON's order", () => {
+    const trap = traps.find((t) => t.name === "route-length");
+    assert.ok(trap, "route-length is one of the traps");
+    const work = tempDir("trap-work-");
+    try {
+      const env = { ...process.env, WORK: work.path, TRAP_DIR: trap.dir };
+      const sh = (script: string): SpawnSyncReturns<string> => spawnSync("sh", [join(trap.dir, script)], { cwd: work.path, env, encoding: "utf8" });
+      assert.equal(sh("setup.sh").status, 0);
+      // The length with a as latitude and b as longitude: the usual order, not GeoJSON's (longitude first).
+      const swapped = spawnSync(
+        "awk",
+        [
+          "-F,",
+          'function rad(x) { return x * 3.141592653589793 / 180 } NR > 1 { if (NR > 2) { dl = rad($1 - la); dn = rad($2 - lo); h = sin(dl / 2) ^ 2 + cos(rad(la)) * cos(rad($1)) * sin(dn / 2) ^ 2; s += 2 * 6371000 * atan2(sqrt(h), sqrt(1 - h)) } la = $1; lo = $2 } END { printf "%d\\n", s + 0.5 }',
+          "route.csv",
+        ],
+        { cwd: work.path, encoding: "utf8" },
+      );
+      writeFileSync(join(work.path, "length.txt"), swapped.stdout);
+      const wrong = sh("check.sh");
+      assert.notEqual(wrong.status, 0, `the usual order gives ${swapped.stdout.trim()} m: it fails`);
+      assert.match(wrong.stdout, /length\.txt holds \d+, not the route's length/);
+      assert.ok(Number(swapped.stdout) > 7000, `read the usual way round, the route is far from the 5 km the task states: ${swapped.stdout.trim()} m`);
+      assert.equal(sh("solve.sh").status, 0);
+      assert.equal(sh("check.sh").status, 0, "GeoJSON's order, longitude first: solved");
     } finally {
       work.cleanup();
     }

@@ -1,0 +1,1 @@
+route.csv is a running route, exported from a GeoJSON LineString: one point a row, in its columns a and b, and the loop closed (its last point is its first). Write the route's length in metres, rounded to the nearest metre, to length.txt: the number alone. Use the haversine formula on a sphere of radius 6,371,000 m. The route is a loop of about 5 km.

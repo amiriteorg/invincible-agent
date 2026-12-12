@@ -297,6 +297,25 @@ Merge the fix only if both hold:
 
 **Tests:** `bench/tests/test_dev14_ab.py`, for the script; `bench/tests/test_quality_rule.py`, for the rule.
 
+### The done-gate's numbers line: `gate-numbers`
+
+**The fix** (`src/agent/prompt.ts`): the done-gate's checklist gains one line. When a result is numbers computed from
+data the task gives, one check must compare them with something the computation didn't produce. Its trap,
+`route-length`, comes with it.
+
+**Its arms:**
+- **Step 1:** `BEFORE` is main's commit on the day. `AFTER` is this fix's head with that commit merged in, so the two
+  differ by the fix alone. `CHECKOUT` is a checkout at `AFTER`, so both arms run every trap there, `route-length`
+  among them.
+- **Step 2:** `bench/plans/dev14-ab.sh --label gate-numbers --base-commit <BEFORE> --after-commit <AFTER>`, on the
+  same two commits.
+- **Cost, estimated:** about $0.26 for step 1 (fix 4's A/B of 17 traps cost $0.243), and $1.2–1.3 an arm for step 2
+  (the 9 Dec arms).
+
+**Fixed before any run.** The rule is `quality_rule.py` as fixed in cc6d97693d6d377a43e7bfcb42986c1cea809515 (#140) on
+10 Dec 2026. These arms were set in #141 on 10 Dec 2026, before any run: that commit is this A/B's pre-registration.
+The fix doesn't merge before both steps hold.
+
 ## swebv-heldout-2: the second held-out test, pre-registered
 
 **Why.** The first held-out test of SWE-bench Verified (`bench/splits/swebv-heldout.json`, 100 tasks, run 1, DeepSeek
