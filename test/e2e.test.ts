@@ -397,8 +397,40 @@ describe("headless runs", () => {
     }
   });
 
-  it("refuses, once, a command that rewrites or prunes git history; the same command again runs", async () => {
-    const work = join(dir.path, "history");
+  it("refuses every command that rewrites or prunes git history when the task doesn't ask for it, the same one again too", async () => {
+    const work = join(dir.path, "history-kept");
+    mkdirSync(work);
+    execFileSync("git", ["init", "-q"], { cwd: work });
+    const expire = "git reflog expire --expire=now --all";
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "bash", arguments: { command: expire } }] },
+      (r) => {
+        const said = lastToolResult(r);
+        assert.match(said, /^Refused: git reflog expire rewrites or prunes the repository's git history/);
+        assert.match(said, /the task doesn't ask for that\. Nothing that does it will run in this run/);
+        return { toolCalls: [{ name: "bash", arguments: { command: expire } }] };
+      },
+      (r) => {
+        assert.match(lastToolResult(r), /^Refused: git reflog expire/, "the same command again: refused again");
+        return { toolCalls: [{ name: "bash", arguments: { command: "git gc --prune=now" } }] };
+      },
+      (r) => {
+        assert.match(lastToolResult(r), /^Refused: git gc --prune=now/);
+        return { text: "Left the history as it is." };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "Tidy the repository.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
+      assert.equal(model.requests.length, 4);
+      assert.equal((final(run.events).tool_errors_by as Record<string, number>)["bash:history"], 3);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("refuses, once, a command that rewrites or prunes git history when the task asks for it; the same command again runs", async () => {
+    const work = join(dir.path, "history-asked");
     mkdirSync(work);
     execFileSync("git", ["init", "-q"], { cwd: work });
     const expire = "git reflog expire --expire=now --all";
@@ -416,11 +448,12 @@ describe("headless runs", () => {
       },
       (r) => {
         assert.match(lastToolResult(r), /^Refused, this once: git gc --prune=now/, "another such command: its own first time");
-        return { text: "Left the history as it is." };
+        return { text: "Done." };
       },
     ]);
     try {
-      const run = await runCli(["-p", "Tidy the repository.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      const task = "The old token is still in the repository's history: expire the reflog and prune what can't be reached.";
+      const run = await runCli(["-p", task, "--cwd", work, "--json", ...modelArgs(model.url)]);
       expectExit(run, 0, model);
       assert.equal(model.requests.length, 4);
       assert.equal((final(run.events).tool_errors_by as Record<string, number>)["bash:history"], 2);

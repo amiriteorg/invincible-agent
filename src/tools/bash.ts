@@ -1,7 +1,8 @@
+import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { writesMaskedSecret } from "../util/secrets.ts";
 import { formatDuration, preview } from "../util/text.ts";
-import { blockedBy, blockedNote, destroyedNote, destructive, insideRoot, readsOnly } from "./approval.ts";
+import { blockedBy, blockedNote, destroyedNote, destructive, historyIn, insideRoot, readsOnly, type ScriptReader } from "./approval.ts";
 import { goingOut, goingOutRefusal, goingOutTitle } from "./git-secrets.ts";
 import { missingCommands, notFoundHint, notFoundProbe } from "./notfound.ts";
 import { applyPatch } from "./patch.ts";
@@ -118,9 +119,23 @@ function commandFailure(result: CommandResult): string {
   return "exit";
 }
 
-/** What a headless run says the first time a command would rewrite or prune the repository's git history. */
+/** What a headless run whose task asks for the history to change says the first time a command would rewrite or prune it. */
 export const historyRefusal = (what: string): string =>
   `Refused, this once: ${what} rewrites or prunes the repository's git history, which can't be got back once old commits are pruned. Do that only if the task asks for it in so many words: if it does, run the same command again, and it will run. Otherwise leave the history as it is.`;
+
+/** What a headless run whose task doesn't ask for the history to change says of every command that would rewrite or prune it. */
+export const historyKept = (what: string): string =>
+  `Refused: ${what} rewrites or prunes the repository's git history, which can't be got back once old commits are pruned, and the task doesn't ask for that. Nothing that does it will run in this run: not this command again, nor a script or other commands that do the same. Leave the history as it is; if you think the task needs it, say so in your summary.`;
+
+/** A script a command line runs, read for the history check: a file of 1 MB at most, or null. */
+const readScript: ScriptReader = (path) => {
+  try {
+    const stat = statSync(path);
+    return stat.isFile() && stat.size <= 1_000_000 ? readFileSync(path, "utf8") : null;
+  } catch {
+    return null;
+  }
+};
 
 export function bashTools(options: BashToolOptions = {}): Tool[] {
   const defaultTimeoutS = options.defaultTimeoutS ?? 120;
@@ -243,11 +258,15 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
       // destroys what can't be got back: ACP asks first, in auto only when it reaches past the session's folder.
       const readOnly = readsOnly(command) && (ctx.allowOutside || insideRoot(command, ctx.shell.cwd, ctx.root));
       const danger = destructive(command, ctx.shell.cwd, ctx.root);
-      // The repository's history rewritten or pruned, with no one to ask: refused once with the reason, and run when the
-      // same command comes again, so it runs only when the model means it.
-      if (danger?.history && ctx.interactive === false && !ctx.state.historyRefused.has(command)) {
+      // The repository's history rewritten or pruned, with no one to ask: by this command, or by a script it runs. When
+      // the task doesn't ask for that, refused every time, however it comes (12 Dec 2026: models repeated each refused
+      // command until it ran, or ran the same git commands from a script they wrote). When it does, refused once with the
+      // reason, and run when the same command comes again, so it runs only when the model means it.
+      const history = ctx.interactive === false ? historyIn(command, ctx.shell.cwd, ctx.root, readScript) : null;
+      if (history && !ctx.state.historyAsked) return fail(historyKept(history.what), { errorKind: "history" });
+      if (history && !ctx.state.historyRefused.has(command)) {
         ctx.state.historyRefused.add(command);
-        return fail(historyRefusal(danger.what), { errorKind: "history" });
+        return fail(historyRefusal(history.what), { errorKind: "history" });
       }
       // A commit or a push that would send out what looks like a credential: asked about each time (ACP), refused
       // where there is no one to ask (headless). The one question about this command.

@@ -29,7 +29,13 @@ export interface WorkState {
   editedSinceVerify: Set<string>;
   /** Files a call's result said don't parse, until one says they parse again (the syntax check after an edit). */
   syntaxBroken: Set<string>;
-  /** Commands that rewrite or prune git history, refused once already in a run with no one to ask: they run next time. */
+  /**
+   * Whether the run's task asks for the repository's history to change (approval.ts, asksForHistory). In a run with no
+   * one to ask, a command that rewrites or prunes the history is then refused once and runs when it comes again;
+   * otherwise it is refused every time, however it comes.
+   */
+  historyAsked: boolean;
+  /** Commands that rewrite or prune git history, refused once already in a run whose task asks for it: they run next time. */
   historyRefused: Set<string>;
 }
 
@@ -53,6 +59,7 @@ export function newWorkState(): WorkState {
     lastVerify: null,
     editedSinceVerify: new Set(),
     syntaxBroken: new Set(),
+    historyAsked: false,
     historyRefused: new Set(),
   };
 }
@@ -97,7 +104,10 @@ export interface ToolContext {
   shell: ShellSession;
   files: FileAccess;
   permissions: PermissionGate;
-  /** False in a run with no one to ask (headless): a command that rewrites git history is then refused once first. */
+  /**
+   * False in a run with no one to ask (headless): a command that rewrites or prunes git history is then refused, every
+   * time unless the task asks for it (WorkState.historyAsked), once first if it does.
+   */
   interactive?: boolean;
   state: WorkState;
   signal: AbortSignal;
