@@ -598,9 +598,10 @@ describe("the metering proxy", () => {
   });
 
   it("11: refuses a body over 6 MB (a large image's base64 fits under it), and a request past the in-flight limit, with fixed text", async () => {
-    // The 5 MB body's reply goes at once; the later ones when the test lets them.
+    // Every reply goes only when the test lets it. The 5 MB body never reaches the provider (its worst case is over the
+    // run's cap), so the request that takes the slot gets a held reply and keeps the slot until the gate opens.
     const reply = gate();
-    const up = await fake("openai", [{ text: "slow" }, ...turns(4, { text: "slow", holdUntil: reply.opened })]);
+    const up = await fake("openai", turns(4, { text: "slow", holdUntil: reply.opened }));
     const deadlines = testDeadlines();
     const m = await startMeter("o", { deep: deep(up.url) }, { maxInFlight: 1, deadlineTimer: deadlines.timer });
     const token = await open(m.socket, "limits", 0.5);
@@ -618,6 +619,8 @@ describe("the metering proxy", () => {
       JSON.stringify({ model: "deepseek-flash", max_tokens: 10, messages: [{ role: "user", content: "x".repeat(5 * 1024 * 1024) }] }),
     );
     assert.notEqual(imageSized.status, 413, "a 5 MB body (one large image in base64) is taken");
+    assert.equal(imageSized.status, 402, "its worst case is over the run's cap: refused there, it uses no reply of the provider's");
+    assert.equal(message(imageSized), "meter: this run's cap is reached");
     // The first request's deadline starts once it has taken the one slot (each request before it started one too).
     const taken = deadlines.started.length + 1;
     const first = post(`${m.base}/deep/chat/completions`, auth, chat());
