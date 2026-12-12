@@ -254,6 +254,31 @@ class RunShMeterTest(unittest.TestCase):
         self.assertIn("--base-url http://api.deepseek.com:8787/deepseek --api-key-name INVBENCH_METER_TOKEN", argv)
         self.assertNotIn("balance_key_env", argv)   # no key here to read the balance with
 
+    def overlays(self, **env: str) -> list[str]:
+        """The Compose overlays a TB2 batch of Invincible-agent through the proxy passes Harbor (a dry run)."""
+        run = self.run_sh("deepseek/deepseek-flash", "--dry-run", **self.meter_env(**env))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        argv = self.capture()["argv"]
+        return [argv[i + 1] for i, a in enumerate(argv) if a == "--extra-docker-compose"]
+
+    def test_an_ab_batch_has_the_tb2_runs_overlays(self):
+        # The TB2 runs had the Debian archive fix, set where they were launched (bench/README.md: INVBENCH_EXTRA_COMPOSE=
+        # bench/compose/debian-archive.yaml). The 12 Dec A/B batches, launched without it by dev14-ab.sh's settings, hung
+        # in agent setup's apt-get on 33 of 84 trials. However a TB2 batch is launched, it passes Harbor the same
+        # overlays, the fix among them, once.
+        tb2 = dict(INVBENCH_BENCHMARK="terminal-bench-2.0", INVBENCH_BLOCK_BENCHMARK="1", INVBENCH_NONINTERACTIVE="1",
+                   INVBENCH_INSTALL_CACHE="1", INVBENCH_PEAK_HOLD="1")   # dev14-ab.sh's, effort-low.sh's and heldout-donegate.sh's
+        fix = str(BENCH / "compose" / "debian-archive.yaml")
+        ab = self.overlays(**tb2)
+        comparison = self.overlays(**tb2, INVBENCH_EXTRA_COMPOSE=fix)
+        self.assertEqual(sorted(ab), sorted(comparison), "an A/B batch and a TB2 comparison batch get the same overlays")
+        self.assertEqual(ab.count(fix), 1, ab)
+        self.assertEqual(comparison.count(fix), 1, comparison)
+
+    def test_swe_bench_takes_no_tb2_overlay(self):
+        overlays = self.overlays(INVBENCH_BENCHMARK="swe-bench-verified")
+        self.assertNotIn(str(BENCH / "compose" / "debian-archive.yaml"), overlays)
+
 
 class _Control(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True

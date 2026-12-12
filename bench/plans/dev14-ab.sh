@@ -107,7 +107,7 @@ trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
 
 log "the quality fix $LABEL, step 2: ${#TASKS[@]} development tasks x $ATTEMPTS attempts, $MODEL through the metering proxy; arms: ${ARMS[*]}"
-log "extra compose overlays: ${INVBENCH_EXTRA_COMPOSE:-none}"
+log "extra compose overlays: ${INVBENCH_EXTRA_COMPOSE:-none}; bench/run.sh adds TB2's own (compose/debian-archive.yaml)"
 "$RIG_DIR/meter.sh" check
 for arm in "${ARMS[@]}"; do
   log "the $arm arm, Invincible-agent ${COMMIT[$arm]}: job $(job "$arm"), resolved without a token"
