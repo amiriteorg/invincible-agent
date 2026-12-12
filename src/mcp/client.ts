@@ -356,7 +356,16 @@ export class McpConnection {
         if (message.method === undefined || message.id === undefined || message.id === null) return;
         const id = message.id;
         call(message.method, (message.params as Record<string, unknown> | undefined) ?? null, abandoned).then(
-          (outcome) => this.receive("error" in outcome ? { jsonrpc: "2.0", id, error: outcome.error } : { jsonrpc: "2.0", id, result: outcome.result }),
+          (outcome) => {
+            if (closedReason) return;
+            // The limit stdio and HTTP hold a message to, on the outcome as it would be sent.
+            if (Buffer.byteLength(JSON.stringify(outcome) ?? "") > this.maxMessageBytes) {
+              closedReason = this.tooLarge();
+              this.failAll(closedReason);
+              return;
+            }
+            this.receive("error" in outcome ? { jsonrpc: "2.0", id, error: outcome.error } : { jsonrpc: "2.0", id, result: outcome.result });
+          },
           (error: { code?: unknown; message?: unknown }) =>
             this.receive({
               jsonrpc: "2.0",

@@ -4,9 +4,14 @@
 
 - MCP servers the client offers over the ACP connection itself (the ACP RFD "MCP-over-ACP": `"type": "acp"` in
   `session/new`'s `mcpServers`): their tools join the session like any MCP server's, each call an `mcp/message` request
-  to the client, with no MCP handshake. `initialize` says so with `mcpCapabilities.acp`. A client with tools of its own
-  (an app that isn't on the agent's computer, such as a CAD app on an iPad) can offer them without opening a port. The
-  ACP layer uses the SDK's unstable entry for this, as the stable schema refuses such a server.
+  to the client, with no MCP handshake. A client with tools of its own (an app that isn't on the agent's computer, such
+  as a CAD app on an iPad) can offer them without opening a port. It's off unless asked for (`--mcp-over-acp`, or
+  `INVINCIBLE_AGENT_MCP_OVER_ACP=on`), and only then does `initialize` say so with `mcpCapabilities.acp`: T3 Code
+  offers its own server that way to an agent that says it takes them, on a draft of the RFD (`mcp/connect`, then
+  `mcp/message` by `connectionId`) this connect-less binding doesn't speak, so advertising it by default would lose T3's
+  tools. A server offered over ACP without it is left out, and said so. A reply over ACP is held to the same 32 MB as a
+  stdio or HTTP server's. The ACP layer uses the SDK's unstable entry for this, as the stable schema refuses such a
+  server.
 
 ## 0.3.0
 
