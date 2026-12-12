@@ -1619,6 +1619,31 @@ describe("the metering proxy", () => {
     assert.ok(script.includes('"listen": [$LISTEN],'), "the config takes those addresses");
   });
 
+  it("listens on a loopback port for the traps runner too, inside the range Ultra's egress filter lets invbuild reach", () => {
+    const { script } = installStep();
+    const defaulted = /^TRAPS_PORT=.*$/m.exec(script)?.[0];
+    const block = /^# The traps runner \(bench[\s\S]*?\nfi\n/m.exec(script)?.[0];
+    assert.ok(defaulted && block, "the install step has its traps port and its block");
+    const listen = (env: Record<string, string>): { status: number | null; out: string; err: string } => {
+      const r = spawnSync("sh", ["-c", `PORT=\${PORT:-8787}\n${defaulted}\nLISTEN='"127.0.0.1:'"$PORT"'"'\n${block}\nprintf '%s' "$LISTEN"`], {
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...env },
+        encoding: "utf8",
+      });
+      return { status: r.status, out: r.stdout, err: r.stderr };
+    };
+    assert.deepEqual(listen({}), { status: 0, out: '"127.0.0.1:8787", "127.0.0.1:38787"', err: "" });
+    assert.deepEqual(listen({ TRAPS_PORT: "40001" }), { status: 0, out: '"127.0.0.1:8787", "127.0.0.1:40001"', err: "" });
+    assert.deepEqual(listen({ TRAPS_PORT: "" }), { status: 0, out: '"127.0.0.1:8787"', err: "" }, "empty: none");
+    for (const bad of ["8787", "32767", "61000", "abc", "4o000", "40000; touch x"]) {
+      const r = listen({ TRAPS_PORT: bad });
+      assert.equal(r.status, 1, JSON.stringify(bad));
+      assert.match(r.err, /TRAPS_PORT must be a port in 32768-60999/, JSON.stringify(bad));
+    }
+    const same = listen({ PORT: "40000", TRAPS_PORT: "40000" });
+    assert.equal(same.status, 1);
+    assert.match(same.err, /TRAPS_PORT must differ from PORT/);
+  });
+
   it("orders the unit after docker, whose network the task address is on: ordering only, nothing restarts it", () => {
     const { unit } = installStep();
     assert.ok(unit.split("\n").includes("After=network-online.target docker.service"), "after docker");

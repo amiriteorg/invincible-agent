@@ -7,7 +7,9 @@ by unit (a trap or a task), with effort-low's bootstrap, seed and resamples (ben
     python3 -I bench/plans/quality_rule.py tb2 <base job> <after job>    # two Harbor job folders
 
 It prints the statistics, their bootstrap bounds and the verdict, and exits 0 when the step's rule holds, 1 when it
-doesn't, 2 on bad input. It only reads, with the standard library alone, so it runs isolated (-I) anywhere.
+doesn't, 2 on bad input, and 3, no verdict, when a traps arm has no run that reached the model: such a batch measured
+nothing (12 Dec 2026: every run refused at its first request, $0), and "doesn't hold" would be a false verdict. It only
+reads, with the standard library alone, so it runs isolated (-I) anywhere.
 
 The rule, per step (its numbers are the constants below):
 - **Step 1, the traps:** no fewer successes (D, after's successes less before's, is 0 or more), and R, after's total
@@ -44,6 +46,33 @@ TB2_MARGIN = 2                     # step 2: D's lower bound at least -2 (of 42)
 TB2_COST_PER_PASS = 1.10           # step 2: cost per pass at most 1.10 x the base's
 
 Runs = dict[str, dict[str, list[tuple[bool, float]]]]
+
+NO_VERDICT = 3
+# A run that ended so had a reply from the model.
+REPLY_STATUSES = {"done", "max_turns", "refusal", "max_budget"}
+
+
+class NoVerdict(Exception):
+    """The batch measured nothing: an arm's runs never reached the model."""
+
+
+def reached_model(record: dict[str, Any]) -> bool:
+    """A trap run reached the model when it succeeded, cost something, made a tool call, or ended as only a reply ends one."""
+    cost, calls = record.get("costUsd"), record.get("toolCalls")
+    return (
+        record.get("success") is True
+        or (isinstance(cost, (int, float)) and cost > 0)
+        or (isinstance(calls, int) and calls > 0)
+        or record.get("status") in REPLY_STATUSES
+    )
+
+
+def check_traps_reached(path: Path, arms: tuple[str, ...]) -> None:
+    """Raises NoVerdict for the first arm with no run that reached the model."""
+    records = json.loads(path.read_text(encoding="utf-8")).get("records") or []
+    for arm in arms:
+        if not any(reached_model(r) for r in records if r.get("arm") == arm):
+            raise NoVerdict(f"no run in the {arm} arm reached the model, so the batch measured nothing: fix what stopped it and run it again")
 
 
 def per_pass(runs: Runs, arm: str) -> float:
@@ -114,6 +143,7 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     try:
         if args.step == "traps":
+            check_traps_reached(args.results, ("before", "after"))
             runs, unpriced = effort_rule.traps_runs(args.results)
             verdict = decide(runs, "traps", "before", "after")
         else:
@@ -124,6 +154,9 @@ def main(argv: list[str]) -> int:
             runs = {u: {"base": arms.get("base", []), "after": arms.get("low", [])} for u, arms in low_named.items()}
             unpriced = [u.replace("low ", "after ", 1) for u in unpriced]
             verdict = decide(runs, "tb2", "base", "after")
+    except NoVerdict as e:
+        print(f"quality_rule: no verdict: {e}", file=sys.stderr)
+        return NO_VERDICT
     except (OSError, ValueError) as e:
         print(f"quality_rule: {e}", file=sys.stderr)
         return 2
