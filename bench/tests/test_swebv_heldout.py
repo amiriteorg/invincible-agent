@@ -306,6 +306,24 @@ for h in harnesses:
         self.assertEqual(dirty.returncode, 2)
         self.assertIn("uncommitted changes under bench/", dirty.stderr)
 
+    def test_a_sample_of_another_size_runs_at_its_own_size(self) -> None:
+        # A later held-out sample needn't hold 100 tasks (bench/splits/swebv-heldout-2.json holds 322): the driver takes
+        # the split's own size, down to h2h_report.py's 30, the fewest it rests a BEST on.
+        data = json.loads(REAL_SPLITS.read_text(encoding="utf-8"))
+        forty = self.root / "splits-40.json"
+        forty.write_text(json.dumps({**data, "sample": data["sample"][:40]}), encoding="utf-8")
+        proc = self._run("--dry-run", "--splits", str(forty))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("40 held-out tasks; 3 smoke tasks excluded", proc.stdout)
+        self.assertIn("invincible-agent 0/40", proc.stdout)
+        self.assertNotIn("/100", proc.stdout)
+
+        twenty = self.root / "splits-20.json"
+        twenty.write_text(json.dumps({**data, "sample": data["sample"][:20]}), encoding="utf-8")
+        small = self._run("--dry-run", "--splits", str(twenty))
+        self.assertEqual(small.returncode, 2)
+        self.assertIn("'sample' must hold at least 30 unique task IDs", small.stderr)
+
     def test_window_guard_all_tb2_states(self) -> None:
         rep_log = self.bench_root / "logs" / "tb2-repeats-driver.out"
         h2h_log = self.bench_root / "logs" / "tb2-headtohead-driver.out"
