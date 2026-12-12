@@ -297,6 +297,38 @@ Merge the fix only if both hold:
 
 **Tests:** `bench/tests/test_dev14_ab.py`, for the script; `bench/tests/test_quality_rule.py`, for the rule.
 
+### The container's limits: `container-limits`
+
+**The fix** (`src/util/cpus.ts`, `src/util/memory.ts`, `src/agent/prompt.ts`): the system prompt's CPU line counts what
+`nproc` counts, the affinity mask, so its warning about a container's CPU quota shows again. A container's memory limit
+below what `free` reports gets a line of its own. Both lines appear only in a container with such a limit. There's no
+new trap: the traps run without container limits.
+
+**Its arms:**
+- **Step 1, the traps A/B: skipped, since the traps can't see this fix.** IA reads the limits at the root of
+  `/sys/fs/cgroup`, and the traps' host has none there. On 10 Dec 2026 the orchestrator checked, read-only on the
+  traps' host: `ls /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max` found neither file, as root and as invbuild (run by
+  `runuser`, in cgroup `0::/user.slice/…/session-….scope`). Both arms would get the same system prompt there.
+- **Step 2, this fix's test:** `bench/plans/dev14-ab.sh --label container-limits --base-commit <BEFORE> --after-commit
+  <AFTER>`, where `BEFORE` is main's commit on the day and `AFTER` is this fix's head with that commit merged in.
+- **Cost, estimated:** $1.2–1.3 an arm (the 9 Dec arms).
+
+**Where the arms differ: every one of step 2's tasks has limits below the host's.** Each task's `[environment]` in
+Terminal-Bench 2.0 at 69671fbaac6d67a7ef0dfec016cc38a64ef7a77c (`bench/splits/tb2-2.0.json`), read on 10 Dec 2026:
+
+| CPUs | Memory | Tasks |
+|---|---|---|
+| 1 | 2G | regex-log, reshard-c4-data, chess-best-move, llm-inference-batching-scheduler, largest-eigenval, count-dataset-tokens, raman-fitting, vulnerable-secret, kv-store-grpc, path-tracing-reverse, pypi-server, mailman |
+| 1 | 4G | torch-tensor-parallelism |
+| 2 | 4G | overfull-hbox |
+
+The rig's host shows 32 CPUs and 181 GiB (a recorded trial's `nproc` and `free`), so all 42 trials of the after arm
+get both lines.
+
+**Fixed before any run.** The rule is `quality_rule.py` as fixed in cc6d97693d6d377a43e7bfcb42986c1cea809515 (#140) on
+10 Dec 2026; step 2's part of it decides. These arms were set in #143 on 10 Dec 2026, before any run: that commit is
+this A/B's pre-registration. The fix doesn't merge before step 2 holds.
+
 ## swebv-heldout-2: the second held-out test, pre-registered
 
 **Why.** The first held-out test of SWE-bench Verified (`bench/splits/swebv-heldout.json`, 100 tasks, run 1, DeepSeek
