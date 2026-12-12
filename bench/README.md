@@ -331,7 +331,11 @@ list are where it would go then.
 key is deleted as soon as it has signed the filter's certificate, and the certificate and the
 filter's key are deleted when the run ends. Only the CA's SHA-256 fingerprint and the config hash
 go into each run's `invbench-run.json`. Before any job starts, `filter.sh test` must pass (its
-output goes to `logs/<label>-filter-test.log`), or nothing runs. The filter is a plain proxy for
+output goes to `logs/<label>-filter-test.log`), or nothing runs. A site that must pass and gets
+no HTTP answer through the filter is asked again directly from the host: no answer or a 5xx there
+too is a `WARN upstream down, not the filter's doing` line, not a failure (at most 2 such sites; a
+third fails the test), while an answer there means the filter dropped it, and that fails. The
+filter's own refusal always fails. The filter is a plain proxy for
 everything it allows: it logs method, host, path and status, nothing else, and no credentials
 pass through it (task containers carry no GitHub token; the model API never goes near it). Each
 trial's refused requests are written to `<trial>/blocked-requests.log` and counted in its
