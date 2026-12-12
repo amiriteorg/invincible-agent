@@ -296,3 +296,71 @@ Merge the fix only if both hold:
 2026, before any of these runs.
 
 **Tests:** `bench/tests/test_dev14_ab.py`, for the script; `bench/tests/test_quality_rule.py`, for the rule.
+
+## swebv-heldout-2: the second held-out test, pre-registered
+
+**Why.** The first held-out test of SWE-bench Verified (`bench/splits/swebv-heldout.json`, 100 tasks, run 1, DeepSeek
+Flash) was not BEST: clean passes IA 78, Claude Code 70, Droid 34. Against Droid, +44, with a 95% interval of [+34, +54]:
+it passes. Against Claude Code, +8, with [−2, +18]: it fails, because the lower bound is under 0. That test had little power:
+at its own agreement rates, 100 tasks clear the rule against Claude Code 33% of the time. This one is sized
+so that the same true gap clears it with reasonable power. It runs only after the improvements made on development data
+merge. Both results are reported, the first included, side by side and never pooled.
+
+**The sample:** 322 tasks, drawn on 12 Dec 2026 from the 379 of the dataset's 500 that the first sample left (its 100 and
+the 21 it excluded). No other task is named in the repo outside the dataset's own listings. The file is
+`bench/splits/swebv-heldout-2.json`, and `test/swebv-heldout-2.test.ts` redraws it from the file alone.
+- **The seed:** `sha256("swebv-heldout-2-2026-12-12")`. Each candidate's key is `sha256(seed + "\n" + id)`, and the
+  sample is the 322 smallest keys, as the first sample was drawn.
+- **The rule for its trials:** nobody reads them before the report. That means no transcripts, no verifier output and no
+  per-task results beyond the report's totals. None of them is ever mined or used for tuning, and every improvement
+  comes from development data.
+
+**Its size, from the first run's agreement rates** (`bench/plans/swebv_power.py`):
+- **The inputs:** the first run's paired counts against Claude Code: IA only 17, Claude Code only 9, tied 74. Per
+  task that's a gap of 8 points with a discordance of 26%. Only these counts are used, never a trial.
+- **The power of the BEST rule against Claude Code,** at that gap and discordance:
+
+  | Tasks | 100 | 150 | 200 | 250 | 300 | 350 | 379 |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | Power | 0.33 | 0.47 | 0.59 | 0.69 | 0.77 | 0.83 | 0.86 |
+- **The size:** 322 is the smallest that reaches 80%. The whole pool, 379, would give 86% and leave no
+  task for a later test. Against Droid (IA only 44, Droid only 0, tied 56) the power is 1.00 at any of these sizes.
+- **The check:** the normal approximation the script sums over was set against `h2h_report.py`'s own bootstrap on
+  400 simulated samples of 322 tasks. They agree on 398. The 2 that differ both fell on the
+  safe side: the real bootstrap passed them and the approximation didn't. The real bootstrap passed 84% of
+  the samples.
+- **The command:** `python3 -I bench/plans/swebv_power.py --ia-higher 17 --baseline-higher 9 --tied 74 --pool 379`
+
+**The rule, unchanged:** `bench/h2h_report.py`'s SWE-bench BEST rule. BEST only when every required run is complete,
+and, against both Claude Code and Droid, the paired bootstrap's 95% interval has its lower bound above 0 and the
+difference exceeds 4 points of the sample (0.04 × 322 = 12.88 tasks).
+- **Clean passes** as before: the verifier's reward, discounted for a fix fetch or a benchmark URL that went around the
+  block.
+- **Errored trials** as `summarize.py` documents: an error before verification fails, otherwise the reward decides.
+  This was confirmed unchanged on 10 Dec 2026.
+
+**The harnesses and pins:**
+- **Invincible-agent:** at the main commit after the improvements merge (#141–#143 if their A/Bs hold, and whatever else
+  merges first). It's named as a full hash in this section, in its own commit, before the run.
+- **The baselines:** Claude Code 2.1.337 and Droid 1.28.0, as in the first run (`swebv-heldout.sh`'s pins).
+- **The rest:** DeepSeek Flash through the metering proxy; the rig at 8bc2071253eb6bf233e6429096b792b8c977feeb; Harbor
+  0.28.0; the dataset at `sha256:b934b0cc3dc800fe945eaf9f1623329db97ee3133c706d20644524c7759fb341`.
+- **Runs:** one a harness, side by side, as the first.
+
+**The driver:** `bench/plans/swebv-heldout.sh --run --splits bench/splits/swebv-heldout-2.json --label-prefix
+swebv-heldout2 --ia-commit <the hash>`. It first needs one change: it requires exactly 100 tasks (its splits check and
+its progress lines). A small PR before the run makes it take the split's own size; it changes nothing else.
+
+**Cost and time, estimated:**
+- **Cost:** the first run cost $6.53 for 100 tasks (IA $2.36, Claude Code $1.77, Droid $2.40), so 322 tasks cost about
+  $21.
+- **Time:** the first run's jobs took IA 9 h 19 m, Droid 7 h 52 m and Claude Code 6 h 29 m for 100 tasks. They ran side
+  by side at concurrency 1 each, CI-gate holds included. IA sets the pace, so 322 tasks take about 30 hours
+  (scaled from IA's: inferred). The driver runs in the windows between TB2 runs and resumes in parts, so that's two or
+  three days of windows.
+- **The cap:** about $7–9 a day, well under the $40 a day.
+
+**When:** not before the improvements merge and the TB2 head-to-head has finished. The orchestrator schedules it.
+
+**Fixed before any run.** This section, the sample and the power script were set in this pull request on 12 Dec 2026, before any
+run on these tasks.
