@@ -82,6 +82,14 @@ describe("the second SWE-bench Verified held-out sample", () => {
     assert.deepEqual(drawn, h.sample);
   });
 
+  it("pre-registers the rule that picks the baselines' versions, not the versions", () => {
+    const plan = read("bench", "plans", "README.md");
+    const section = plan.slice(plan.indexOf("## swebv-heldout-2"));
+    assert.match(section, /Claude Code and Droid:\*\* each at its latest stable release on the run's start date/);
+    assert.match(section, /The first test's versions differ\.\*\* It ran Claude Code 2\.1\.337 and Droid 1\.28\.0/);
+    assert.match(section, /never pooled/);
+  });
+
   it("is the size the plan pre-registers", () => {
     const plan = read("bench", "plans", "README.md");
     const m = /\*\*The sample:\*\* (\d+) tasks/.exec(plan);

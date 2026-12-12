@@ -339,21 +339,37 @@ difference exceeds 4 points of the sample (0.04 × 322 = 12.88 tasks).
 - **Errored trials** as `summarize.py` documents: an error before verification fails, otherwise the reward decides.
   This was confirmed unchanged on 10 Dec 2026.
 
-**The harnesses and pins:**
-- **Invincible-agent:** at the main commit after the improvements merge (#141–#143 if their A/Bs hold, and whatever else
-  merges first). It's named as a full hash in this section, in its own commit, before the run.
-- **The baselines:** Claude Code 2.1.337 and Droid 1.28.0, as in the first run (`swebv-heldout.sh`'s pins).
-- **The rest:** DeepSeek Flash through the metering proxy; the rig at 8bc2071253eb6bf233e6429096b792b8c977feeb; Harbor
-  0.28.0; the dataset at `sha256:b934b0cc3dc800fe945eaf9f1623329db97ee3133c706d20644524c7759fb341`.
+**The harnesses and pins: the rule is fixed here, the versions on the day.** Invincible-agent runs its improved main,
+so the baselines run their newest releases too, or "best" would be measured against stale rivals.
+- **Invincible-agent:** main's commit after the improvements merge (#141–#143 if their A/Bs hold, and whatever else
+  merges first).
+- **Claude Code and Droid:** each at its latest stable release on the run's start date (UTC), from the channel the rig
+  installs it from.
+  - **Claude Code:** the `latest` dist-tag of npm's `@anthropic-ai/claude-code`.
+  - **Droid:** Factory's latest released Droid binary (downloads.factory.ai).
+  - **If a release fails the driver's smoke run** (the driver stops with exit 3 before any trial of the sample): that
+    harness runs its previous stable release instead. The release and why are recorded in the same way, before any
+    trial of the sample.
+- **The same model for all three:** DeepSeek Flash, through the metering proxy.
+- **Recorded in one commit to this section before the run:**
+  - **Invincible-agent:** its full hash.
+  - **The two baselines:** their versions, as read that day, with the date and the channel.
+  - **The rig:** that same main commit. It sets `bench/versions.env` and `swebv-heldout.sh`'s expected versions to the
+    baselines' versions.
+  - **Harbor:** `bench/requirements.lock`, now 0.28.0.
+  - **The dataset:** `sha256:b934b0cc3dc800fe945eaf9f1623329db97ee3133c706d20644524c7759fb341`.
+  - **Nothing of the sample has run before that commit.**
+- **The first test's versions differ.** It ran Claude Code 2.1.337 and Droid 1.28.0. The two tests' results are
+  reported side by side and never pooled.
 - **Runs:** one a harness, side by side, as the first.
 
-**The driver:** `bench/plans/swebv-heldout.sh --run --splits bench/splits/swebv-heldout-2.json --label-prefix
-swebv-heldout2 --ia-commit <the hash>`. It first needs one change: it requires exactly 100 tasks (its splits check and
-its progress lines). A small PR before the run makes it take the split's own size; it changes nothing else.
+**The driver:** `RIG_PIN=<the rig's commit> bench/plans/swebv-heldout.sh --run --splits
+bench/splits/swebv-heldout-2.json --label-prefix swebv-heldout2 --ia-commit <IA's hash>`, both hashes the ones recorded
+above. It takes the split's own size since #148. Before that, it required exactly 100 tasks.
 
 **Cost and time, estimated:**
 - **Cost:** the first run cost $6.53 for 100 tasks (IA $2.36, Claude Code $1.77, Droid $2.40), so 322 tasks cost about
-  $21.
+  $21, at the first run's versions. The baselines' newer releases may cost and take otherwise: inferred.
 - **Time:** the first run's jobs took IA 9 h 19 m, Droid 7 h 52 m and Claude Code 6 h 29 m for 100 tasks. They ran side
   by side at concurrency 1 each, CI-gate holds included. IA sets the pace, so 322 tasks take about 30 hours
   (scaled from IA's: inferred). The driver runs in the windows between TB2 runs and resumes in parts, so that's two or
@@ -363,4 +379,5 @@ its progress lines). A small PR before the run makes it take the split's own siz
 **When:** not before the improvements merge and the TB2 head-to-head has finished. The orchestrator schedules it.
 
 **Fixed before any run.** This section, the sample and the power script were set in #147 on 12 Dec 2026, before any run
-on these tasks.
+on these tasks. That includes the rule that picks the baselines' versions; the versions themselves, and IA's hash, are
+recorded in their own commit before the run, as above.
