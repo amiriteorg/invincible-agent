@@ -1,10 +1,12 @@
 /**
- * A minimal MCP client: enough of the Model Context Protocol to use a server's tools. Two transports:
+ * A minimal MCP client: enough of the Model Context Protocol to use a server's tools. Three transports:
  *
  * - stdio: the server is a process, its messages newline-delimited JSON on stdin/stdout;
  * - Streamable HTTP: each message is a POST; a reply comes back as JSON or as a server-sent-event stream (which may
  *   also carry the server's own requests and notifications); the session id the server gives at initialize goes on
- *   every later request, with the negotiated protocol version.
+ *   every later request, with the negotiated protocol version;
+ * - ACP (the ACP RFD "MCP-over-ACP"): the server belongs to the ACP client, and each request goes to it as an
+ *   `mcp/message` request on the ACP connection. That binding has no MCP handshake: no initialize, just requests.
  *
  * Lifecycle: initialize, notifications/initialized, tools/list (every page), then tools/call as the model asks;
  * a call that is cancelled is followed by notifications/cancelled. The server's ping is answered; anything else it
@@ -155,9 +157,19 @@ interface Pending {
   reject(error: Error): void;
 }
 
+/**
+ * Sends one MCP request to a server the ACP client offers, and gives its MCP outcome: `{ result }`, or `{ error }` for
+ * an MCP error. It rejects when the ACP request itself failed (the server is gone, the request was cancelled).
+ */
+export type AcpMcpCall = (
+  method: string,
+  params: Record<string, unknown> | null,
+  signal?: AbortSignal,
+) => Promise<{ result: unknown } | { error: { code: number; message: string; data?: unknown } }>;
+
 export interface McpServerSpec {
   name: string;
-  transport: "stdio" | "http";
+  transport: "stdio" | "http" | "acp";
   /** stdio */
   command?: string;
   args?: string[];
@@ -166,6 +178,8 @@ export interface McpServerSpec {
   /** http */
   url?: string;
   headers?: Record<string, string>;
+  /** acp */
+  acp?: AcpMcpCall;
 }
 
 export class McpConnection {
@@ -188,9 +202,15 @@ export class McpConnection {
   /** Connects, initializes, and lists the server's tools. `maxMessageBytes` is for tests. */
   static async connect(spec: McpServerSpec, options: { timeoutMs?: number; maxMessageBytes?: number } = {}): Promise<McpConnection> {
     const connection = new McpConnection(spec.name, options.maxMessageBytes ?? MAX_MESSAGE_BYTES);
-    connection.transport = spec.transport === "stdio" ? connection.stdio(spec) : connection.http(spec);
+    connection.transport = spec.transport === "stdio" ? connection.stdio(spec) : spec.transport === "acp" ? connection.overAcp(spec) : connection.http(spec);
     const timeoutMs = options.timeoutMs ?? 30_000;
     try {
+      if (spec.transport === "acp") {
+        // No handshake over ACP: the binding's requests carry what initialize would have.
+        connection.negotiated = true;
+        connection.tools = await connection.listTools(timeoutMs);
+        return connection;
+      }
       const init = (await connection.request(
         "initialize",
         { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: NAME, version: VERSION } },
@@ -320,6 +340,47 @@ export class McpConnection {
 
   private tooLarge(): string {
     return `the server sent a message over ${size(this.maxMessageBytes)}, so the connection was closed`;
+  }
+
+  /**
+   * The ACP client's own server: each request is one `mcp/message` request on the ACP connection, its outcome handed
+   * back as the reply. Notifications and replies to the server have no way there and are dropped: a cancelled request
+   * is cancelled through its ACP request instead (the abandoned signal).
+   */
+  private overAcp(spec: McpServerSpec): Transport {
+    const call = spec.acp!;
+    let closedReason: string | null = null;
+    return {
+      send: async (message, abandoned) => {
+        if (closedReason) throw new McpError(closedReason);
+        if (message.method === undefined || message.id === undefined || message.id === null) return;
+        const id = message.id;
+        call(message.method, (message.params as Record<string, unknown> | undefined) ?? null, abandoned).then(
+          (outcome) => {
+            if (closedReason) return;
+            // The limit stdio and HTTP hold a message to, on the outcome as it would be sent.
+            if (Buffer.byteLength(JSON.stringify(outcome) ?? "") > this.maxMessageBytes) {
+              closedReason = this.tooLarge();
+              this.failAll(closedReason);
+              return;
+            }
+            this.receive("error" in outcome ? { jsonrpc: "2.0", id, error: outcome.error } : { jsonrpc: "2.0", id, result: outcome.result });
+          },
+          (error: { code?: unknown; message?: unknown }) =>
+            this.receive({
+              jsonrpc: "2.0",
+              id,
+              error: { code: typeof error?.code === "number" ? error.code : -32603, message: String(error?.message ?? "the ACP client didn't answer") },
+            }),
+        );
+      },
+      close: async () => {
+        closedReason ??= "the connection closed";
+      },
+      get closedReason() {
+        return closedReason;
+      },
+    };
   }
 
   private stdio(spec: McpServerSpec): Transport {
