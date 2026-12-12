@@ -4,6 +4,7 @@ has two steps: the traps first, then, only if they held, the 14 TB2 development 
 by unit (a trap or a task), with effort-low's bootstrap, seed and resamples (bench/plans/effort_rule.py, unchanged).
 
     python3 -I bench/plans/quality_rule.py traps <results.json>          # deepseek-aa.sh's: arms "before" and "after"
+    python3 -I bench/plans/quality_rule.py traps --gate <results.json>   # a fix to the done-gate's wording (below)
     python3 -I bench/plans/quality_rule.py tb2 <base job> <after job>    # two Harbor job folders
 
 It prints the statistics, their bootstrap bounds and the verdict, and exits 0 when the step's rule holds, 1 when it
@@ -16,6 +17,10 @@ false verdict; the trials it names are run again. It only reads, with the standa
 The rule, per step (its numbers are the constants below):
 - **Step 1, the traps:** no fewer successes (D, after's successes less before's, is 0 or more), and R, after's total
   cost over before's, at most TRAPS_COST. The bootstrap's bounds are printed, not ruled on.
+- **Step 1 for a change to the done-gate's wording (--gate):** the same, over the traps whose every run, in both arms,
+  reached the gate (its counters' gate_rounds 1 or more); the others are named and left out. Elsewhere the arms send the
+  model the same prompt, and their difference is chance (12 Dec 2026: the gate never fired in 8 of 18 traps, which
+  decided #141's step 1). No such trap at all is no verdict.
 - **Step 2, TB2:** D's bootstrap lower bound is at least -TB2_MARGIN (of 42), and the cost per pass, after's over
   before's, is at most TB2_COST_PER_PASS.
 - **The bootstrap:** effort_rule's: RESAMPLES resamples of the units, with replacement, a unit's two arms together,
@@ -78,6 +83,30 @@ def check_traps_reached(path: Path, arms: tuple[str, ...]) -> None:
     for arm in arms:
         if not any(reached_model(r) for r in records if r.get("arm") == arm):
             raise NoVerdict(f"no run in the {arm} arm reached the model, so the batch measured nothing: fix what stopped it and run it again")
+
+
+def reached_gate(record: dict[str, Any]) -> bool:
+    """A trap run reached the done-gate when its final counters show a gate round; a run without counters didn't."""
+    rounds = (record.get("counters") or {}).get("gate_rounds")
+    return isinstance(rounds, int) and rounds >= 1
+
+
+def gate_screen(path: Path, arms: tuple[str, ...]) -> tuple[list[str], dict[str, str]]:
+    """The traps whose every run, in each arm, reached the gate; and, for each other trap, how many did."""
+    reached: dict[str, dict[str, list[bool]]] = {}
+    for record in json.loads(path.read_text(encoding="utf-8")).get("records") or []:
+        per_arm = reached.setdefault(str(record.get("trap")), {arm: [] for arm in arms})
+        if record.get("arm") in per_arm:
+            per_arm[str(record.get("arm"))].append(reached_gate(record))
+    counted, excluded = [], {}
+    for trap, per_arm in sorted(reached.items()):
+        if all(runs and all(runs) for runs in per_arm.values()):
+            counted.append(trap)
+        else:
+            excluded[trap] = ", ".join(f"{arm} {sum(runs)}/{len(runs)}" for arm, runs in per_arm.items()) + " runs reached the gate"
+    if not counted:
+        raise NoVerdict("no trap's runs all reached the gate in both arms, so the screen measured nothing")
+    return counted, excluded
 
 
 AGENT_LOG = Path("agent") / "invincible-agent.jsonl"
@@ -171,14 +200,22 @@ def main(argv: list[str]) -> int:
     common.add_argument("--json", action="store_true", help="print JSON")
     traps = sub.add_parser("traps", parents=[common], help="step 1: deepseek-aa.sh's results.json, arms before and after")
     traps.add_argument("results", type=Path)
+    traps.add_argument("--gate", action="store_true",
+                       help="a fix to the done-gate's wording: count only traps whose every run, in both arms, reached the gate")
     tb2 = sub.add_parser("tb2", parents=[common], help="step 2: the base arm's job folder and the after arm's")
     tb2.add_argument("base", type=Path)
     tb2.add_argument("after", type=Path)
     args = parser.parse_args(argv)
+    screen: dict[str, Any] | None = None
     try:
         if args.step == "traps":
             check_traps_reached(args.results, ("before", "after"))
             runs, unpriced = effort_rule.traps_runs(args.results)
+            if args.gate:
+                counted, excluded = gate_screen(args.results, ("before", "after"))
+                runs = {trap: arms for trap, arms in runs.items() if trap in counted}
+                unpriced = [u for u in unpriced if u.split(" ", 1)[0] in counted]
+                screen = {"counted": counted, "excluded": excluded}
             verdict = decide(runs, "traps", "before", "after")
         else:
             for job in (args.base, args.after):
@@ -196,11 +233,16 @@ def main(argv: list[str]) -> int:
         print(f"quality_rule: {e}", file=sys.stderr)
         return 2
     verdict["unpriced"] = unpriced
+    if screen is not None:
+        verdict["gate_screen"] = screen
     if args.json:
         print(json.dumps(verdict, indent=1))
     else:
         v = verdict
         arms = list(v["runs"])
+        if screen is not None:
+            out = ", ".join(f"{trap} ({why})" for trap, why in screen["excluded"].items()) or "none"
+            print(f"gate screen: {len(screen['counted'])} traps counted; excluded: {out}")
         print(f"{v['step']}: {v['units']} units; " + ", ".join(f"{a} {v['successes'][a]}/{v['runs'][a]} at ${v['cost_usd'][a]:.4f}" for a in arms))
         print(f"successes D = {v['D']:+d} (lower bound {v['D_lower']:+.0f}); cost R = {v['R']} (upper bound {v['R_upper']}); cost per pass ratio {v['cost_per_pass_ratio']}")
         if v["step"] == "traps":
