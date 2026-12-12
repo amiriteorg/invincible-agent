@@ -181,3 +181,65 @@ class NoVerdictTest(unittest.TestCase):
         judged = self.run_rule(self.write(before + after))
         self.assertEqual(judged.returncode, 1, judged.stdout + judged.stderr)
         self.assertIn("the rule doesn't hold", judged.stdout)
+
+
+class NeverStartedTest(unittest.TestCase):
+    """A TB2 trial whose agent never started measured nothing: the step has no verdict (exit 3) until it is run again,
+    never a verdict that counts it as a failed trial that cost $0. Harbor leaves such a trial when the container or the
+    agent's setup fails: there is no agent log, which the adapter opens as the agent starts. On 12 Dec 2026, 33 of the
+    84 trials of a step 2 timed out in agent setup (AgentSetupTimeoutError) and were counted as failed and free."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def started(self, arm: str, name: str, reward, cost, exception: str | None = None) -> None:
+        d = self.root / arm / name
+        (d / "agent").mkdir(parents=True, exist_ok=True)
+        result: dict = {"verifier_result": {"rewards": {"reward": reward}} if reward is not None else None}
+        if exception:
+            result["exception_info"] = {"exception_type": exception}
+        (d / "result.json").write_text(json.dumps(result))
+        (d / "agent" / "invincible-agent.jsonl").write_text(json.dumps({"type": "final", "cost_usd": cost}) + "\n" if cost is not None else "")
+
+    def never_started(self, arm: str, name: str) -> None:
+        d = self.root / arm / name
+        (d / "agent" / "setup").mkdir(parents=True)   # all Harbor leaves of an agent whose setup timed out
+        (d / "result.json").write_text(json.dumps({"verifier_result": None, "exception_info": {"exception_type": "AgentSetupTimeoutError"}}))
+
+    def jobs(self, never: set[str]) -> None:
+        """Both arms, 14 tasks x 3, every trial passing at $0.03; the base trials named in `never` never started."""
+        for arm in ("base", "after"):
+            for task in range(14):
+                for k in range(3):
+                    name = f"t{task:02d}__{k}"
+                    if arm == "base" and name in never:
+                        self.never_started(arm, name)
+                    else:
+                        self.started(arm, name, 1.0, 0.03)
+
+    def run_rule(self) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-I", str(RULE), "tb2", str(self.root / "base"), str(self.root / "after"), "--json"],
+                              capture_output=True, text=True, timeout=120)
+
+    def test_a_trial_that_never_started_voids_the_step(self):
+        self.jobs({"t00__0", "t05__2"})
+        void = self.run_rule()
+        self.assertEqual(void.returncode, 3, void.stdout + void.stderr)
+        self.assertEqual(void.stdout, "", "no verdict")
+        self.assertIn("never started", void.stderr)
+        for name in ("base t00__0 (AgentSetupTimeoutError)", "base t05__2 (AgentSetupTimeoutError)"):
+            self.assertIn(name, void.stderr)
+
+    def test_an_agent_that_started_and_failed_still_counts_as_a_failed_trial(self):
+        # The agent started (its log is there, empty: it ended before any model call): the rule's error, not a void.
+        self.jobs(set())
+        self.started("base", "t00__0", None, None, "NonZeroAgentExitCodeError")
+        judged = self.run_rule()
+        self.assertIn(judged.returncode, (0, 1), judged.stderr)
+        verdict = json.loads(judged.stdout)
+        self.assertEqual((verdict["successes"]["base"], verdict["runs"]["base"]), (41, 42))
+        self.assertEqual(verdict["unpriced"], ["base t00__0"])
