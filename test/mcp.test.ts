@@ -312,6 +312,58 @@ describe("an MCP server that misbehaves", () => {
       if (alive(child)) process.kill(child, "SIGKILL");
     }
   });
+
+  describe("a server the ACP client offers over the connection (MCP-over-ACP)", () => {
+    const TOOLS = { tools: [{ name: "execute", inputSchema: { type: "object" } }] };
+    type Call = NonNullable<Parameters<typeof McpConnection.connect>[0]["acp"]>;
+    const offered = (onCall: Call) =>
+      McpConnection.connect(
+        {
+          name: "cad",
+          transport: "acp",
+          acp: (method, params, signal) => (method === "tools/list" ? Promise.resolve({ result: TOOLS }) : onCall(method, params, signal)),
+        },
+        { timeoutMs: 5000, maxMessageBytes: 64 * 1024 },
+      );
+
+    it("gives the call an MCP error outcome as its error, with the server's code", async () => {
+      const cad = await offered(async () => ({ error: { code: -32000, message: "no such body" } }));
+      await assert.rejects(cad.callTool("execute", {}), /no such body \(code -32000\)/);
+      await cad.close();
+    });
+
+    it("gives a failed ACP request as an internal error (-32603), keeping its message", async () => {
+      const cad = await offered(() => Promise.reject(new Error("the client went away")));
+      await assert.rejects(cad.callTool("execute", {}), /the client went away \(code -32603\)/);
+      await cad.close();
+    });
+
+    it("cancels a call through its ACP request", async () => {
+      let aborted = false;
+      const cad = await offered(
+        (_method, _params, signal) =>
+          new Promise((_resolve, reject) => {
+            signal?.addEventListener("abort", () => {
+              aborted = true;
+              reject(new Error("cancelled by the agent"));
+            });
+          }),
+      );
+      const stop = new AbortController();
+      const call = cad.callTool("execute", {}, { signal: stop.signal });
+      stop.abort();
+      await assert.rejects(call, /cancelled/);
+      assert.equal(aborted, true, "the ACP request was cancelled");
+      await cad.close();
+    });
+
+    it("fails the connection when a reply runs past the limit, as a stdio or HTTP server's does", async () => {
+      const cad = await offered(async () => ({ result: { content: [{ type: "text", text: "x".repeat(100 * 1024) }] } }));
+      await assert.rejects(cad.callTool("execute", {}), /the server sent a message over 64 KB, so the connection was closed/);
+      await assert.rejects(cad.callTool("execute", {}), /the server sent a message over 64 KB, so the connection was closed/);
+      await cad.close();
+    });
+  });
 });
 
 describe("MCP tools as the agent's own", () => {

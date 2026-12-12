@@ -399,7 +399,9 @@ export async function runAcp(config: AgentConfig): Promise<number> {
     const left: string[] = [];
     const specs: McpServerSpec[] = [];
     for (const server of servers) {
-      if (isMcpServerAcp(server)) {
+      if (isMcpServerAcp(server) && !config.mcpOverAcp) {
+        left.push(`MCP server "${server.name}" is offered over the ACP connection, which this agent takes only with --mcp-over-acp`);
+      } else if (isMcpServerAcp(server)) {
         const { client, sessionId } = over;
         const serverId = server.serverId;
         specs.push({
@@ -906,8 +908,9 @@ export async function runAcp(config: AgentConfig): Promise<number> {
         agentCapabilities: {
           loadSession: store !== null,
           promptCapabilities: { image: config.images, audio: false, embeddedContext: true },
-          // acp: the client's own servers over this connection (the ACP RFD "MCP-over-ACP").
-          mcpCapabilities: { http: true, sse: false, acp: true },
+          // acp: the client's own servers over this connection (the ACP RFD "MCP-over-ACP"), only when asked: T3 Code
+          // offers its own server that way to an agent that says it takes them, on a draft this binding doesn't speak.
+          mcpCapabilities: { http: true, sse: false, acp: config.mcpOverAcp },
           sessionCapabilities: { close: {}, ...(store ? { list: {}, delete: {}, resume: {} } : {}) },
           // A spend ceiling per session (_meta[BUDGET_KEY]), held by this agent: a client needn't match on names.
           _meta: { [BUDGET_KEY]: true },
