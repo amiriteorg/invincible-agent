@@ -141,3 +141,166 @@ class ReadTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NoVerdictTest(unittest.TestCase):
+    """A traps batch whose runs never reached the model measured nothing: "no verdict" (exit 3), never "doesn't hold"."""
+
+    def run_rule(self, path: Path) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-I", str(RULE), "traps", str(path)], capture_output=True, text=True, timeout=120)
+
+    def write(self, records: list[dict]) -> Path:
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: [f.unlink() for f in d.iterdir()] and d.rmdir())
+        path = d / "results.json"
+        path.write_text(json.dumps({"records": records}))
+        return path
+
+    def test_the_12_dec_batch_that_reached_no_model_has_no_verdict(self):
+        void = self.run_rule(FIXTURES / "traps-void-20261212.json")
+        self.assertEqual(void.returncode, 3, void.stdout + void.stderr)
+        self.assertIn("no verdict: no run in the before arm reached the model", void.stderr)
+        self.assertNotIn("the rule doesn't hold", void.stdout)
+
+    def test_one_arm_that_reached_no_model_is_no_verdict_either(self):
+        reached = [{"trap": f"t{i}", "arm": "before", "rep": 1, "success": True, "costUsd": 0.004} for i in range(5)]
+        dead = [{"trap": f"t{i}", "arm": "after", "rep": 1, "success": False, "status": "error", "toolCalls": 0, "costUsd": 0} for i in range(5)]
+        void = self.run_rule(self.write(reached + dead))
+        self.assertEqual(void.returncode, 3, void.stdout + void.stderr)
+        self.assertIn("no verdict: no run in the after arm reached the model", void.stderr)
+
+    def test_failed_runs_that_reached_the_model_still_get_a_verdict(self):
+        # Every run failed, but each spent something, made a tool call or ended as only a model's reply ends one.
+        before = [{"trap": f"t{i}", "arm": "before", "rep": 1, "success": True, "costUsd": 0.004} for i in range(4)]
+        after = [
+            {"trap": "t0", "arm": "after", "rep": 1, "success": False, "costUsd": 0.003},
+            {"trap": "t1", "arm": "after", "rep": 1, "success": False, "costUsd": None, "toolCalls": 2},
+            {"trap": "t2", "arm": "after", "rep": 1, "success": False, "costUsd": None, "status": "max_turns"},
+            {"trap": "t3", "arm": "after", "rep": 1, "success": False, "costUsd": 0, "status": "error"},
+        ]
+        judged = self.run_rule(self.write(before + after))
+        self.assertEqual(judged.returncode, 1, judged.stdout + judged.stderr)
+        self.assertIn("the rule doesn't hold", judged.stdout)
+
+
+class NeverStartedTest(unittest.TestCase):
+    """A TB2 trial whose agent never started measured nothing: the step has no verdict (exit 3) until it is run again,
+    never a verdict that counts it as a failed trial that cost $0. Harbor leaves such a trial when the container or the
+    agent's setup fails: there is no agent log, which the adapter opens as the agent starts. On 12 Dec 2026, 33 of the
+    84 trials of a step 2 timed out in agent setup (AgentSetupTimeoutError) and were counted as failed and free."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def started(self, arm: str, name: str, reward, cost, exception: str | None = None) -> None:
+        d = self.root / arm / name
+        (d / "agent").mkdir(parents=True, exist_ok=True)
+        result: dict = {"verifier_result": {"rewards": {"reward": reward}} if reward is not None else None}
+        if exception:
+            result["exception_info"] = {"exception_type": exception}
+        (d / "result.json").write_text(json.dumps(result))
+        (d / "agent" / "invincible-agent.jsonl").write_text(json.dumps({"type": "final", "cost_usd": cost}) + "\n" if cost is not None else "")
+
+    def never_started(self, arm: str, name: str) -> None:
+        d = self.root / arm / name
+        (d / "agent" / "setup").mkdir(parents=True)   # all Harbor leaves of an agent whose setup timed out
+        (d / "result.json").write_text(json.dumps({"verifier_result": None, "exception_info": {"exception_type": "AgentSetupTimeoutError"}}))
+
+    def jobs(self, never: set[str]) -> None:
+        """Both arms, 14 tasks x 3, every trial passing at $0.03; the base trials named in `never` never started."""
+        for arm in ("base", "after"):
+            for task in range(14):
+                for k in range(3):
+                    name = f"t{task:02d}__{k}"
+                    if arm == "base" and name in never:
+                        self.never_started(arm, name)
+                    else:
+                        self.started(arm, name, 1.0, 0.03)
+
+    def run_rule(self) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-I", str(RULE), "tb2", str(self.root / "base"), str(self.root / "after"), "--json"],
+                              capture_output=True, text=True, timeout=120)
+
+    def test_a_trial_that_never_started_voids_the_step(self):
+        self.jobs({"t00__0", "t05__2"})
+        void = self.run_rule()
+        self.assertEqual(void.returncode, 3, void.stdout + void.stderr)
+        self.assertEqual(void.stdout, "", "no verdict")
+        self.assertIn("never started", void.stderr)
+        for name in ("base t00__0 (AgentSetupTimeoutError)", "base t05__2 (AgentSetupTimeoutError)"):
+            self.assertIn(name, void.stderr)
+
+    def test_an_agent_that_started_and_failed_still_counts_as_a_failed_trial(self):
+        # The agent started (its log is there, empty: it ended before any model call): the rule's error, not a void.
+        self.jobs(set())
+        self.started("base", "t00__0", None, None, "NonZeroAgentExitCodeError")
+        judged = self.run_rule()
+        self.assertIn(judged.returncode, (0, 1), judged.stderr)
+        verdict = json.loads(judged.stdout)
+        self.assertEqual((verdict["successes"]["base"], verdict["runs"]["base"]), (41, 42))
+        self.assertEqual(verdict["unpriced"], ["base t00__0"])
+
+
+class GateScreenTest(unittest.TestCase):
+    """Step 1 for a change to the done-gate's wording (`traps --gate`): only traps whose every run, in both arms, reached
+    the gate (counters.gate_rounds >= 1) count, and the others are named. On 12 Dec 2026 #141's wording reached the model
+    in 10 of the 18 traps; in the other 8 (gate_rounds 0 in every run of both arms) the arms were the same prompt, an A/A,
+    and they decided its verdict: -2 there against +1 where the gate fired."""
+
+    def runs(self, trap: str, arm: str, outcomes: list[bool], gate: int | None) -> list[dict]:
+        counters = None if gate is None else {"gate_rounds": gate, "tool_calls": 3}
+        return [{"trap": trap, "arm": arm, "rep": i + 1, "success": ok, "costUsd": 0.002, "status": "done", "counters": counters}
+                for i, ok in enumerate(outcomes)]
+
+    def gate_traps(self) -> list[dict]:
+        return [r for t in ("g1", "g2", "g3") for arm in ("before", "after") for r in self.runs(t, arm, [True] * 3, 1)]
+
+    def write(self, records: list[dict]) -> Path:
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: [f.unlink() for f in d.iterdir()] and d.rmdir())
+        path = d / "results.json"
+        path.write_text(json.dumps({"records": records}))
+        return path
+
+    def run_rule(self, path: Path, *flags: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-I", str(RULE), "traps", *flags, str(path)], capture_output=True, text=True, timeout=120)
+
+    def test_only_traps_that_reached_the_gate_in_every_run_count(self):
+        # Where the gate never fired the arms ran the same prompt, and after lost two there by chance.
+        inert = self.runs("inert", "before", [True] * 3, 0) + self.runs("inert", "after", [True, False, False], 0)
+        path = self.write(self.gate_traps() + inert)
+        plain = self.run_rule(path, "--json")
+        self.assertEqual((plain.returncode, json.loads(plain.stdout)["D"]), (1, -2), plain.stderr)
+        screened = self.run_rule(path, "--gate", "--json")
+        self.assertEqual(screened.returncode, 0, screened.stderr)
+        verdict = json.loads(screened.stdout)
+        self.assertEqual((verdict["D"], verdict["units"], verdict["holds"]), (0, 3, True))
+        self.assertEqual(verdict["gate_screen"], {"counted": ["g1", "g2", "g3"],
+                                                  "excluded": {"inert": "before 0/3, after 0/3 runs reached the gate"}})
+
+    def test_a_trap_with_one_run_short_of_the_gate_is_out(self):
+        partial = self.runs("partial", "before", [True] * 3, 1) + self.runs("partial", "after", [True] * 2, 1) \
+            + [dict(self.runs("partial", "after", [True], 0)[0], rep=3)]
+        verdict = json.loads(self.run_rule(self.write(self.gate_traps() + partial), "--gate", "--json").stdout)
+        self.assertEqual(verdict["gate_screen"]["excluded"], {"partial": "before 3/3, after 2/3 runs reached the gate"})
+
+    def test_a_run_without_counters_did_not_reach_the_gate(self):
+        killed = self.runs("killed", "before", [True] * 3, 1) + self.runs("killed", "after", [False], None) \
+            + [dict(r, rep=r["rep"] + 1) for r in self.runs("killed", "after", [True] * 2, 1)]
+        verdict = json.loads(self.run_rule(self.write(self.gate_traps() + killed), "--gate", "--json").stdout)
+        self.assertEqual(verdict["gate_screen"]["excluded"], {"killed": "before 3/3, after 2/3 runs reached the gate"})
+
+    def test_the_report_names_the_excluded_traps(self):
+        inert = [r for arm in ("before", "after") for r in self.runs("inert", arm, [True] * 3, 0)]
+        text = self.run_rule(self.write(self.gate_traps() + inert), "--gate").stdout
+        self.assertIn("gate screen: 3 traps counted; excluded: inert (before 0/3, after 0/3 runs reached the gate)", text)
+
+    def test_no_trap_that_reached_the_gate_is_no_verdict(self):
+        inert = [r for arm in ("before", "after") for r in self.runs("inert", arm, [True] * 3, 0)]
+        void = self.run_rule(self.write(inert), "--gate")
+        self.assertEqual(void.returncode, 3, void.stdout + void.stderr)
+        self.assertIn("no verdict: no trap's runs all reached the gate in both arms", void.stderr)

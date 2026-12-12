@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- In a container whose CPU quota is below what `nproc` reports, the system prompt says so again (`- CPUs: 1 usable (a
+  container limit; nproc and the like report 32): …`). It had compared the quota with Node's `availableParallelism()`,
+  which applies the quota itself since libuv 1.49, so the line never showed, and runs sized their builds by `nproc`.
+- A container's memory limit below what `free` reports gets a line of its own in the system prompt (`- Memory: 2 GiB
+  usable (a container limit; free and the like report 181 GiB): …`).
 - The system prompt's cleanup rule is narrower: remove only what you made to test with, never what the task asked for
   or what its stated commands produce. It had said that temporary files that would get in the way are removed, which a
   run read as leave to undo what the task's own commands had made.

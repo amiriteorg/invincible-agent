@@ -270,6 +270,10 @@ INVBENCH_AGENT_REF=<sha> INVBENCH_EXTRA_COMPOSE=bench/compose/debian-archive.yam
   invincible-agent claude-code opencode goose droid terminus-2 dsh
 ```
 
+**Since 12 Dec 2026, bench/run.sh adds the Debian archive fix (`compose/debian-archive.yaml`) to every TB2 run itself,** however the run is launched: compare.sh, meter.sh or the A/B plans. The `INVBENCH_EXTRA_COMPOSE` above, as those runs were launched, is no longer needed. Named again, the overlay still goes to Harbor once.
+- **Why:** an A/B launched without it hung in agent setup's `apt-get` on 33 of its 84 trials. The TB2 runs, which had it, had no such hang.
+- **The test:** `test_meter_scripts.py` checks that an A/B batch and a TB2 comparison batch pass Harbor the same overlays.
+
 A blocked run also keeps no web search the filter cannot see, and gives the rig's own files in the
 container neutral names (in the full run one agent read "invbench" off the instruction file's name,
 searched the web for it and found its way to the benchmark). Both are recorded per run

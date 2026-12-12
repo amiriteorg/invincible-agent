@@ -598,9 +598,10 @@ describe("the metering proxy", () => {
   });
 
   it("11: refuses a body over 6 MB (a large image's base64 fits under it), and a request past the in-flight limit, with fixed text", async () => {
-    // The 5 MB body's reply goes at once; the later ones when the test lets them.
+    // Every reply goes only when the test lets it. The 5 MB body never reaches the provider (its worst case is over the
+    // run's cap), so the request that takes the slot gets a held reply and keeps the slot until the gate opens.
     const reply = gate();
-    const up = await fake("openai", [{ text: "slow" }, ...turns(4, { text: "slow", holdUntil: reply.opened })]);
+    const up = await fake("openai", turns(4, { text: "slow", holdUntil: reply.opened }));
     const deadlines = testDeadlines();
     const m = await startMeter("o", { deep: deep(up.url) }, { maxInFlight: 1, deadlineTimer: deadlines.timer });
     const token = await open(m.socket, "limits", 0.5);
@@ -618,6 +619,8 @@ describe("the metering proxy", () => {
       JSON.stringify({ model: "deepseek-flash", max_tokens: 10, messages: [{ role: "user", content: "x".repeat(5 * 1024 * 1024) }] }),
     );
     assert.notEqual(imageSized.status, 413, "a 5 MB body (one large image in base64) is taken");
+    assert.equal(imageSized.status, 402, "its worst case is over the run's cap: refused there, it uses no reply of the provider's");
+    assert.equal(message(imageSized), "meter: this run's cap is reached");
     // The first request's deadline starts once it has taken the one slot (each request before it started one too).
     const taken = deadlines.started.length + 1;
     const first = post(`${m.base}/deep/chat/completions`, auth, chat());
@@ -1614,6 +1617,31 @@ describe("the metering proxy", () => {
       assert.match(r.err, /TASK_NET_ADDR must be an IPv4 address/, JSON.stringify(bad));
     }
     assert.ok(script.includes('"listen": [$LISTEN],'), "the config takes those addresses");
+  });
+
+  it("listens on a loopback port for the traps runner too, inside the range Ultra's egress filter lets invbuild reach", () => {
+    const { script } = installStep();
+    const defaulted = /^TRAPS_PORT=.*$/m.exec(script)?.[0];
+    const block = /^# The traps runner \(bench[\s\S]*?\nfi\n/m.exec(script)?.[0];
+    assert.ok(defaulted && block, "the install step has its traps port and its block");
+    const listen = (env: Record<string, string>): { status: number | null; out: string; err: string } => {
+      const r = spawnSync("sh", ["-c", `PORT=\${PORT:-8787}\n${defaulted}\nLISTEN='"127.0.0.1:'"$PORT"'"'\n${block}\nprintf '%s' "$LISTEN"`], {
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...env },
+        encoding: "utf8",
+      });
+      return { status: r.status, out: r.stdout, err: r.stderr };
+    };
+    assert.deepEqual(listen({}), { status: 0, out: '"127.0.0.1:8787", "127.0.0.1:38787"', err: "" });
+    assert.deepEqual(listen({ TRAPS_PORT: "40001" }), { status: 0, out: '"127.0.0.1:8787", "127.0.0.1:40001"', err: "" });
+    assert.deepEqual(listen({ TRAPS_PORT: "" }), { status: 0, out: '"127.0.0.1:8787"', err: "" }, "empty: none");
+    for (const bad of ["8787", "32767", "61000", "abc", "4o000", "40000; touch x"]) {
+      const r = listen({ TRAPS_PORT: bad });
+      assert.equal(r.status, 1, JSON.stringify(bad));
+      assert.match(r.err, /TRAPS_PORT must be a port in 32768-60999/, JSON.stringify(bad));
+    }
+    const same = listen({ PORT: "40000", TRAPS_PORT: "40000" });
+    assert.equal(same.status, 1);
+    assert.match(same.err, /TRAPS_PORT must differ from PORT/);
   });
 
   it("orders the unit after docker, whose network the task address is on: ordering only, nothing restarts it", () => {
