@@ -362,5 +362,5 @@ its progress lines). A small PR before the run makes it take the split's own siz
 
 **When:** not before the improvements merge and the TB2 head-to-head has finished. The orchestrator schedules it.
 
-**Fixed before any run.** This section, the sample and the power script were set in this pull request on 12 Dec 2026, before any
-run on these tasks.
+**Fixed before any run.** This section, the sample and the power script were set in #147 on 12 Dec 2026, before any run
+on these tasks.
