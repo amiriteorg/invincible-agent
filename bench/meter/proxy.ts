@@ -73,6 +73,9 @@ export interface MeterConfig {
   hardened?: boolean;
   /** The clock (tests only): the time each request is reserved at, and so the UTC day it counts on. */
   now?: () => Date;
+  /** The deadlines' timer (tests only): starts a request's deadline, `ms` from now, and returns what cancels it. The
+   * system's timer otherwise; a test passes its own and fires a deadline when it chooses, never by the wall clock. */
+  deadlineTimer?: (fire: () => void, ms: number) => { cancel(): void };
 }
 
 /** The one request (a POST) IA makes to each kind of provider: nothing else is ever forwarded. */
@@ -674,6 +677,14 @@ export class Meter {
     return typeof this.config.now === "function" ? this.config.now() : new Date();
   }
 
+  /** Starts a request's deadline: the system's timer, or the config's in tests. */
+  private startDeadline(fire: () => void, ms: number): { cancel(): void } {
+    // A function only, as with now(): the config file is JSON.
+    if (typeof this.config.deadlineTimer === "function") return this.config.deadlineTimer(fire, ms);
+    const timer = setTimeout(fire, ms);
+    return { cancel: () => clearTimeout(timer) };
+  }
+
   private rollDay(at = this.now()): void {
     const day = utcDay(at);
     if (day !== this.day) {
@@ -877,7 +888,7 @@ export class Meter {
     const release = (): void => {
       if (released) return;
       released = true;
-      clearTimeout(deadline);
+      deadline.cancel();
       run.active.delete(closing);
       if (held) this.settle(run, name, upstream, held, outcome);
       run.inFlight--;
@@ -904,7 +915,7 @@ export class Meter {
     };
     const closing = (): void => end("closed");
     run.active.add(closing);
-    const deadline = setTimeout(() => end("deadline"), this.config.upstreamTimeoutMs ?? 15 * 60_000);
+    const deadline = this.startDeadline(() => end("deadline"), this.config.upstreamTimeoutMs ?? 15 * 60_000);
     try {
       let body: Buffer | null;
       try {

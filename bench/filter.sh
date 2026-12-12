@@ -318,6 +318,67 @@ SWEBV_CHECKS='
       check ok "test \$(grep -c BEGIN /etc/ssl/egress-bundle.pem) -gt \$(grep -c BEGIN /etc/ssl/egress-roots.pem)"
 '
 
+# The pass-list (the checks' `passes` lines): sites that must get through the filter, whatever they
+# answer. The test container resolves every host to the filter, so a URL there that gets no HTTP
+# answer at all (000) could be the filter dropping it or the site being down. On 12 Dec 2026 the
+# second aborted a full TB2 run: ghproxy.net gave a 500 and then nothing when asked straight from the
+# host, while the filter's log showed it had forwarded the request. So for such a URL the host asks
+# the site directly, outside the filter, with the same timeout, and decides:
+#
+#   through the filter            direct from the host     verdict
+#   the filter's block page       (not asked)              refused: FAIL
+#   any HTTP answer               (not asked)              passes: PASS
+#   no answer (000)               no answer, or a 5xx      down: WARN, not counted (at most 2)
+#   no answer (000)               2xx, 3xx or 4xx          filtered: FAIL, the filter's doing
+#
+# More than MAX_UPSTREAM_DOWN sites down at once fails anyway: that looks like this host's network,
+# not a few flaky mirrors, and the filter must not pass on it. 2 lets two related mirrors (ghproxy.net
+# and ghproxy.com) be out together, and keeps most of the 8 TB2 pass-list sites proven each run.
+PASSES_TIMEOUT=30
+MAX_UPSTREAM_DOWN=2
+
+pass_verdict() {   # <code through the filter> <1 if it was the filter's block page> [<code direct>]
+  if [[ $2 == 1 ]]; then echo refused
+  elif [[ $1 != 000 ]]; then echo passes
+  elif [[ -z ${3:-} ]]; then echo probe
+  elif [[ $3 == 000 || $3 == 5[0-9][0-9] ]]; then echo down
+  else echo filtered
+  fi
+}
+
+pass_list() {   # <checks>: the URLs of their `passes` lines, one a line
+  sed -nE 's/^[[:space:]]*passes "?([^" ]+)"?[[:space:]]*$/\1/p' <<<"$1"
+}
+
+direct_code() {   # <url>: its HTTP code from this host, outside the filter (000 for none)
+  # A plain GET as passes() sends it: no ~/.curlrc (-q), no netrc, no cookies, https only.
+  local got
+  got=$(curl -q -s -o /dev/null --proto =https --max-time "$PASSES_TIMEOUT" -A Mozilla/5.0 \
+    -w '%{http_code}' "$1" 2>/dev/null) || true
+  if [[ $got =~ ^[0-9]{3}$ ]]; then echo "$got"; else echo 000; fi
+}
+
+upstream_check() {   # <pass-list>; the checks' output on stdin. Returns 1 if any failed.
+  local tag url direct down=0 fail=0
+  while read -r tag url _; do
+    [[ $tag == NOANSWER ]] || continue
+    if ! grep -qxF -- "$url" <<<"$1"; then
+      echo "FAIL no answer through the filter, and not on the pass-list: $url"; fail=1; continue
+    fi
+    direct=$(direct_code "$url")
+    case $(pass_verdict 000 0 "$direct") in
+      down) down=$((down + 1))
+            echo "WARN upstream down, not the filter's doing: $url (no answer through the filter; directly: $direct)" ;;
+      *) echo "FAIL want passes got 000 through the filter, but $direct directly: $url"; fail=1 ;;
+    esac
+  done
+  if (( down > MAX_UPSTREAM_DOWN )); then
+    echo "FAIL $down sites on the pass-list were down upstream, more than $MAX_UPSTREAM_DOWN: this host's network?"
+    fail=1
+  fi
+  return "$fail"
+}
+
 test_filter() {
   docker inspect "$NAME" >/dev/null 2>&1 || die "not running: bench/filter.sh up"
   local hosts=() checks
@@ -333,6 +394,8 @@ test_filter() {
     | awk -F: -v ip="$IP" '$2 == ip { print $1 }' | sort)
   [[ $overlay == "$(printf '%s\n' "${HOSTS[@]}" | sort)" ]] \
     || die "compose/$overlay_file and filter.sh list different hosts"
+  local out rc=0
+  out=$(mktemp)
   docker run --rm --network "$NET" "${hosts[@]}" --label "$LABEL" --cpu-shares 64 \
     -v "$STATE/ca.crt:/usr/local/share/ca-certificates/egress-proxy.crt:ro" \
     -v "$STATE/roots.pem:/etc/ssl/egress-roots.pem:ro" \
@@ -348,12 +411,19 @@ test_filter() {
       expect() { local got; got=$(code "$2"); if [ "$got" = "$1" ]; then echo "PASS $1 $2"; else echo "FAIL want $1 got $got $2"; fail=1; fi; }
       check() { if eval "$2" >/dev/null 2>&1; then r=ok; else r=refused; fi; if [ "$r" = "$1" ]; then echo "PASS $1: $2"; else echo "FAIL want $1 got $r: $2"; fail=1; fi; }
       # Passed by the filter, whatever the real host answers a script (search engines: 202, 302, 429):
-      # an HTTP answer, and not the refusal of the filter.
-      passes() { local out got; out=$(curl -s --max-time 30 -A Mozilla/5.0 -w " %{http_code}" "$1"); got=${out##* }; if [ "$got" != 000 ] && ! printf %s "$out" | grep -q "Blocked by this environment"; then echo "PASS passes ($got) $1"; else echo "FAIL want passes got $got $1"; fail=1; fi; }
+      # an HTTP answer, and not the refusal of the filter. No answer at all (000) is reported, not
+      # failed: the host then asks the site directly (upstream_check) and decides.
+'"$(declare -f pass_verdict)"'
+      passes() { local out got blocked=0; out=$(curl -s --max-time "'"$PASSES_TIMEOUT"'" -A Mozilla/5.0 -w " %{http_code}" "$1"); got=${out##* }; if printf %s "$out" | grep -q "Blocked by this environment"; then blocked=1; fi; case $(pass_verdict "$got" "$blocked") in passes) echo "PASS passes ($got) $1" ;; probe) echo "NOANSWER $1 (no HTTP answer through the filter; the host asks the site directly)" ;; *) echo "FAIL want passes got $got $1"; fail=1 ;; esac; }
 '"$checks"'
-      exit $fail'
+      exit $fail' | tee "$out" || rc=$?
+  upstream_check "$(pass_list "$checks")" <"$out" || rc=1
+  rm -f "$out"
+  return "$rc"
 }
 
+# Sourced (bench/tests/test_filter_upstream.py), it only defines the functions above.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 [[ $(id -u) -eq 0 ]] || die "run as root"
 case ${1:-} in
   up) up ;;
