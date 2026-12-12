@@ -7,9 +7,11 @@ by unit (a trap or a task), with effort-low's bootstrap, seed and resamples (ben
     python3 -I bench/plans/quality_rule.py tb2 <base job> <after job>    # two Harbor job folders
 
 It prints the statistics, their bootstrap bounds and the verdict, and exits 0 when the step's rule holds, 1 when it
-doesn't, 2 on bad input, and 3, no verdict, when a traps arm has no run that reached the model: such a batch measured
-nothing (12 Dec 2026: every run refused at its first request, $0), and "doesn't hold" would be a false verdict. It only
-reads, with the standard library alone, so it runs isolated (-I) anywhere.
+doesn't, 2 on bad input, and 3, no verdict, when the step measured too little to judge: a traps arm with no run that
+reached the model (12 Dec 2026: every run refused at its first request, $0), or a TB2 trial whose agent never started
+(12 Dec 2026: 33 of a step 2's 84 trials timed out in agent setup). Either way "doesn't hold" or "holds" would be a
+false verdict; the trials it names are run again. It only reads, with the standard library alone, so it runs isolated
+(-I) anywhere.
 
 The rule, per step (its numbers are the constants below):
 - **Step 1, the traps:** no fewer successes (D, after's successes less before's, is 0 or more), and R, after's total
@@ -20,7 +22,10 @@ The rule, per step (its numbers are the constants below):
   random.Random(SEED); the lower bound is the sorted resamples' value at index floor(QUANTILE * (n - 1)).
 
 What counts is effort_rule's: a trap run succeeds when its record says so and costs its costUsd; a TB2 trial passes at a
-reward of 1 or more, an error doesn't pass, and it costs IA's own cost_usd. A run with no cost counts $0, named.
+reward of 1 or more, an error doesn't pass, and it costs IA's own cost_usd. A run with no cost counts $0, named. But a
+TB2 trial whose agent never started, with no agent log (the adapter opens it as the agent starts; Harbor leaves none
+when the container or the agent's setup fails), measured nothing: it voids the step (no verdict), never a failed $0
+trial. One whose agent started and then failed still counts as failed.
 """
 
 from __future__ import annotations
@@ -53,7 +58,7 @@ REPLY_STATUSES = {"done", "max_turns", "refusal", "max_budget"}
 
 
 class NoVerdict(Exception):
-    """The batch measured nothing: an arm's runs never reached the model."""
+    """The step measured too little to judge: an arm's runs never reached the model, or trials never started."""
 
 
 def reached_model(record: dict[str, Any]) -> bool:
@@ -73,6 +78,35 @@ def check_traps_reached(path: Path, arms: tuple[str, ...]) -> None:
     for arm in arms:
         if not any(reached_model(r) for r in records if r.get("arm") == arm):
             raise NoVerdict(f"no run in the {arm} arm reached the model, so the batch measured nothing: fix what stopped it and run it again")
+
+
+AGENT_LOG = Path("agent") / "invincible-agent.jsonl"
+
+
+def never_started(job: Path) -> list[str]:
+    """A Harbor job's trials whose agent never started (no agent log), each with the exception Harbor recorded."""
+    out = []
+    for trial in sorted(p for p in job.iterdir() if p.is_dir()):
+        if (trial / AGENT_LOG).is_file():
+            continue
+        try:
+            result = json.loads((trial / "result.json").read_text(encoding="utf-8"))
+            exception = (result.get("exception_info") or {}).get("exception_type")
+        except (OSError, ValueError, AttributeError):
+            exception = None
+        out.append(f"{trial.name} ({exception or 'no exception recorded'})")
+    return out
+
+
+def check_tb2_started(jobs: dict[str, Path]) -> None:
+    """Raises NoVerdict naming every trial, of any arm, whose agent never started."""
+    unstarted = [f"{arm} {trial}" for arm, job in jobs.items() for trial in never_started(job)]
+    if unstarted:
+        n = len(unstarted)
+        raise NoVerdict(
+            f"{n} trial{'s' if n != 1 else ''} never started (no agent log), so the step measured too little: "
+            f"{', '.join(unstarted)}. Run them again; until then the step is void"
+        )
 
 
 def per_pass(runs: Runs, arm: str) -> float:
@@ -150,6 +184,7 @@ def main(argv: list[str]) -> int:
             for job in (args.base, args.after):
                 if not job.is_dir():
                     raise ValueError(f"{job} is not a folder")
+            check_tb2_started({"base": args.base, "after": args.after})
             low_named, unpriced = effort_rule.tb2_runs(args.base, args.after)
             runs = {u: {"base": arms.get("base", []), "after": arms.get("low", [])} for u, arms in low_named.items()}
             unpriced = [u.replace("low ", "after ", 1) for u in unpriced]

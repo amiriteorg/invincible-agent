@@ -295,6 +295,11 @@ Merge the fix only if both hold:
 **Fixed before any run.** This rule, `bench/plans/quality_rule.py` with its constants, was fixed in #140 on 10 Dec
 2026, before any of these runs.
 
+**Changed on 12 Dec 2026, after the round: a trial that never started voids the step.**
+- **The new rule:** a TB2 trial whose agent never started (no agent log: its container or the agent's setup failed) measured nothing. `quality_rule.py tb2` gives no verdict (exit 3) and names those trials, which are run again.
+- **Before,** such a trial counted as failed and free. In cleanup-wording's step 2, 33 of the 84 trials timed out in agent setup: base ran 25 of 42 and passed 25, after ran 26 and passed 24. The verdict counted all 84.
+- **Unchanged:** a trial whose agent started and then failed still counts as failed. The constants and the bootstrap are as fixed in #140.
+
 **Tests:** `bench/tests/test_dev14_ab.py`, for the script; `bench/tests/test_quality_rule.py`, for the rule.
 
 ### The container's limits: `container-limits`
