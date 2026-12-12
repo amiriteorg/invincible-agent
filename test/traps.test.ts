@@ -93,6 +93,15 @@ describe("the traps", () => {
     for (const t of traps) assert.ok(t.timeoutS > 0 && t.maxTurns > 0 && t.measures.length && t.task.trim(), t.name);
   });
 
+  it("leave the done-gate room: IA skips it with under 2 minutes left, so each trap gives a minute more, unless its turn budget is the point", () => {
+    // 12 Dec 2026: the seven traps at 120 s never reached the gate in any run, so a change to its wording couldn't show
+    // in them. A trap whose turn budget is too short for the gate (turn-budget, by design) is the exception.
+    for (const t of traps) {
+      if (t.maxTurns < 6) continue;
+      assert.ok(t.timeoutS >= 180, `${t.name}: ${t.timeoutS} s leaves the gate no room`);
+    }
+  });
+
   for (const trap of traps) {
     it(`${trap.name}: unsolved, its check fails; solved, it passes`, () => {
       const work = tempDir("trap-work-");

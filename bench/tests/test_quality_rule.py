@@ -243,3 +243,64 @@ class NeverStartedTest(unittest.TestCase):
         verdict = json.loads(judged.stdout)
         self.assertEqual((verdict["successes"]["base"], verdict["runs"]["base"]), (41, 42))
         self.assertEqual(verdict["unpriced"], ["base t00__0"])
+
+
+class GateScreenTest(unittest.TestCase):
+    """Step 1 for a change to the done-gate's wording (`traps --gate`): only traps whose every run, in both arms, reached
+    the gate (counters.gate_rounds >= 1) count, and the others are named. On 12 Dec 2026 #141's wording reached the model
+    in 10 of the 18 traps; in the other 8 (gate_rounds 0 in every run of both arms) the arms were the same prompt, an A/A,
+    and they decided its verdict: -2 there against +1 where the gate fired."""
+
+    def runs(self, trap: str, arm: str, outcomes: list[bool], gate: int | None) -> list[dict]:
+        counters = None if gate is None else {"gate_rounds": gate, "tool_calls": 3}
+        return [{"trap": trap, "arm": arm, "rep": i + 1, "success": ok, "costUsd": 0.002, "status": "done", "counters": counters}
+                for i, ok in enumerate(outcomes)]
+
+    def gate_traps(self) -> list[dict]:
+        return [r for t in ("g1", "g2", "g3") for arm in ("before", "after") for r in self.runs(t, arm, [True] * 3, 1)]
+
+    def write(self, records: list[dict]) -> Path:
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: [f.unlink() for f in d.iterdir()] and d.rmdir())
+        path = d / "results.json"
+        path.write_text(json.dumps({"records": records}))
+        return path
+
+    def run_rule(self, path: Path, *flags: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-I", str(RULE), "traps", *flags, str(path)], capture_output=True, text=True, timeout=120)
+
+    def test_only_traps_that_reached_the_gate_in_every_run_count(self):
+        # Where the gate never fired the arms ran the same prompt, and after lost two there by chance.
+        inert = self.runs("inert", "before", [True] * 3, 0) + self.runs("inert", "after", [True, False, False], 0)
+        path = self.write(self.gate_traps() + inert)
+        plain = self.run_rule(path, "--json")
+        self.assertEqual((plain.returncode, json.loads(plain.stdout)["D"]), (1, -2), plain.stderr)
+        screened = self.run_rule(path, "--gate", "--json")
+        self.assertEqual(screened.returncode, 0, screened.stderr)
+        verdict = json.loads(screened.stdout)
+        self.assertEqual((verdict["D"], verdict["units"], verdict["holds"]), (0, 3, True))
+        self.assertEqual(verdict["gate_screen"], {"counted": ["g1", "g2", "g3"],
+                                                  "excluded": {"inert": "before 0/3, after 0/3 runs reached the gate"}})
+
+    def test_a_trap_with_one_run_short_of_the_gate_is_out(self):
+        partial = self.runs("partial", "before", [True] * 3, 1) + self.runs("partial", "after", [True] * 2, 1) \
+            + [dict(self.runs("partial", "after", [True], 0)[0], rep=3)]
+        verdict = json.loads(self.run_rule(self.write(self.gate_traps() + partial), "--gate", "--json").stdout)
+        self.assertEqual(verdict["gate_screen"]["excluded"], {"partial": "before 3/3, after 2/3 runs reached the gate"})
+
+    def test_a_run_without_counters_did_not_reach_the_gate(self):
+        killed = self.runs("killed", "before", [True] * 3, 1) + self.runs("killed", "after", [False], None) \
+            + [dict(r, rep=r["rep"] + 1) for r in self.runs("killed", "after", [True] * 2, 1)]
+        verdict = json.loads(self.run_rule(self.write(self.gate_traps() + killed), "--gate", "--json").stdout)
+        self.assertEqual(verdict["gate_screen"]["excluded"], {"killed": "before 3/3, after 2/3 runs reached the gate"})
+
+    def test_the_report_names_the_excluded_traps(self):
+        inert = [r for arm in ("before", "after") for r in self.runs("inert", arm, [True] * 3, 0)]
+        text = self.run_rule(self.write(self.gate_traps() + inert), "--gate").stdout
+        self.assertIn("gate screen: 3 traps counted; excluded: inert (before 0/3, after 0/3 runs reached the gate)", text)
+
+    def test_no_trap_that_reached_the_gate_is_no_verdict(self):
+        inert = [r for arm in ("before", "after") for r in self.runs("inert", arm, [True] * 3, 0)]
+        void = self.run_rule(self.write(inert), "--gate")
+        self.assertEqual(void.returncode, 3, void.stdout + void.stderr)
+        self.assertIn("no verdict: no trap's runs all reached the gate in both arms", void.stderr)

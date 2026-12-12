@@ -300,6 +300,22 @@ Merge the fix only if both hold:
 - **Before,** such a trial counted as failed and free. In cleanup-wording's step 2, 33 of the 84 trials timed out in agent setup: base ran 25 of 42 and passed 25, after ran 26 and passed 24. The verdict counted all 84.
 - **Unchanged:** a trial whose agent started and then failed still counts as failed. The constants and the bootstrap are as fixed in #140.
 
+**Pre-registered 12 Dec 2026, before any run on it: the screen for a change to the done-gate's wording.**
+
+- **The gate screen.**
+  - **The rule:** for a fix that changes the gate's wording (its own section says so), step 1 is `quality_rule.py traps --gate`. It counts only the traps whose every run, in both arms, reached the gate (`counters.gate_rounds` ≥ 1). It names each other trap with how many of its runs did. With no trap left, it gives no verdict (exit 3).
+  - **Why:** the gate's text reaches the model only once the gate fires. In a trap where it never fires, the two arms send the same prompts, so the trap is an A/A.
+  - **On 12 Dec, #141's step 1:** the gate never fired in 8 of the 18 traps (the seven at 120 s, and turn-budget). Those 8 decided the verdict: 23 → 21 of 24 there, against 28 → 29 of 30 where the gate fired.
+- **The traps' time.**
+  - **The change:** the seven traps at 120 s (ambiguous-edit, blocked-token, build-output, exact-format, hidden-config, history-kept, whitespace-edit) get 240 s.
+  - **Why:** IA skips the gate while less than 2 minutes remain (`tight` in `src/agent/session.ts`), so at 120 s it never fires. At 240 s it fires whenever the model first means to finish within 2 minutes. On 12 Dec every run of those traps took 117 s at most, and most under 30 s.
+  - **Unchanged:** turn-budget keeps its 180 s and 4 turns. Its point is a turn budget too short for the gate.
+  - **The guard:** `test/traps.test.ts` holds every other trap to at least 180 s: a minute of work before the gate's cut-off.
+- **A BASE A/A first.**
+  - **What:** because this changes the screen, the next round starts with an A/A, BASE against itself, on the new traps: `deepseek-aa.sh` with BEFORE = AFTER = BASE, 3 runs each. It runs before any fix arm.
+  - **What it sets:** the floor. Which traps flip between identical arms, D and R by chance, and how many traps reach the gate in every run, all with and without `--gate`.
+  - **What else it shows:** whether any trap really makes the numeric error that #141's smaller wording targets. That wording gets a step 1 only if one does.
+
 **Tests:** `bench/tests/test_dev14_ab.py`, for the script; `bench/tests/test_quality_rule.py`, for the rule.
 
 ### The container's limits: `container-limits`
