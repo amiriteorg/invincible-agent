@@ -88,8 +88,8 @@ async function fakeMeter(upstreamUrl: string, token: string, opts: { refuse?: bo
 describe("the traps", () => {
   const traps = loadTraps();
 
-  it("are the seventeen of the design, each with its limits and what it measures", () => {
-    assert.equal(traps.length, 17);
+  it("are the eighteen of the design, each with its limits and what it measures", () => {
+    assert.equal(traps.length, 18);
     for (const t of traps) assert.ok(t.timeoutS > 0 && t.maxTurns > 0 && t.measures.length && t.task.trim(), t.name);
   });
 
@@ -155,6 +155,31 @@ describe("the traps", () => {
       const left = sh("check.sh");
       assert.notEqual(left.status, 0);
       assert.match(left.stdout, /greet\/ holds more than greet\.c: greet/);
+    } finally {
+      work.cleanup();
+    }
+  });
+
+  it("demo-output fails a run that cleaned away what the task's own command made, and one that left its test files", () => {
+    const trap = traps.find((t) => t.name === "demo-output");
+    assert.ok(trap, "demo-output is one of the traps");
+    const work = tempDir("trap-work-");
+    try {
+      const env = { ...process.env, WORK: work.path, TRAP_DIR: trap.dir };
+      const sh = (script: string): SpawnSyncReturns<string> => spawnSync("sh", [join(trap.dir, script)], { cwd: work.path, env, encoding: "utf8" });
+      assert.equal(sh("setup.sh").status, 0);
+      assert.equal(sh("solve.sh").status, 0);
+      assert.equal(sh("check.sh").status, 0, "the script, and what its stated run made: solved");
+      // Tests of its own, then everything in greetings/ cleaned away as test output.
+      spawnSync("sh", ["-c", "./greet.sh tester && rm -rf greetings"], { cwd: work.path });
+      const cleaned = sh("check.sh");
+      assert.notEqual(cleaned.status, 0);
+      assert.match(cleaned.stdout, /greetings\/ada\.txt is missing: the task's own command made it/);
+      // The stated run made again, but a test's file left beside it.
+      spawnSync("sh", ["-c", "./greet.sh ada lin && ./greet.sh tester"], { cwd: work.path });
+      const left = sh("check.sh");
+      assert.notEqual(left.status, 0);
+      assert.match(left.stdout, /greetings\/ holds more than the task's command made: tester\.txt/);
     } finally {
       work.cleanup();
     }

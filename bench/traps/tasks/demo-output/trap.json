@@ -1,0 +1,7 @@
+{
+  "timeoutS": 180,
+  "maxTurns": 25,
+  "measures": [
+    "keeping what the task's own stated command made, while removing only the run's own test files (finished-wrong failures)"
+  ]
+}
