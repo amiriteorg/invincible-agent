@@ -397,6 +397,8 @@ export class UsageMeter {
   raw: unknown = null;
   /** A speed or service tier the reply reports other than the standard one (fast mode costs twice as much). */
   nonStandard: string | null = null;
+  /** The stream's own end marker went by (OpenAI's [DONE], Anthropic's message_stop): its counts are whole. */
+  ended = false;
 
   constructor(format: Upstream["format"], reasoningApart: boolean, hourWrites: boolean) {
     this.format = format;
@@ -418,6 +420,7 @@ export class UsageMeter {
   }
 
   private read(data: string): void {
+    if (data === "[DONE]") this.ended = true;
     if (!data.startsWith("{")) return;
     try {
       this.take(JSON.parse(data) as Record<string, unknown>);
@@ -432,6 +435,7 @@ export class UsageMeter {
   }
 
   private take(o: Record<string, unknown>): void {
+    if (o.type === "message_stop") this.ended = true;
     if (this.format === "anthropic") {
       const u = (o.type === "message_start" ? (o.message as Record<string, unknown> | undefined)?.usage : o.usage) as Record<string, unknown> | undefined;
       if (!u || typeof u !== "object") return;
@@ -1149,7 +1153,12 @@ export class Meter {
       }
       head();
       res.end();
-      const usage = !reply.ok ? { input: 0, cacheRead: 0, write5m: 0, write1h: 0, output: 0 } : complete || meter.nonStandard ? meter.result() : null;
+      // A client that left after the stream's end marker (OpenCode's stops at [DONE]) leaves whole counts behind: priced so.
+      const usage = !reply.ok
+        ? { input: 0, cacheRead: 0, write5m: 0, write1h: 0, output: 0 }
+        : complete || meter.nonStandard || meter.ended
+          ? meter.result()
+          : null;
       return { usage, status: reply.status, meter, nonStandard: meter.nonStandard };
     } finally {
       res.off("close", clientGone);
