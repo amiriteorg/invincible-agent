@@ -48,6 +48,10 @@ Two benchmark modes, auto-detected from ``--splits`` (zero task names hard-coded
 If any required run is missing, duplicated, mismatched, or incomplete, the script refuses to
 conclude in either mode (verdict ``inconclusive``, exit code 1). Mismatched includes the runs of one
 harness disagreeing on harness version, agent commit, rig commit, dataset commit or model.
+Incomplete includes a trial whose agent never started (an exception, and no ``agent_execution``
+start: its container or agent setup failed), the same for every harness: Harbor stamps it finished
+with no reward, but it measured nothing of the harness. Like a trial a stop cut off, it counts once
+a part run again (joined with ``+``) completes its task.
 """
 
 from __future__ import annotations
@@ -677,8 +681,12 @@ def load_job(
         if isinstance(exc_info, dict) and exc_info:
             exc_type = str(exc_info.get("exception_type") or exc_info.get("type") or "Exception")
 
-        # Harbor records CancelledError on trials interrupted by SIGTERM (so resume re-runs them).
-        finished = bool(tres.get("finished_at")) and exc_type != "CancelledError"
+        # Harbor records CancelledError on trials interrupted by SIGTERM (so resume re-runs them). A trial whose agent
+        # never started (an exception, and no agent_execution start: its container or agent setup failed) measured
+        # nothing of its harness, though Harbor stamps it finished: like a cancelled one, it leaves its run incomplete
+        # until a part run again completes the task (from 10 Dec 2026, agent setup's apt-get hung in bookworm containers).
+        never_started = exc_type is not None and not (tres.get("agent_execution") or {}).get("started_at")
+        finished = bool(tres.get("finished_at")) and exc_type != "CancelledError" and not never_started
         if not finished:
             unfinished.append(trial_name)
 

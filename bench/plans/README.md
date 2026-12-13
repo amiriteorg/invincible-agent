@@ -124,6 +124,15 @@ saved runs).
 a740d7da4f04930fd263b3521269714d68cabc61 (#133) on 10 Dec 2026, before any effort-low run. A change after a run is a
 new rule, with its own commit and date.
 
+**Changed on 13 Dec 2026, before step 2 ran (no effort-low job existed): a trial that never started voids step 2.**
+- **The new rule:** a TB2 trial whose agent never started (no agent log: its container or the agent's setup failed)
+  measured nothing. `effort_rule.py tb2` gives no verdict (exit 3) and names those trials, which are run again. It's the
+  check `quality_rule.py tb2` has had since 12 Dec (#155).
+- **Before,** such a trial counted as failed and free, and that can decide the verdict: two of them in the low arm,
+  with every other trial passing at a lower cost, read as "doesn't hold" (D's lower bound −4). Its test has that case.
+- **Unchanged:** a trial whose agent started and then failed still counts as failed. The constants and the bootstrap
+  are as fixed in #133, and step 1's traps are read as before.
+
 **Why this lever.** IA's TB2 development runs (6–9 Dec), read from each trial's usage events (development tasks only):
 - **Reasoning is about 55% of what IA spends on deepseek-flash:** 45–52% of the dollars as output (66–70% of the
   output tokens), and 4–9% more as cache reads of it in later requests (inferred: each request's cache reads split
