@@ -404,6 +404,9 @@ The fix doesn't merge before both steps hold.
 - **The rule:** `quality_rule.py named` (#165): after less base at least +7 passes of 48, no task worse by more than 2,
   and the cost per pass at most 1.10 × the base's. A trial that never started voids it.
 - **No harm elsewhere:** dev14 at k = 3 on the same commits, by step 2's rule (D's lower bound −2 or more of 42).
+- **#142 in both arms:** the cleanup rule's new wording (#142) merged into main on 13 Dec 2026 (772b174f50), after
+  both its steps held. `BEFORE`, main on the day, has it, and so does `AFTER`, this fix merged with that commit, so
+  the arms still differ by this fix alone.
 - **Expected:** IA passed 7 of 12 on these four tasks (0.58) in those three runs. If the line stops the self-confirming check,
   +0.2 to +0.3. At 48 an arm the rule's power is 0.74–0.78 for +0.2 and 0.97–0.98 for +0.3, and a fix that changes
   nothing passes it 5–8% of the time (`named_power.py`, #165, at these tasks' rates read three ways). dev14 alone,
