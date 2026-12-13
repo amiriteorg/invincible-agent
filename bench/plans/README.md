@@ -325,6 +325,28 @@ Merge the fix only if both hold:
   - **What it sets:** the floor. Which traps flip between identical arms, D and R by chance, and how many traps reach the gate in every run, all with and without `--gate`.
   - **What else it shows:** whether any trap really makes the numeric error that #141's smaller wording targets. That wording gets a step 1 only if one does.
 
+**Added 13 Dec 2026, before any run on it: the named-task A/B, for a fix aimed at a few named tasks.**
+
+- **Why:** dev14 can't see such a fix. When at most one of its tasks is in dev14, a change of one task-run in 42 has
+  power 0.09. Named tasks are chosen because they failed, so they regress to the mean, and the rig's load drifts over
+  a night. A base-then-after run would credit both to the fix.
+- **The run:** the arms take turns, a round at a time, each round one trial of every named task in each arm, in ABBA
+  order (odd rounds base first). Only development tasks are taken; held-out ones are refused.
+
+  ```sh
+  bench/plans/dev14-ab.sh --label <label> --base-commit <sha> --after-commit <sha> \
+    --tasks <task>,<task>,... --rounds 8 [--run] [--from-round N]
+  ```
+
+  Each round's jobs are `<label>-<arm>-r<i>__…__named<n>`, with `-k 1`. The cap is the plan's per-batch cap scaled to
+  the round's trials (of 42). `--from-round` resumes a stopped plan at a round, in that round's order.
+- **The rule:** `quality_rule.py named --base <r1 job> … --after <r1 job> …`, pooled by task:
+  - **Passes:** after's less base's at least +4 (of 32: 4 tasks × 8 rounds).
+  - **No task worse by more than 2.**
+  - **Cost per pass:** at most 1.10 × the base arm's.
+  - A trial that never started, in any round, voids it, as in step 2. The bootstrap's bounds are printed, not ruled on.
+- **No harm elsewhere:** dev14 at k = 3, judged by step 2's rule.
+
 **Tests:** `bench/tests/test_dev14_ab.py`, for the script; `bench/tests/test_quality_rule.py`, for the rule.
 
 ### The container's limits: `container-limits`

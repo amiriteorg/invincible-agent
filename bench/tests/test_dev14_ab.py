@@ -153,6 +153,8 @@ class PaidRunTest(unittest.TestCase):
         shutil.copy2(PLAN, self.rig / "plans" / PLAN.name)
         shutil.copy2(BENCH / "meter.sh", self.rig / "meter.sh")
         (self.rig / "invbench").symlink_to(BENCH / "invbench")
+        (self.rig / "splits").mkdir()
+        shutil.copy2(SPLITS, self.rig / "splits" / SPLITS.name)
         self.run_calls = self.box.tmp / "run.jsonl"
         self.marker = self.box.tmp / "harbor"
         # A stand-in Harbor for a batch that runs a while: it stops at SIGTERM and says so.
@@ -265,6 +267,50 @@ class PaidRunTest(unittest.TestCase):
         self.assertEqual(read_jsonl(self.run_calls), [])
         self.assertEqual(seen, [])
         self.assertNotIn("docker run", self.box.calls())   # not even the route check
+
+    def test_a_named_task_ab_interleaves_its_arms_round_by_round_abba(self):
+        control, seen = start_control(self, (200, {"token": TOKEN}))
+        named = ["mteb-retrieve", "mteb-leaderboard"]
+        run = self.plan("--run", *COMMIT_ARGS, "--tasks", ",".join(named), "--rounds", "3", control=control)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        rjob = lambda arm, r: f"{LABEL}-{arm}-r{r}__invincible-agent__deepseek-deepseek-flash__named2"
+        order = [("base", 1), ("after", 1), ("after", 2), ("base", 2), ("base", 3), ("after", 3)]
+        args = [a for t in named for a in ("--task", t)]
+        calls = read_jsonl(self.run_calls)
+        # Each batch resolved first (every job name checked free), then the paid batches in ABBA order, one attempt each.
+        self.assertEqual([(c["argv"][3], "--dry-run" in c["argv"]) for c in calls],
+                         [(rjob(a, r), True) for a, r in order] + [(rjob(a, r), False) for a, r in order])
+        for c, (arm, r) in zip(self.paid(calls), order):
+            self.assertEqual(c["argv"], ["invincible-agent", MODEL, "--job-name", rjob(arm, r), "--agent-ref", COMMITS[arm],
+                                         "--concurrency", "4", *args, "--", "-k", "1"])
+            # Its share of $4 for 42 trials: 2 trials, $0.1905, rounded up to a cent.
+            self.assertEqual(c["env"]["INVBENCH_JOB_CAP_USD"], "0.20")
+        self.assertEqual([s[2]["run"] for s in seen if s[0] == "POST"], [rjob(a, r) for a, r in order])
+        self.assertIn("plan done", run.stderr)
+
+    def test_a_round_plan_resumes_at_a_round_in_that_rounds_order(self):
+        control, seen = start_control(self, (200, {"token": TOKEN}))
+        run = self.plan("--run", *COMMIT_ARGS, "--tasks", "mteb-retrieve", "--rounds", "3", "--from-round", "2", control=control)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        rjob = lambda arm, r: f"{LABEL}-{arm}-r{r}__invincible-agent__deepseek-deepseek-flash__named1"
+        self.assertEqual([c["argv"][3] for c in self.paid(read_jsonl(self.run_calls))],
+                         [rjob("after", 2), rjob("base", 2), rjob("base", 3), rjob("after", 3)])
+
+    def test_named_tasks_are_development_tasks_only_and_rounds_are_checked(self):
+        control, seen = start_control(self, (200, {"token": TOKEN}))
+        splits = json.loads(SPLITS.read_text(encoding="utf-8"))
+        held = splits["heldout"][0]
+        for args, said in ((["--tasks", held], f"--tasks takes development tasks only, each once: {held}"),
+                           (["--tasks", "no-such-task"], "--tasks takes development tasks only, each once: no-such-task"),
+                           (["--tasks", "mteb-retrieve,mteb-retrieve"], "(a task named twice)"),
+                           (["--rounds", "0"], "--rounds takes a whole number from 1 to 99"),
+                           (["--rounds", "2", "--from-round", "3"], "--from-round takes a round from 1 to --rounds (2)"),
+                           (["--rounds", "2", "--arm", "after"], "--arm doesn't combine with --rounds")):
+            run = self.plan(*COMMIT_ARGS, *args, control=control)
+            self.assertEqual(run.returncode, 2, args)
+            self.assertIn(said, run.stderr)
+        self.assertEqual(read_jsonl(self.run_calls), [])
+        self.assertEqual(seen, [])
 
     def test_a_signal_stops_the_running_batch_and_starts_no_later_arm(self):
         control, seen = start_control(self, (200, {"token": TOKEN}))

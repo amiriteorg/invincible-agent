@@ -6,6 +6,7 @@ by unit (a trap or a task), with effort-low's bootstrap, seed and resamples (ben
     python3 -I bench/plans/quality_rule.py traps <results.json>          # deepseek-aa.sh's: arms "before" and "after"
     python3 -I bench/plans/quality_rule.py traps --gate <results.json>   # a fix to the done-gate's wording (below)
     python3 -I bench/plans/quality_rule.py tb2 <base job> <after job>    # two Harbor job folders
+    python3 -I bench/plans/quality_rule.py named --base <job>... --after <job>...   # a named-task A/B's rounds
 
 It prints the statistics, their bootstrap bounds and the verdict, and exits 0 when the step's rule holds, 1 when it
 doesn't, 2 on bad input, and 3, no verdict, when the step measured too little to judge: a traps arm with no run that
@@ -23,6 +24,9 @@ The rule, per step (its numbers are the constants below):
   decided #141's step 1). No such trap at all is no verdict.
 - **Step 2, TB2:** D's bootstrap lower bound is at least -TB2_MARGIN (of 42), and the cost per pass, after's over
   before's, is at most TB2_COST_PER_PASS.
+- **A named-task A/B (named):** a fix aimed at a few named tasks, run in interleaved rounds (dev14-ab.sh --tasks
+  --rounds), one job folder per arm and round, pooled by task. D, after's passes less base's, is at least NAMED_GAIN; no
+  task's D is below -NAMED_TASK_LOSS; and the cost per pass is at most TB2_COST_PER_PASS. Bounds printed, not ruled on.
 - **The bootstrap:** effort_rule's: RESAMPLES resamples of the units, with replacement, a unit's two arms together,
   random.Random(SEED); the lower bound is the sorted resamples' value at index floor(QUANTILE * (n - 1)).
 
@@ -54,6 +58,8 @@ QUANTILE = effort_rule.QUANTILE    # 0.10: one-sided 90% bounds
 TRAPS_COST = 1.10                  # step 1: R at most this, and no fewer successes
 TB2_MARGIN = 2                     # step 2: D's lower bound at least -2 (of 42)
 TB2_COST_PER_PASS = 1.10           # step 2: cost per pass at most 1.10 x the base's
+NAMED_GAIN = 4                     # named: D at least +4 (of 32: 4 tasks x 8 rounds)
+NAMED_TASK_LOSS = 2                # named: no task's D below -2
 
 Runs = dict[str, dict[str, list[tuple[bool, float]]]]
 
@@ -145,6 +151,27 @@ def per_pass(runs: Runs, arm: str) -> float:
     return cost / succ if succ else float("inf")
 
 
+def named_runs(base: list[Path], after: list[Path]) -> tuple[Runs, list[str]]:
+    """The rounds' job folders, base and after paired by round, pooled by task."""
+    if len(base) != len(after):
+        raise ValueError(f"{len(base)} base job folders and {len(after)} after: each round runs both arms")
+    runs: Runs = {}
+    unpriced: list[str] = []
+    for b, a in zip(base, after):
+        one, missing = effort_rule.tb2_runs(b, a)
+        for task, arms in one.items():
+            pooled = runs.setdefault(task, {"base": [], "after": []})
+            pooled["base"] += arms.get("base", [])
+            pooled["after"] += arms.get("low", [])
+        unpriced += [u.replace("low ", f"after {a.name}/", 1).replace("base ", f"base {b.name}/", 1) for u in missing]
+    return runs, unpriced
+
+
+def task_d(runs: Runs, before: str, after: str) -> dict[str, int]:
+    """Each unit's D on its own."""
+    return {n: effort_rule.statistics({n: runs[n]}, before, after)[0] for n in sorted(runs)}
+
+
 def decide(runs: Runs, step: str, before: str, after: str, resamples: int = RESAMPLES, seed: int = SEED) -> dict[str, Any]:
     """The step's numbers and verdict."""
     names = sorted(runs)
@@ -171,6 +198,9 @@ def decide(runs: Runs, step: str, before: str, after: str, resamples: int = RESA
         cost_ok, succ_ok = r <= TRAPS_COST, d >= 0
     elif step == "tb2":
         cost_ok, succ_ok = cpp <= TB2_COST_PER_PASS, d_lower >= -TB2_MARGIN
+    elif step == "named":
+        cost_ok = cpp <= TB2_COST_PER_PASS
+        succ_ok = d >= NAMED_GAIN and all(task_d >= -NAMED_TASK_LOSS for task_d in task_d(runs, before, after).values())
     else:
         raise ValueError(f"no such step: {step}")
     return {
@@ -190,7 +220,9 @@ def decide(runs: Runs, step: str, before: str, after: str, resamples: int = RESA
         "cost_ok": cost_ok,
         "successes_ok": succ_ok,
         "holds": cost_ok and succ_ok,
+        **({"task_D": task_d(runs, before, after)} if step == "named" else {}),
     }
+
 
 
 def main(argv: list[str]) -> int:
@@ -205,6 +237,9 @@ def main(argv: list[str]) -> int:
     tb2 = sub.add_parser("tb2", parents=[common], help="step 2: the base arm's job folder and the after arm's")
     tb2.add_argument("base", type=Path)
     tb2.add_argument("after", type=Path)
+    named = sub.add_parser("named", parents=[common], help="a named-task A/B: each arm's job folders, one a round, in round order")
+    named.add_argument("--base", type=Path, nargs="+", required=True)
+    named.add_argument("--after", type=Path, nargs="+", required=True)
     args = parser.parse_args(argv)
     screen: dict[str, Any] | None = None
     try:
@@ -217,6 +252,13 @@ def main(argv: list[str]) -> int:
                 unpriced = [u for u in unpriced if u.split(" ", 1)[0] in counted]
                 screen = {"counted": counted, "excluded": excluded}
             verdict = decide(runs, "traps", "before", "after")
+        elif args.step == "named":
+            for job in (*args.base, *args.after):
+                if not job.is_dir():
+                    raise ValueError(f"{job} is not a folder")
+            check_tb2_started({f"{arm} {job.name}": job for arm, jobs in (("base", args.base), ("after", args.after)) for job in jobs})
+            runs, unpriced = named_runs(args.base, args.after)
+            verdict = decide(runs, "named", "base", "after")
         else:
             for job in (args.base, args.after):
                 if not job.is_dir():
@@ -247,6 +289,10 @@ def main(argv: list[str]) -> int:
         print(f"successes D = {v['D']:+d} (lower bound {v['D_lower']:+.0f}); cost R = {v['R']} (upper bound {v['R_upper']}); cost per pass ratio {v['cost_per_pass_ratio']}")
         if v["step"] == "traps":
             print(f"step 1: no fewer successes ({'yes' if v['successes_ok'] else 'no'}), R at most {TRAPS_COST} ({'yes' if v['cost_ok'] else 'no'})")
+        elif v["step"] == "named":
+            print("per task D: " + ", ".join(f"{t} {d:+d}" for t, d in v["task_D"].items()))
+            print(f"named: D at least +{NAMED_GAIN} ({'yes' if v['D'] >= NAMED_GAIN else 'no'}), no task below -{NAMED_TASK_LOSS} "
+                  f"({'yes' if min(v['task_D'].values()) >= -NAMED_TASK_LOSS else 'no'}), cost per pass at most {TB2_COST_PER_PASS}x ({'yes' if v['cost_ok'] else 'no'})")
         else:
             print(f"step 2: D's lower bound at least -{TB2_MARGIN} ({'yes' if v['successes_ok'] else 'no'}), cost per pass at most {TB2_COST_PER_PASS}x ({'yes' if v['cost_ok'] else 'no'})")
         print(f"bootstrap: {v['resamples']} paired resamples of the units, seed {v['seed']}, one-sided {1 - v['quantile']:.0%} bounds")
