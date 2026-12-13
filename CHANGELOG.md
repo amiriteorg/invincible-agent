@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The done-gate's checklist gains one line, for numbers computed from data the task gives: one check must compare
+  them with something the computation didn't produce (a value or range the task states, a property any correct answer
+  has, or a second method that reads the data its own way). Computing them the same way again checks nothing.
 - MCP servers the client offers over the ACP connection itself (the ACP RFD "MCP-over-ACP": `"type": "acp"` in
   `session/new`'s `mcpServers`): their tools join the session like any MCP server's, each call an `mcp/message` request
   to the client, with no MCP handshake. A client with tools of its own (an app that isn't on the agent's computer, such

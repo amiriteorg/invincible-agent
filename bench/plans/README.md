@@ -367,6 +367,53 @@ Merge the fix only if both hold:
 **Tests:** `bench/tests/test_dev14_ab.py`, for the script; `bench/tests/test_quality_rule.py`, for the rule;
 `bench/tests/test_named_power.py`, for the error rates.
 
+### The done-gate's numbers line: `gate-numbers`
+
+**The fix** (`src/agent/prompt.ts`): the done-gate's checklist gains one line. When a result is numbers computed from
+data the task gives, one check must compare them with something the computation didn't produce. Its trap,
+`route-length`, comes with it.
+
+**Its arms:**
+- **Step 1:** `BEFORE` is main's commit on the day. `AFTER` is this fix's head with that commit merged in, so the two
+  differ by the fix alone. `CHECKOUT` is a checkout at `AFTER`, so both arms run every trap there, `route-length`
+  among them.
+- **Step 2:** `bench/plans/dev14-ab.sh --label gate-numbers --base-commit <BEFORE> --after-commit <AFTER>`, on the
+  same two commits.
+- **Cost, estimated:** about $0.26 for step 1 (fix 4's A/B of 17 traps cost $0.243), and $1.2–1.3 an arm for step 2
+  (the 9 Dec arms).
+
+**Fixed before any run.** The rule is `quality_rule.py` as fixed in cc6d97693d6d377a43e7bfcb42986c1cea809515 (#140) on
+10 Dec 2026. These arms were set in #141 on 10 Dec 2026, before any run: that commit is this A/B's pre-registration.
+The fix doesn't merge before both steps hold.
+
+**Added 13 Dec 2026, before any run of it: the named-task A/B, which now decides.**
+
+- **Step 1 failed on 12 Dec 2026.** The traps went from 51 to 50 successes of 54. Where the gate never fired, 23 → 21
+  of 24; where it fired, 28 → 29 of 30. The arms send the model the same prompts until the gate fires, so the loss came
+  from traps the fix couldn't reach. That result stands and is reported with this one.
+- **Why this is a different test, not step 1 again.** The traps are synthetic and few of them make the error this line
+  targets. This A/B runs real TB2 development tasks whose results are numbers computed from given data. In three of
+  them, IA's own trials (the 6 Dec run and the two repeats) checked those numbers against its own earlier output, or
+  set aside a value the task stated, and failed: model-extraction-relu-logits, extract-elf and gcode-to-text. The
+  fourth, raman-fitting, is a fit to given data that IA passed, kept to show harm. It measures passes on those tasks,
+  with its own rule, set here before any run. Its arms take turns round by round, because tasks chosen for failing
+  regress to the mean and the rig's load drifts.
+- **The run:** `dev14-ab.sh --label gate-numbers --base-commit <BEFORE> --after-commit <AFTER> --tasks
+  model-extraction-relu-logits,extract-elf,gcode-to-text,raman-fitting --rounds 12`. That's 48 trials an arm, DeepSeek
+  Flash, the rig's TB2 overlays, with `BEFORE` and `AFTER` as above. The plan's options come with #165.
+- **The rule:** `quality_rule.py named` (#165): after less base at least +7 passes of 48, no task worse by more than 2,
+  and the cost per pass at most 1.10 × the base's. A trial that never started voids it.
+- **No harm elsewhere:** dev14 at k = 3 on the same commits, by step 2's rule (D's lower bound −2 or more of 42).
+- **#142 in both arms:** the cleanup rule's new wording (#142) merged into main on 13 Dec 2026 (772b174f50), after
+  both its steps held. `BEFORE`, main on the day, has it, and so does `AFTER`, this fix merged with that commit, so
+  the arms still differ by this fix alone.
+- **Expected:** IA passed 7 of 12 on these four tasks (0.58) in those three runs. If the line stops the self-confirming check,
+  +0.2 to +0.3. At 48 an arm the rule's power is 0.74–0.78 for +0.2 and 0.97–0.98 for +0.3, and a fix that changes
+  nothing passes it 5–8% of the time (`named_power.py`, #165, at these tasks' rates read three ways). dev14 alone,
+  with only raman-fitting of these in it, has 0.09.
+- **Cost, estimated:** about $3–3.9 for the 96 trials, and $1.2–1.3 an arm for dev14.
+- **When:** after the head-to-head, when the orchestrator schedules it. The fix doesn't merge before both hold.
+
 ### The container's limits: `container-limits`
 
 **The fix** (`src/util/cpus.ts`, `src/util/memory.ts`, `src/agent/prompt.ts`): the system prompt's CPU line counts what
