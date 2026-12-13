@@ -78,8 +78,9 @@ case $BENCHMARK in
     ORDER_FILE="$RIG_DIR/datasets/terminal-bench-2.0.order" TASK_PREFIX=""
     BLOCK_OVERLAY="$RIG_DIR/compose/benchmark-block.yaml"
     # Every TB2 run's own overlays, however it is launched (compare.sh, meter.sh, the A/B plans): the Debian
-    # archive fix. A 12 Dec 2026 A/B launched without it hung in agent setup's apt-get on 33 of its 84 trials.
-    BENCH_OVERLAYS=("$RIG_DIR/compose/debian-archive.yaml")
+    # archive fix, and apt's network settings (a stalled download dropped after 20 s and tried again, for every
+    # harness alike: from 10 Dec 2026 agent setup's apt-get hung on Debian's mirror in bookworm containers).
+    BENCH_OVERLAYS=("$RIG_DIR/compose/debian-archive.yaml" "$RIG_DIR/compose/apt-net.yaml")
     FILTER_NAME=invbench-filter FILTER_NET=invbench-filter-net FILTER_STATE=filter ;;
   swe-bench-verified)
     PIN="$RIG_DIR/datasets/swe-bench-verified.json"

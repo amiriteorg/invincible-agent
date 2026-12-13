@@ -278,6 +278,36 @@ class RunShMeterTest(unittest.TestCase):
     def test_swe_bench_takes_no_tb2_overlay(self):
         overlays = self.overlays(INVBENCH_BENCHMARK="swe-bench-verified")
         self.assertNotIn(str(BENCH / "compose" / "debian-archive.yaml"), overlays)
+        self.assertNotIn(str(BENCH / "compose" / "apt-net.yaml"), overlays)
+
+    def test_every_tb2_run_gets_the_apt_settings_whatever_the_harness(self):
+        # From 10 Dec 2026 18:00 UTC agent setup's apt-get hung on Debian's mirror in bookworm task containers (none in 168
+        # setups of 6-9 Dec; 50 of 96 on 12 Dec), for every harness: Claude Code lost 4 of 8 bookworm trials in a TB2
+        # repeat. Every TB2 task container gets the same apt settings, so a stalled connection is dropped and tried again
+        # inside agent setup's time, whichever harness runs and however the batch is launched.
+        net = str(BENCH / "compose" / "apt-net.yaml")
+        tb2 = dict(INVBENCH_BENCHMARK="terminal-bench-2.0", INVBENCH_BLOCK_BENCHMARK="1", INVBENCH_NONINTERACTIVE="1",
+                   INVBENCH_INSTALL_CACHE="1", INVBENCH_PEAK_HOLD="1")
+        self.assertEqual(self.overlays(**tb2).count(net), 1, "an A/B batch")
+        self.assertEqual(self.overlays(**tb2, INVBENCH_EXTRA_COMPOSE=net).count(net), 1, "named by the launcher too: once")
+        cc = subprocess.run(
+            [BASH, str(BENCH / "run.sh"), "claude-code", "deepseek/deepseek-flash", "--task", "regex-log", "--dry-run"],
+            env=self.box.env(INVBENCH_BENCHMARK="terminal-bench-2.0", DEEPSEEK_API_KEY="placeholder"),
+            capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(cc.returncode, 0, cc.stderr)
+        argv = self.capture()["argv"]
+        self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "--extra-docker-compose"].count(net), 1, "Claude Code")
+
+    def test_the_apt_settings(self):
+        conf = (BENCH / "compose" / "apt-net.conf").read_text()
+        for line in ('Acquire::http::Timeout "20";', 'Acquire::https::Timeout "20";', 'Acquire::Retries "3";'):
+            self.assertIn(line, conf)
+        # Mounted into task containers: it names nothing an agent could search for.
+        self.assertNotRegex(conf.lower(), r"bench|tb2|terminal|harbor|invincible|rig")
+        overlay = (BENCH / "compose" / "apt-net.yaml").read_text()
+        self.assertIn("/compose/apt-net.conf:/etc/apt/apt.conf.d/80net-retries:ro", overlay)
+        self.assertNotIn("command:", overlay, "it adds a file, and leaves the container's command alone")
 
 
 class _Control(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):

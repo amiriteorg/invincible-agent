@@ -1,0 +1,14 @@
+# Compose overlay for every Terminal-Bench 2.0 task container: apt's network settings, the same for every harness.
+# From 10 Dec 2026 18:00 UTC, agent setup's apt-get hung on Debian's mirror (deb.debian.org) in bookworm task containers,
+# now and then and for every harness, while the host's own requests to the mirror were fine. Harbor stops a setup after
+# 360 s, and the trial is lost (none of 168 such setups hung on 6-9 Dec; 50 of 96 did on 12 Dec). apt's defaults let a
+# stalled connection hold for 120 s before it retries, so a few stalls outlast agent setup. With compose/apt-net.conf, a
+# stall is dropped after 20 s and the download tried again, up to 3 more times. The settings hold for every apt in the
+# container, the agent's own included, and for every harness alike.
+# The file is mounted read-only; the container's command is left as it is. It names nothing an agent could search for.
+# Added by bench/run.sh to every TB2 run, however it is launched. A rig checkout without these files (a pinned commit)
+# gets the same with INVBENCH_EXTRA_COMPOSE and a copy of this overlay whose path to apt-net.conf is absolute.
+services:
+  main:
+    volumes:
+      - ${INVBENCH_RIG_DIR:?run through bench/run.sh}/compose/apt-net.conf:/etc/apt/apt.conf.d/80net-retries:ro

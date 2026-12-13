@@ -271,6 +271,8 @@ INVBENCH_AGENT_REF=<sha> INVBENCH_EXTRA_COMPOSE=bench/compose/debian-archive.yam
 ```
 
 **Since 12 Dec 2026, bench/run.sh adds the Debian archive fix (`compose/debian-archive.yaml`) to every TB2 run itself,** however the run is launched: compare.sh, meter.sh or the A/B plans. The `INVBENCH_EXTRA_COMPOSE` above, as those runs were launched, is no longer needed. Named again, the overlay still goes to Harbor once.
+
+**Since 13 Dec 2026, every TB2 task container also gets apt's network settings (`compose/apt-net.yaml`),** for every harness alike: a stalled download is dropped after 20 s and tried again, up to 3 more times (`compose/apt-net.conf`, mounted read-only at `/etc/apt/apt.conf.d/80net-retries`). From 10 Dec 18:00 UTC, agent setup's apt-get hung on Debian's mirror in bookworm task containers while the host's requests were fine, and Harbor stops a setup after 360 s. bench/run.sh adds it as it adds the archive fix. A rig checkout without it (a pinned commit) gets the same from `INVBENCH_EXTRA_COMPOSE` and a copy of the overlay whose path to the `.conf` is absolute.
 - **Why:** an A/B launched without it hung in agent setup's `apt-get` on 33 of its 84 trials. The TB2 runs, which had it, had no such hang.
 - **The test:** `test_meter_scripts.py` checks that an A/B batch and a TB2 comparison batch pass Harbor the same overlays.
 
