@@ -58,7 +58,7 @@ QUANTILE = effort_rule.QUANTILE    # 0.10: one-sided 90% bounds
 TRAPS_COST = 1.10                  # step 1: R at most this, and no fewer successes
 TB2_MARGIN = 2                     # step 2: D's lower bound at least -2 (of 42)
 TB2_COST_PER_PASS = 1.10           # step 2: cost per pass at most 1.10 x the base's
-NAMED_GAIN = 4                     # named: D at least +4 (of 32: 4 tasks x 8 rounds)
+NAMED_GAIN = 7                     # named: D at least +7 (of 48: 4 tasks x 12 rounds; named_power.py)
 NAMED_TASK_LOSS = 2                # named: no task's D below -2
 
 Runs = dict[str, dict[str, list[tuple[bool, float]]]]

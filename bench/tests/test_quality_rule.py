@@ -34,7 +34,7 @@ class ConstantsTest(unittest.TestCase):
         # Changing any of these changes the rule after the fact: bench/plans/README.md holds them, set before any run.
         self.assertEqual((rule.SEED, rule.RESAMPLES, rule.QUANTILE), (20261210, 10_000, 0.10))
         self.assertEqual((rule.TRAPS_COST, rule.TB2_MARGIN, rule.TB2_COST_PER_PASS), (1.10, 2, 1.10))
-        self.assertEqual((rule.NAMED_GAIN, rule.NAMED_TASK_LOSS), (4, 2))
+        self.assertEqual((rule.NAMED_GAIN, rule.NAMED_TASK_LOSS), (7, 2))
 
 
 class DecideTest(unittest.TestCase):
@@ -141,7 +141,7 @@ class ReadTest(unittest.TestCase):
 
 
 class NamedTest(unittest.TestCase):
-    """A named-task A/B: 4 tasks, one trial a task in each arm's job of each of 8 rounds, pooled by task."""
+    """A named-task A/B: 4 tasks, one trial a task in each arm's job of each of 12 rounds, pooled by task."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -157,10 +157,10 @@ class NamedTest(unittest.TestCase):
         (d / "agent" / "invincible-agent.jsonl").write_text(json.dumps({"type": "final", "cost_usd": cost}) + "\n")
 
     def rounds(self, base: dict[str, int], after: dict[str, int], cost: dict[str, float] | None = None) -> list[str]:
-        """Each task passes its first n of 8 rounds in each arm; returns the command's job arguments."""
+        """Each task passes its first n of 12 rounds in each arm; returns the command's job arguments."""
         args: dict[str, list[str]] = {"base": [], "after": []}
         for arm, passes in (("base", base), ("after", after)):
-            for r in range(1, 9):
+            for r in range(1, 13):
                 job = f"fix-{arm}-r{r}"
                 for task, n in passes.items():
                     self.trial(job, f"{task}__{arm}{r}", 1.0 if r <= n else 0.0, (cost or {}).get(arm, 0.03))
@@ -177,30 +177,30 @@ class NamedTest(unittest.TestCase):
         self.assertEqual(out.returncode, 0 if v["holds"] else 1)
         return v
 
-    def test_four_more_passes_of_32_hold(self):
-        v = self.verdict(self.rounds({"a": 4, "b": 4, "c": 4, "d": 4}, {"a": 6, "b": 6, "c": 4, "d": 4}))
-        self.assertEqual((v["runs"], v["successes"]), ({"base": 32, "after": 32}, {"base": 16, "after": 20}))
-        self.assertEqual((v["D"], v["task_D"], v["holds"]), (4, {"a": 2, "b": 2, "c": 0, "d": 0}, True))
+    def test_seven_more_passes_of_48_hold(self):
+        v = self.verdict(self.rounds({"a": 6, "b": 6, "c": 6, "d": 6}, {"a": 10, "b": 9, "c": 6, "d": 6}))
+        self.assertEqual((v["runs"], v["successes"]), ({"base": 48, "after": 48}, {"base": 24, "after": 31}))
+        self.assertEqual((v["D"], v["task_D"], v["holds"]), (7, {"a": 4, "b": 3, "c": 0, "d": 0}, True))
 
-    def test_three_more_dont(self):
-        v = self.verdict(self.rounds({"a": 4, "b": 4, "c": 4, "d": 4}, {"a": 7, "b": 4, "c": 4, "d": 4}))
-        self.assertEqual((v["D"], v["holds"]), (3, False))
+    def test_six_more_dont(self):
+        v = self.verdict(self.rounds({"a": 6, "b": 6, "c": 6, "d": 6}, {"a": 9, "b": 9, "c": 6, "d": 6}))
+        self.assertEqual((v["D"], v["holds"]), (6, False))
 
     def test_a_task_three_worse_stops_it_whatever_the_total(self):
-        v = self.verdict(self.rounds({"a": 2, "b": 2, "c": 2, "d": 6}, {"a": 6, "b": 6, "c": 2, "d": 3}))
-        self.assertEqual((v["D"], v["task_D"]["d"], v["holds"]), (5, -3, False))
+        v = self.verdict(self.rounds({"a": 3, "b": 3, "c": 3, "d": 9}, {"a": 9, "b": 8, "c": 3, "d": 6}))
+        self.assertEqual((v["D"], v["task_D"]["d"], v["holds"]), (8, -3, False))
 
     def test_a_task_two_worse_is_allowed(self):
-        v = self.verdict(self.rounds({"a": 2, "b": 2, "c": 2, "d": 6}, {"a": 5, "b": 5, "c": 2, "d": 4}))
-        self.assertEqual((v["D"], v["task_D"]["d"], v["holds"]), (4, -2, True))
+        v = self.verdict(self.rounds({"a": 3, "b": 3, "c": 3, "d": 9}, {"a": 8, "b": 8, "c": 3, "d": 7}))
+        self.assertEqual((v["D"], v["task_D"]["d"], v["holds"]), (8, -2, True))
 
     def test_dearer_passes_stop_it(self):
-        # 20 passes for 32 x $0.045 against 16 for 32 x $0.03: 1.2 times the cost per pass.
-        v = self.verdict(self.rounds({"a": 4, "b": 4, "c": 4, "d": 4}, {"a": 6, "b": 6, "c": 4, "d": 4}, {"after": 0.045}))
-        self.assertEqual((v["D"], v["cost_per_pass_ratio"], v["cost_ok"], v["holds"]), (4, 1.2, False, False))
+        # 31 passes for 48 x $0.045 against 24 for 48 x $0.03: 1.5 x 24/31 = 1.16 times the cost per pass.
+        v = self.verdict(self.rounds({"a": 6, "b": 6, "c": 6, "d": 6}, {"a": 10, "b": 9, "c": 6, "d": 6}, {"after": 0.045}))
+        self.assertEqual((v["D"], v["cost_per_pass_ratio"], v["cost_ok"], v["holds"]), (7, round(1.5 * 24 / 31, 4), False, False))
 
     def test_a_trial_that_never_started_in_any_round_voids_it(self):
-        jobs = self.rounds({"a": 4, "b": 4, "c": 4, "d": 4}, {"a": 6, "b": 6, "c": 4, "d": 4})
+        jobs = self.rounds({"a": 6, "b": 6, "c": 6, "d": 6}, {"a": 10, "b": 9, "c": 6, "d": 6})
         d = self.root / "fix-after-r5" / "c__lost"
         (d / "agent" / "setup").mkdir(parents=True)
         (d / "result.json").write_text(json.dumps({"verifier_result": None, "exception_info": {"exception_type": "AgentSetupTimeoutError"}}))
@@ -212,7 +212,7 @@ class NamedTest(unittest.TestCase):
         jobs = self.rounds({"a": 4}, {"a": 4})
         short = self.run_rule(jobs[:-1])
         self.assertEqual(short.returncode, 2)
-        self.assertIn("8 base job folders and 7 after", short.stderr)
+        self.assertIn("12 base job folders and 11 after", short.stderr)
 
 
 if __name__ == "__main__":
