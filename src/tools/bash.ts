@@ -137,6 +137,24 @@ const readScript: ScriptReader = (path) => {
   }
 };
 
+/**
+ * The history rule for a command a headless run would run, however it runs (bash, a terminal, a line typed into one,
+ * a check verify runs): the refusal to return, or null to go on. A command that rewrites or prunes the repository's
+ * history, by itself or by a script it runs, is refused every time when the task doesn't ask for that (12 Dec 2026:
+ * models repeated each refused command until it ran, or ran the same git commands from a script they wrote). When the
+ * task asks, it is refused once with the reason, and runs when the same command comes again, so it runs only when the
+ * model means it. Runs with someone to ask (ACP) are asked about destructive commands instead.
+ */
+export function historyCheck(command: string, cwd: string, ctx: ToolContext): string | null {
+  if (ctx.interactive !== false) return null;
+  const history = historyIn(command, cwd, ctx.root, readScript);
+  if (!history) return null;
+  if (!ctx.state.historyAsked) return historyKept(history.what);
+  if (ctx.state.historyRefused.has(command)) return null;
+  ctx.state.historyRefused.add(command);
+  return historyRefusal(history.what);
+}
+
 export function bashTools(options: BashToolOptions = {}): Tool[] {
   const defaultTimeoutS = options.defaultTimeoutS ?? 120;
   const maxTimeoutS = Math.max(defaultTimeoutS, options.maxTimeoutS ?? 3600);
@@ -258,16 +276,9 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
       // destroys what can't be got back: ACP asks first, in auto only when it reaches past the session's folder.
       const readOnly = readsOnly(command) && (ctx.allowOutside || insideRoot(command, ctx.shell.cwd, ctx.root));
       const danger = destructive(command, ctx.shell.cwd, ctx.root);
-      // The repository's history rewritten or pruned, with no one to ask: by this command, or by a script it runs. When
-      // the task doesn't ask for that, refused every time, however it comes (12 Dec 2026: models repeated each refused
-      // command until it ran, or ran the same git commands from a script they wrote). When it does, refused once with the
-      // reason, and run when the same command comes again, so it runs only when the model means it.
-      const history = ctx.interactive === false ? historyIn(command, ctx.shell.cwd, ctx.root, readScript) : null;
-      if (history && !ctx.state.historyAsked) return fail(historyKept(history.what), { errorKind: "history" });
-      if (history && !ctx.state.historyRefused.has(command)) {
-        ctx.state.historyRefused.add(command);
-        return fail(historyRefusal(history.what), { errorKind: "history" });
-      }
+      // The repository's history rewritten or pruned, with no one to ask (historyCheck).
+      const history = historyCheck(command, ctx.shell.cwd, ctx);
+      if (history) return fail(history, { errorKind: "history" });
       // A commit or a push that would send out what looks like a credential: asked about each time (ACP), refused
       // where there is no one to ask (headless). The one question about this command.
       const secrets = ctx.findSecrets ? await goingOut(command, ctx.shell.cwd, ctx.root, ctx.findSecrets, ctx.signal) : null;
@@ -484,6 +495,11 @@ export function bashTools(options: BashToolOptions = {}): Tool[] {
         const rule = blockedBy(command, ctx.blockRules ?? []);
         if (masked || rule) {
           notChecked(n, requirement, `refused: ${masked ?? blockedNote(rule!)}`);
+          continue;
+        }
+        const history = historyCheck(command, ctx.shell.cwd, ctx);
+        if (history) {
+          notChecked(n, requirement, history);
           continue;
         }
         const readOnly = readsOnly(command) && (ctx.allowOutside || insideRoot(command, ctx.shell.cwd, ctx.root));
