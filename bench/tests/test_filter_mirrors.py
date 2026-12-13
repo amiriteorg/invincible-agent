@@ -18,7 +18,8 @@ from pathlib import Path
 
 BENCH = Path(__file__).resolve().parents[1]
 MIRRORS = BENCH / "compose" / "debian-mirrors.yaml"
-DEBIAN_NAMES = {"deb.debian.org", "security.debian.org"}
+DEBIAN_NAMES = {"deb.debian.org", "security.debian.org", "debian.map.fastlydns.net"}
+CONF_MOUNT = "/etc/apt/apt.conf.d/99no-srv-records:ro"
 
 
 def _bash() -> str | None:
@@ -30,6 +31,8 @@ def _bash() -> str | None:
 
 
 BASH = _bash()
+MINIMAL = ('services:\n  main:\n    extra_hosts:\n      - "deb.debian.org:192.0.2.7"\n    volumes:\n'
+           '      - ${INVBENCH_RIG_DIR:?run through bench/run.sh}/compose/x.conf:/etc/apt/apt.conf.d/50x:ro\n')
 
 
 def overlay_hosts(path: Path) -> list[str]:
@@ -43,7 +46,7 @@ class FilterTestMirrorsTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
 
-    def run_test_filter(self, benchmark: str, rig: Path = BENCH) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    def run_test_filter(self, benchmark: str, rig: Path = BENCH) -> tuple[subprocess.CompletedProcess[str], list[str], list[str]]:
         """Run test_filter with docker stubbed: the filter is up, and `docker run` records its arguments."""
         args = self.tmp / "docker-run-args"
         script = (
@@ -56,26 +59,32 @@ class FilterTestMirrorsTest(unittest.TestCase):
             env={"PATH": "/usr/bin:/bin", "BENCH_ROOT": str(self.tmp), "INVBENCH_BENCHMARK": benchmark, "ARGS": str(args)},
         )
         argv = args.read_text(encoding="utf-8").splitlines() if args.exists() else []
-        return r, [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--add-host"]
+        return (r, [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--add-host"],
+                [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "-v"])
 
     def test_the_overlay_lists_the_two_mirrors_for_both_names(self):
         self.assertEqual(overlay_hosts(MIRRORS), ["deb.debian.org:130.89.149.21", "deb.debian.org:141.76.2.4",
-                                                  "security.debian.org:130.89.149.21", "security.debian.org:141.76.2.4"])
+                                                  "security.debian.org:130.89.149.21", "security.debian.org:141.76.2.4",
+                                                  "debian.map.fastlydns.net:130.89.149.21",
+                                                  "debian.map.fastlydns.net:141.76.2.4"])
 
     def test_the_tb2_test_container_gets_the_mirrors(self):
-        r, hosts = self.run_test_filter("terminal-bench-2.0")
+        r, hosts, mounts = self.run_test_filter("terminal-bench-2.0")
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertEqual([h for h in hosts if h.split(":")[0] in DEBIAN_NAMES], overlay_hosts(MIRRORS))
         self.assertIn("github.com:172.31.240.2", hosts)   # the filter's own hosts still go to the filter
+        # and apt there skips SRV records, as in the task containers: Debian's point at Fastly, past /etc/hosts
+        self.assertIn(f"{BENCH}/compose/apt-no-srv.conf:{CONF_MOUNT}", mounts)
 
     def test_the_swe_bench_test_container_gets_them_too(self):
         # The same image and apt step: the rig's own check container, not a task container.
-        r, hosts = self.run_test_filter("swe-bench-verified")
+        r, hosts, mounts = self.run_test_filter("swe-bench-verified")
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertEqual([h for h in hosts if h.split(":")[0] in DEBIAN_NAMES], overlay_hosts(MIRRORS))
         self.assertIn("github.com:172.31.241.2", hosts)
+        self.assertIn(f"{BENCH}/compose/apt-no-srv.conf:{CONF_MOUNT}", mounts)
 
-    def rig_copy(self, mirrors: str | None) -> Path:
+    def rig_copy(self, mirrors: str | None, conf: bool = True) -> Path:
         rig = self.tmp / "bench"
         (rig / "compose").mkdir(parents=True)
         shutil.copy2(BENCH / "filter.sh", rig / "filter.sh")
@@ -83,16 +92,26 @@ class FilterTestMirrorsTest(unittest.TestCase):
             shutil.copy2(BENCH / "compose" / f, rig / "compose" / f)
         if mirrors is not None:
             (rig / "compose" / "debian-mirrors.yaml").write_text(mirrors, encoding="utf-8")
+        if conf:
+            (rig / "compose" / "x.conf").write_text('Acquire::EnableSrvRecords "false";\n', encoding="utf-8")
         return rig
 
     def test_the_entries_come_from_the_overlay(self):
-        rig = self.rig_copy('services:\n  main:\n    extra_hosts:\n      - "deb.debian.org:192.0.2.7"\n')
-        r, hosts = self.run_test_filter("terminal-bench-2.0", rig)
+        rig = self.rig_copy(MINIMAL)
+        r, hosts, mounts = self.run_test_filter("terminal-bench-2.0", rig)
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertEqual([h for h in hosts if h.split(":")[0] in DEBIAN_NAMES], ["deb.debian.org:192.0.2.7"])
+        self.assertIn(f"{rig}/compose/x.conf:/etc/apt/apt.conf.d/50x:ro", mounts)
+
+    def test_a_missing_conf_stops_the_test(self):
+        # Docker would make a directory where a bind mount's file is missing: stop instead.
+        r, hosts, mounts = self.run_test_filter("terminal-bench-2.0", self.rig_copy(MINIMAL, conf=False))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("x.conf", r.stderr)
+        self.assertEqual(hosts, [])   # no container started
 
     def test_no_overlay_no_test(self):
-        r, hosts = self.run_test_filter("terminal-bench-2.0", self.rig_copy(None))
+        r, hosts, mounts = self.run_test_filter("terminal-bench-2.0", self.rig_copy(None))
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("debian-mirrors.yaml", r.stderr)
         self.assertEqual(hosts, [])   # no container started

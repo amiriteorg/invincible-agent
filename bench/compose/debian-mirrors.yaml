@@ -11,14 +11,20 @@
 #
 # The fix: both names resolve to ftp.nl.debian.org's address first and ftp.de.debian.org's second, in the container's
 # /etc/hosts. Both mirrors serve /debian and /debian-security for requests made to those names (checked 13 Dec 2026).
+# And apt there skips SRV records (apt-no-srv.conf, mounted read-only): it looks up _http._tcp.deb.debian.org first and
+# connects to the target, debian.map.fastlydns.net, a Fastly name, so without this the /etc/hosts entries were never
+# used (the rig's exec diagnostic, 13 Dec 2026: every hung setup's socket went to Fastly). apt's Host header is the
+# URI's host either way. The SRV target is mapped to the mirrors too, for an apt that follows SRV records anyway.
 # Only images whose apt fetches from those names (Debian's, any release) are affected; Ubuntu's archive is left alone,
 # and so is bullseye's security archive, which compose/task-init.sh moves to archive.debian.org. Nothing else changes:
-# the same packages, signed by the same keys. The mapping merges with every other overlay's hosts and sets no command
-# and mounts nothing, so it holds on any rig commit (a pinned one gets it from INVBENCH_EXTRA_COMPOSE). If a mirror's
-# address changes, `getent ahostsv4 ftp.nl.debian.org` gives the new one.
+# the same packages, signed by the same keys. The mapping merges with every other overlay's hosts, and the mount with
+# their mounts; it sets no command, so it holds on any rig commit (a pinned one gets a copy with the conf's absolute
+# path, through INVBENCH_EXTRA_COMPOSE). If a mirror's address changes, `getent ahostsv4 ftp.nl.debian.org` gives the
+# new one.
 #
-# Added by bench/run.sh to every TB2 run, however it is launched. bench/filter.sh test reads these entries for its
-# own container's apt step, at the start of every blocked run. It names nothing an agent could search for.
+# Added by bench/run.sh to every TB2 run, however it is launched. bench/filter.sh test reads these entries and the
+# mount for its own container's apt step, at the start of every blocked run. It names nothing an agent could search
+# for, and nor does the mounted file, which agents can read.
 services:
   main:
     extra_hosts:
@@ -26,3 +32,7 @@ services:
       - "deb.debian.org:141.76.2.4"           # ftp.de.debian.org
       - "security.debian.org:130.89.149.21"   # ftp.nl.debian.org
       - "security.debian.org:141.76.2.4"      # ftp.de.debian.org
+      - "debian.map.fastlydns.net:130.89.149.21"   # ftp.nl.debian.org (the SRV target of both names)
+      - "debian.map.fastlydns.net:141.76.2.4"      # ftp.de.debian.org
+    volumes:
+      - ${INVBENCH_RIG_DIR:?run through bench/run.sh}/compose/apt-no-srv.conf:/etc/apt/apt.conf.d/99no-srv-records:ro

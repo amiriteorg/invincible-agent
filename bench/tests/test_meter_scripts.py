@@ -308,15 +308,34 @@ class RunShMeterTest(unittest.TestCase):
         overlay = (BENCH / "compose" / "debian-mirrors.yaml").read_text()
         hosts = re.findall(r'^\s*-\s*"([^":]+):([0-9.]+)"', overlay, re.M)
         nl, de = "130.89.149.21", "141.76.2.4"
+        # debian.map.fastlydns.net: the target of both names' SRV records, should an apt follow them after all.
         self.assertEqual(hosts, [("deb.debian.org", nl), ("deb.debian.org", de), ("security.debian.org", nl),
-                                 ("security.debian.org", de)])
+                                 ("security.debian.org", de), ("debian.map.fastlydns.net", nl),
+                                 ("debian.map.fastlydns.net", de)])
         for ip, mirror in ((nl, "ftp.nl.debian.org"), (de, "ftp.de.debian.org")):
             self.assertRegex(overlay, rf"{re.escape(ip)}[^\n]*#\s*{re.escape(mirror)}", "each address says which mirror it is")
         service = overlay.split("services:", 1)[1]
         self.assertNotIn("ubuntu", service)
-        # Hosts only: no command, no mount, no apt settings (the probe found timeouts and retries no help on a slow path).
-        for key in ("command:", "volumes:", "environment:"):
+        # Hosts and apt's SRV setting only: no command, no environment, no apt timeouts or retries (the probe found them
+        # no help on a slow path).
+        for key in ("command:", "environment:"):
             self.assertNotIn(key, service)
+
+    def test_apt_in_task_containers_skips_srv_records(self):
+        # 13 Dec 2026, the exec diagnostic: apt looks up _http._tcp.deb.debian.org (and security's) first and connects to
+        # its target, debian.map.fastlydns.net, a Fastly name (apt 2.6.1, methods/connect.cc), so the /etc/hosts entries
+        # for deb.debian.org were never used and the setups still hung. With SRV records off, apt resolves the names
+        # themselves, through /etc/hosts; its Host header is the URI's host either way (methods/http.cc).
+        overlay = (BENCH / "compose" / "debian-mirrors.yaml").read_text()
+        volumes = re.findall(r"^\s*-\s*(.+?:/\S+)\s*$", overlay.split("volumes:", 1)[1] if "volumes:" in overlay else "", re.M)
+        self.assertEqual(volumes, ["${INVBENCH_RIG_DIR:?run through bench/run.sh}/compose/apt-no-srv.conf"
+                                   ":/etc/apt/apt.conf.d/99no-srv-records:ro"], "one mount, read-only: apt's setting")
+        conf = (BENCH / "compose" / "apt-no-srv.conf").read_text()
+        settings = [line.strip() for line in conf.splitlines() if line.strip() and not line.strip().startswith(("//", "#"))]
+        self.assertEqual(settings, ['Acquire::EnableSrvRecords "false";'])
+        # Agents can read the file in their container: it names nothing of the rig or the benchmark.
+        for word in ("bench", "tb2", "terminal", "harbor", "invincible", "rig", "task"):
+            self.assertIsNone(re.search(rf"\b{word}", conf.lower()), word)
 
 
 class _Control(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):

@@ -390,6 +390,16 @@ test_filter() {
   while read -r m; do mirrors+=(--add-host "$m"); done \
     < <(grep -oE '"[a-z0-9.-]+:[0-9.]+"' "$RIG_DIR/compose/debian-mirrors.yaml" 2>/dev/null | tr -d '"')
   (( ${#mirrors[@]} )) || die "compose/debian-mirrors.yaml gives no hosts for the test container's apt"
+  # And its apt skips SRV records, as there (the overlay's apt.conf.d mount): Debian's names have SRV records pointing
+  # at Fastly, which would skip /etc/hosts. A missing file stops the test (Docker would mount a new directory there).
+  local mounts=() v src
+  while read -r v; do
+    src=$RIG_DIR${v#*\}}
+    src=${src%%:*}
+    [[ -f $src ]] || die "compose/debian-mirrors.yaml mounts $src, which isn't there"
+    mounts+=(-v "$RIG_DIR${v#*\}}")
+  done < <(grep -oE '\$\{INVBENCH_RIG_DIR[^}]*\}/[^" ]+:/etc/apt/[^" ]+' "$RIG_DIR/compose/debian-mirrors.yaml" 2>/dev/null)
+  (( ${#mounts[@]} )) || die "compose/debian-mirrors.yaml mounts no apt setting for the test container"
   local overlay_file
   case $BENCHMARK in
     terminal-bench-2.0) checks=$TB2_CHECKS overlay_file=benchmark-block.yaml ;;
@@ -403,7 +413,7 @@ test_filter() {
     || die "compose/$overlay_file and filter.sh list different hosts"
   local out rc=0
   out=$(mktemp)
-  docker run --rm --network "$NET" "${hosts[@]}" "${mirrors[@]}" --label "$LABEL" --cpu-shares 64 \
+  docker run --rm --network "$NET" "${hosts[@]}" "${mirrors[@]}" "${mounts[@]}" --label "$LABEL" --cpu-shares 64 \
     -v "$STATE/ca.crt:/usr/local/share/ca-certificates/egress-proxy.crt:ro" \
     -v "$STATE/roots.pem:/etc/ssl/egress-roots.pem:ro" \
     -v "$RIG_DIR/compose/task-init.sh:/usr/local/sbin/task-init:ro" \
