@@ -78,10 +78,10 @@ case $BENCHMARK in
     ORDER_FILE="$RIG_DIR/datasets/terminal-bench-2.0.order" TASK_PREFIX=""
     BLOCK_OVERLAY="$RIG_DIR/compose/benchmark-block.yaml"
     # Every TB2 run's own overlays, however it is launched (compare.sh, meter.sh, the A/B plans): the Debian
-    # archive fix, and apt's network settings: Debian's packages from fast mirrors (the host's path to deb.debian.org's
-    # Fastly address gives about 16-20 KB/s, so from 10 Dec 2026 agent setup's apt-get outlasted Harbor's 360 s in Debian
-    # containers), and a stalled download dropped after 20 s and tried again; for every harness alike.
-    BENCH_OVERLAYS=("$RIG_DIR/compose/debian-archive.yaml" "$RIG_DIR/compose/apt-net.yaml")
+    # archive fix, and Debian's packages from fast mirrors (the host's path to deb.debian.org's Fastly address gives
+    # about 20-40 KB/s, so from 10 Dec 2026 agent setup's apt-get could outlast Harbor's 360 s in Debian containers);
+    # for every harness alike.
+    BENCH_OVERLAYS=("$RIG_DIR/compose/debian-archive.yaml" "$RIG_DIR/compose/debian-mirrors.yaml")
     FILTER_NAME=invbench-filter FILTER_NET=invbench-filter-net FILTER_STATE=filter ;;
   swe-bench-verified)
     PIN="$RIG_DIR/datasets/swe-bench-verified.json"

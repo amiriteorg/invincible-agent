@@ -279,14 +279,13 @@ class RunShMeterTest(unittest.TestCase):
     def test_swe_bench_takes_no_tb2_overlay(self):
         overlays = self.overlays(INVBENCH_BENCHMARK="swe-bench-verified")
         self.assertNotIn(str(BENCH / "compose" / "debian-archive.yaml"), overlays)
-        self.assertNotIn(str(BENCH / "compose" / "apt-net.yaml"), overlays)
+        self.assertNotIn(str(BENCH / "compose" / "debian-mirrors.yaml"), overlays)
 
-    def test_every_tb2_run_gets_the_apt_settings_whatever_the_harness(self):
-        # From 10 Dec 2026 18:00 UTC agent setup's apt-get hung on Debian's mirror in bookworm task containers (none in 168
-        # setups of 6-9 Dec; 50 of 96 on 12 Dec), for every harness: Claude Code lost 4 of 8 bookworm trials in a TB2
-        # repeat. Every TB2 task container gets the same apt settings, so a stalled connection is dropped and tried again
-        # inside agent setup's time, whichever harness runs and however the batch is launched.
-        net = str(BENCH / "compose" / "apt-net.yaml")
+    def test_every_tb2_run_gets_the_mirrors_whatever_the_harness(self):
+        # From 10 Dec 2026 18:00 UTC agent setup's apt-get outlasted Harbor's 360 s in Debian-based task containers (none in
+        # 168 setups of 6-9 Dec; 50 of 96 on 12 Dec), for every harness: Claude Code lost 20 trials in a TB2 repeat. Every
+        # TB2 task container gets the same mirrors, whichever harness runs and however the batch is launched.
+        net = str(BENCH / "compose" / "debian-mirrors.yaml")
         tb2 = dict(INVBENCH_BENCHMARK="terminal-bench-2.0", INVBENCH_BLOCK_BENCHMARK="1", INVBENCH_NONINTERACTIVE="1",
                    INVBENCH_INSTALL_CACHE="1", INVBENCH_PEAK_HOLD="1")
         self.assertEqual(self.overlays(**tb2).count(net), 1, "an A/B batch")
@@ -306,24 +305,18 @@ class RunShMeterTest(unittest.TestCase):
         # 360 s; ftp.nl.debian.org gave the same file in 0.06 s, ftp.de.debian.org in 0.23 s. security.debian.org is the
         # same Fastly service. Both names go to ftp.nl, then ftp.de, for every harness: only images that fetch from them
         # (Debian's, any release) are affected; Ubuntu's archive is left alone.
-        overlay = (BENCH / "compose" / "apt-net.yaml").read_text()
+        overlay = (BENCH / "compose" / "debian-mirrors.yaml").read_text()
         hosts = re.findall(r'^\s*-\s*"([^":]+):([0-9.]+)"', overlay, re.M)
         nl, de = "130.89.149.21", "141.76.2.4"
         self.assertEqual(hosts, [("deb.debian.org", nl), ("deb.debian.org", de), ("security.debian.org", nl),
                                  ("security.debian.org", de)])
         for ip, mirror in ((nl, "ftp.nl.debian.org"), (de, "ftp.de.debian.org")):
             self.assertRegex(overlay, rf"{re.escape(ip)}[^\n]*#\s*{re.escape(mirror)}", "each address says which mirror it is")
-        self.assertNotIn("ubuntu", overlay.split("services:", 1)[1])
-
-    def test_the_apt_settings(self):
-        conf = (BENCH / "compose" / "apt-net.conf").read_text()
-        for line in ('Acquire::http::Timeout "20";', 'Acquire::https::Timeout "20";', 'Acquire::Retries "3";'):
-            self.assertIn(line, conf)
-        # Mounted into task containers: it names nothing an agent could search for.
-        self.assertNotRegex(conf.lower(), r"bench|tb2|terminal|harbor|invincible|rig")
-        overlay = (BENCH / "compose" / "apt-net.yaml").read_text()
-        self.assertIn("/compose/apt-net.conf:/etc/apt/apt.conf.d/80net-retries:ro", overlay)
-        self.assertNotIn("command:", overlay, "it adds a file, and leaves the container's command alone")
+        service = overlay.split("services:", 1)[1]
+        self.assertNotIn("ubuntu", service)
+        # Hosts only: no command, no mount, no apt settings (the probe found timeouts and retries no help on a slow path).
+        for key in ("command:", "volumes:", "environment:"):
+            self.assertNotIn(key, service)
 
 
 class _Control(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):

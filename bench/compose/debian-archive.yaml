@@ -6,7 +6,7 @@
 # lets apt accept that archive's expired Release file. Other images are left as they are.
 # Part of every TB2 run: bench/run.sh adds it however the run is launched, so an A/B batch and a comparison batch
 # get the same overlays. (A 12 Dec 2026 A/B that lacked it hung in agent setup's apt-get on 33 of its 84 trials,
-# but not for want of it: those were bookworm images, and the TB2 runs that had it hung too. See apt-net.yaml.)
+# but not for want of it: those were bookworm images, and the TB2 runs that had it hung too. See debian-mirrors.yaml.)
 services:
   main:
     environment:

@@ -1,0 +1,27 @@
+# Compose overlay for every Terminal-Bench 2.0 task container: Debian's packages from fast mirrors, the same for every
+# harness.
+#
+# The cause (13 Dec 2026, the rig's probe): the host's path to deb.debian.org, a Fastly address, gives about 20-40 KB/s
+# (a 9 MB index file: 1.3-2.3 MB in 60 s, from the host as from containers; path MTU 1460, no MSS clamping), while other
+# Debian mirrors give the same file in well under a second (from the host: ftp.nl.debian.org 143 MB/s, ftp.de.debian.org
+# 38 MB/s). So from 10 Dec 2026 18:00 UTC agent setup's apt-get could outlast Harbor's 360 s in Debian-based task
+# containers, for every harness: none of 168 such setups hung on 6-9 Dec, 50 of 96 did on 12 Dec, and tb2-repeat-2's
+# Claude Code run lost 20 trials to it. security.debian.org is the same Fastly service. apt's timeouts and retries don't
+# help a slow path (the probe: worse, if anything), so this overlay sets none.
+#
+# The fix: both names resolve to ftp.nl.debian.org's address first and ftp.de.debian.org's second, in the container's
+# /etc/hosts. Both mirrors serve /debian and /debian-security for requests made to those names (checked 13 Dec 2026).
+# Only images whose apt fetches from those names (Debian's, any release) are affected; Ubuntu's archive is left alone,
+# and so is bullseye's security archive, which compose/task-init.sh moves to archive.debian.org. Nothing else changes:
+# the same packages, signed by the same keys. The mapping merges with every other overlay's hosts and sets no command
+# and mounts nothing, so it holds on any rig commit (a pinned one gets it from INVBENCH_EXTRA_COMPOSE). If a mirror's
+# address changes, `getent ahostsv4 ftp.nl.debian.org` gives the new one.
+#
+# Added by bench/run.sh to every TB2 run, however it is launched. It names nothing an agent could search for.
+services:
+  main:
+    extra_hosts:
+      - "deb.debian.org:130.89.149.21"        # ftp.nl.debian.org
+      - "deb.debian.org:141.76.2.4"           # ftp.de.debian.org
+      - "security.debian.org:130.89.149.21"   # ftp.nl.debian.org
+      - "security.debian.org:141.76.2.4"      # ftp.de.debian.org
