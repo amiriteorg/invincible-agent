@@ -1,15 +1,31 @@
-# Compose overlay for every Terminal-Bench 2.0 task container: apt's network settings, the same for every harness.
-# From 10 Dec 2026 18:00 UTC, agent setup's apt-get hung on Debian's mirror (deb.debian.org) in bookworm task containers,
-# now and then and for every harness, while the host's own requests to the mirror were fine. Harbor stops a setup after
-# 360 s, and the trial is lost: none of 168 such setups hung on 6-9 Dec, 50 of 96 did on 12 Dec, and tb2-repeat-2's
-# Claude Code run lost 20 trials to it. apt's defaults let a
-# stalled connection hold for 120 s before it retries, so a few stalls outlast agent setup. With compose/apt-net.conf, a
-# stall is dropped after 20 s and the download tried again, up to 3 more times. The settings hold for every apt in the
-# container, the agent's own included, and for every harness alike.
-# The file is mounted read-only; the container's command is left as it is. It names nothing an agent could search for.
-# Added by bench/run.sh to every TB2 run, however it is launched. A rig checkout without these files (a pinned commit)
-# gets the same with INVBENCH_EXTRA_COMPOSE and a copy of this overlay whose path to apt-net.conf is absolute.
+# Compose overlay for every Terminal-Bench 2.0 task container: where apt fetches Debian's packages, and how long it waits,
+# the same for every harness.
+#
+# The cause (13 Dec 2026, the rig's probe): the host's path to deb.debian.org, a Fastly address, gives about 16-20 KB/s
+# (a 9 MB index file: 1.26 MB in 60 s, from the host as from containers; path MTU 1460, no MSS clamping), while other
+# Debian mirrors give the same file in well under a second (ftp.nl.debian.org 0.06 s, ftp.de.debian.org 0.23 s). So
+# from 10 Dec 2026 18:00 UTC agent setup's apt-get outlasted Harbor's 360 s in Debian-based task containers, for every
+# harness: none of 168 such setups hung on 6-9 Dec, 50 of 96 did on 12 Dec, and tb2-repeat-2's Claude Code run lost
+# 20 trials to it. security.debian.org is the same Fastly service.
+#
+# The fix: both names resolve to ftp.nl.debian.org's address first and ftp.de.debian.org's second, in the container's
+# /etc/hosts. Both mirrors serve /debian and /debian-security for requests made to those names (checked 13 Dec 2026).
+# Only images whose apt fetches from those names (Debian's, any release) are affected; Ubuntu's archive is left alone,
+# and so is bullseye's security archive, which compose/task-init.sh moves to archive.debian.org. Nothing else changes:
+# the same packages, signed by the same keys. The mapping merges with every other overlay's hosts and sets no command,
+# so it holds on any rig commit (a pinned one gets it from INVBENCH_EXTRA_COMPOSE, with a copy of this overlay whose
+# path to apt-net.conf is absolute). If a mirror's address changes, `getent ahostsv4 ftp.nl.debian.org` gives the new one.
+#
+# And compose/apt-net.conf, mounted read-only: a connection that stalls for 20 s is dropped and the download tried
+# again, up to 3 more times.
+#
+# Added by bench/run.sh to every TB2 run, however it is launched. It names nothing an agent could search for.
 services:
   main:
+    extra_hosts:
+      - "deb.debian.org:130.89.149.21"        # ftp.nl.debian.org
+      - "deb.debian.org:141.76.2.4"           # ftp.de.debian.org
+      - "security.debian.org:130.89.149.21"   # ftp.nl.debian.org
+      - "security.debian.org:141.76.2.4"      # ftp.de.debian.org
     volumes:
       - ${INVBENCH_RIG_DIR:?run through bench/run.sh}/compose/apt-net.conf:/etc/apt/apt.conf.d/80net-retries:ro

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import socketserver
@@ -298,6 +299,21 @@ class RunShMeterTest(unittest.TestCase):
         self.assertEqual(cc.returncode, 0, cc.stderr)
         argv = self.capture()["argv"]
         self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "--extra-docker-compose"].count(net), 1, "Claude Code")
+
+    def test_debian_images_fetch_from_the_fast_mirrors(self):
+        # 13 Dec 2026, the probe: Ultra's path to deb.debian.org's Fastly address gives about 16-20 KB/s (9 MB in 60 s
+        # brought 1.26 MB, from the host as from containers), so a bookworm setup's indexes and packages outlast Harbor's
+        # 360 s; ftp.nl.debian.org gave the same file in 0.06 s, ftp.de.debian.org in 0.23 s. security.debian.org is the
+        # same Fastly service. Both names go to ftp.nl, then ftp.de, for every harness: only images that fetch from them
+        # (Debian's, any release) are affected; Ubuntu's archive is left alone.
+        overlay = (BENCH / "compose" / "apt-net.yaml").read_text()
+        hosts = re.findall(r'^\s*-\s*"([^":]+):([0-9.]+)"', overlay, re.M)
+        nl, de = "130.89.149.21", "141.76.2.4"
+        self.assertEqual(hosts, [("deb.debian.org", nl), ("deb.debian.org", de), ("security.debian.org", nl),
+                                 ("security.debian.org", de)])
+        for ip, mirror in ((nl, "ftp.nl.debian.org"), (de, "ftp.de.debian.org")):
+            self.assertRegex(overlay, rf"{re.escape(ip)}[^\n]*#\s*{re.escape(mirror)}", "each address says which mirror it is")
+        self.assertNotIn("ubuntu", overlay.split("services:", 1)[1])
 
     def test_the_apt_settings(self):
         conf = (BENCH / "compose" / "apt-net.conf").read_text()
