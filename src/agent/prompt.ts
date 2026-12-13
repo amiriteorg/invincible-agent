@@ -6,6 +6,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { cpuInfo, type CpuInfo } from "../util/cpus.ts";
+import { formatMemory, type MemoryInfo, memoryInfo } from "../util/memory.ts";
 import { formatDuration } from "../util/text.ts";
 import type { ProjectInstructions } from "./instructions.ts";
 
@@ -21,6 +22,8 @@ export interface PromptEnvironment {
   timeLimitS?: number;
   /** The CPUs commands can use (read from the system when not given). */
   cpus?: CpuInfo;
+  /** The memory commands can use (read from the system when not given). */
+  memory?: MemoryInfo;
   /** What the session's MCP servers say about using their tools (their `instructions`), by server name. */
   serverInstructions?: Record<string, string>;
   /** The project's instruction files (AGENTS.md, CLAUDE.md): with none, the prompt is as it was without them. */
@@ -52,6 +55,12 @@ export function systemPrompt(env: PromptEnvironment): string {
     usable < reported
       ? `${usable} usable (a container limit; nproc and the like report ${reported}): size parallel work (make -j, xargs -P, worker counts) to it`
       : String(reported);
+  const mem = env.memory ?? memoryInfo();
+  // The same for memory: builds and workers sized to what free shows would fill the container's limit.
+  const memory =
+    mem.usable < mem.reported
+      ? `\n- Memory: ${formatMemory(mem.usable)} usable (a container limit; free and the like report ${formatMemory(mem.reported)}): size parallel builds and workers to it`
+      : "";
   const timeLimit = env.timeLimitS ? `\n- Time limit: ${formatDuration(env.timeLimitS * 1000)} for the whole task; the run is stopped when it runs out` : "";
   const project = projectInstructions(env.instructions);
   return `You are Invincible-agent, an autonomous software engineering agent. You complete the task you are given in a real environment by calling tools: you run commands, read and change files, and check your work, until the task is done.
@@ -85,7 +94,7 @@ ${budget}
 - Working directory: ${env.cwd}
 - Platform: ${env.platform}
 - Shell: ${env.shell}
-- CPUs: ${cpus}
+- CPUs: ${cpus}${memory}
 - Date: ${env.date}${timeLimit}
 - Git repository: ${isGitRepo(env.cwd) ? "yes" : "no"}${serverNotes(env.serverInstructions)}${project}`;
 }

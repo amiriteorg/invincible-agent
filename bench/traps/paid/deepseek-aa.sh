@@ -29,7 +29,9 @@ CHECKOUT=${CHECKOUT:?CHECKOUT must name an Invincible-agent checkout (the commit
 OUT=${OUT:?OUT must name a folder for the results, one RUNNER can make (RUNNER makes it)}
 RUNNER=${RUNNER:-invbuild}
 SOCKET=${SOCKET:-/run/invmeter/control.sock}
-METER=${METER:-http://127.0.0.1:8787}
+# The proxy's traps port (install-ultra.sh's TRAPS_PORT): on Ultra the egress filter lets RUNNER reach loopback TCP
+# only on 32768-60999, so the proxy's 8787 refuses every run.
+METER=${METER:-http://127.0.0.1:38787}
 REPS=${REPS:-3}
 CONC=${CONC:-2}
 CAP=${CAP:-0.25}
@@ -85,6 +87,16 @@ fi
 runuser -u "$RUNNER" -- "$NODE" -e 'const [a, b] = process.versions.node.split(".").map(Number); if (a < 22 || (a === 22 && b < 18)) process.exit(1)' \
   || { echo "$RUNNER can't run $NODE, or it is older than 22.18" >&2; exit 1; }
 meter() { curl -s --fail-with-body --unix-socket "$SOCKET" "$@"; }
+# The runs reach the proxy as RUNNER: unless it answers RUNNER over HTTP (any status), every run fails at its first
+# request and the batch measures nothing (12 Dec 2026: 108 runs refused, $0).
+reach_meter() {
+  code=$(runuser -u "$RUNNER" -- curl -s -o /dev/null --max-time 10 -w '%{http_code}' "$METER/" 2> /dev/null) || code=000
+  case $code in
+    [1-5][0-9][0-9]) return 0 ;;
+    *) echo "$RUNNER gets no HTTP answer from the proxy at $METER: is it listening there, and can $RUNNER reach it (TRAPS_PORT, bench/meter/README.md)?" >&2; return 1 ;;
+  esac
+}
+reach_meter || exit 1
 for c in $BEFORE $AFTER; do
   runuser -u "$RUNNER" -- git -C "$CHECKOUT" cat-file -e "$c^{commit}" 2> /dev/null \
     || { echo "$CHECKOUT's repository doesn't hold $c: fetch it there as $RUNNER first" >&2; exit 1; }

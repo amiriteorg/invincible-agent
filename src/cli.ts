@@ -60,6 +60,10 @@ Run:
                              environment variable (repeatable)
   --mode <mode>              acp only: auto (default), accept-edits, ask or plan (only reading runs): which
                              actions ask the client's permission first (env INVINCIBLE_AGENT_MODE)
+  --mcp-over-acp             acp only: take MCP servers a client offers over the connection itself (the ACP RFD
+                             "MCP-over-ACP", its connect-less draft), and say so at initialize; off by default, as
+                             clients on another draft of it would lose their servers (env INVINCIBLE_AGENT_MCP_OVER_ACP,
+                             on or off)
 
   -h, --help                 this help
   -v, --version              the version
@@ -123,6 +127,7 @@ const OPTIONS = {
   json: { type: "boolean" },
   transcript: { type: "string" },
   "allow-outside": { type: "boolean" },
+  "mcp-over-acp": { type: "boolean" },
   "context-window": { type: "string" },
   "max-output-tokens": { type: "string" },
   models: { type: "string" },

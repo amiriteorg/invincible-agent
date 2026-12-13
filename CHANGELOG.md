@@ -5,6 +5,21 @@
 - The done-gate's checklist gains one line, for numbers computed from data the task gives: one check must compare
   them with something the computation didn't produce (a value or range the task states, a property any correct answer
   has, or a second method that reads the data its own way). Computing them the same way again checks nothing.
+- MCP servers the client offers over the ACP connection itself (the ACP RFD "MCP-over-ACP": `"type": "acp"` in
+  `session/new`'s `mcpServers`): their tools join the session like any MCP server's, each call an `mcp/message` request
+  to the client, with no MCP handshake. A client with tools of its own (an app that isn't on the agent's computer, such
+  as a CAD app on an iPad) can offer them without opening a port. It's off unless asked for (`--mcp-over-acp`, or
+  `INVINCIBLE_AGENT_MCP_OVER_ACP=on`), and only then does `initialize` say so with `mcpCapabilities.acp`: T3 Code
+  offers its own server that way to an agent that says it takes them, on a draft of the RFD (`mcp/connect`, then
+  `mcp/message` by `connectionId`) this connect-less binding doesn't speak, so advertising it by default would lose T3's
+  tools. A server offered over ACP without it is left out, and said so. A reply over ACP is held to the same 32 MB as a
+  stdio or HTTP server's. The ACP layer uses the SDK's unstable entry for this, as the stable schema refuses such a
+  server.
+- In a container whose CPU quota is below what `nproc` reports, the system prompt says so again (`- CPUs: 1 usable (a
+  container limit; nproc and the like report 32): …`). It had compared the quota with Node's `availableParallelism()`,
+  which applies the quota itself since libuv 1.49, so the line never showed, and runs sized their builds by `nproc`.
+- A container's memory limit below what `free` reports gets a line of its own in the system prompt (`- Memory: 2 GiB
+  usable (a container limit; free and the like report 181 GiB): …`).
 
 ## 0.3.0
 
