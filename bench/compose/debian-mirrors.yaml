@@ -17,7 +17,8 @@
 # and mounts nothing, so it holds on any rig commit (a pinned one gets it from INVBENCH_EXTRA_COMPOSE). If a mirror's
 # address changes, `getent ahostsv4 ftp.nl.debian.org` gives the new one.
 #
-# Added by bench/run.sh to every TB2 run, however it is launched. It names nothing an agent could search for.
+# Added by bench/run.sh to every TB2 run, however it is launched. bench/filter.sh test reads these entries for its
+# own container's apt step, at the start of every blocked run. It names nothing an agent could search for.
 services:
   main:
     extra_hosts:

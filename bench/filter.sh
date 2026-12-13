@@ -383,6 +383,13 @@ test_filter() {
   docker inspect "$NAME" >/dev/null 2>&1 || die "not running: bench/filter.sh up"
   local hosts=() checks
   for h in "${HOSTS[@]}"; do hosts+=(--add-host "$h:$IP"); done
+  # The container's own apt step fetches Debian's packages from the fast mirrors, as every TB2 task
+  # container does: this host's path to deb.debian.org is slow. The entries are read from
+  # compose/debian-mirrors.yaml, their one source.
+  local mirrors=() m
+  while read -r m; do mirrors+=(--add-host "$m"); done \
+    < <(grep -oE '"[a-z0-9.-]+:[0-9.]+"' "$RIG_DIR/compose/debian-mirrors.yaml" 2>/dev/null | tr -d '"')
+  (( ${#mirrors[@]} )) || die "compose/debian-mirrors.yaml gives no hosts for the test container's apt"
   local overlay_file
   case $BENCHMARK in
     terminal-bench-2.0) checks=$TB2_CHECKS overlay_file=benchmark-block.yaml ;;
@@ -396,7 +403,7 @@ test_filter() {
     || die "compose/$overlay_file and filter.sh list different hosts"
   local out rc=0
   out=$(mktemp)
-  docker run --rm --network "$NET" "${hosts[@]}" --label "$LABEL" --cpu-shares 64 \
+  docker run --rm --network "$NET" "${hosts[@]}" "${mirrors[@]}" --label "$LABEL" --cpu-shares 64 \
     -v "$STATE/ca.crt:/usr/local/share/ca-certificates/egress-proxy.crt:ro" \
     -v "$STATE/roots.pem:/etc/ssl/egress-roots.pem:ro" \
     -v "$RIG_DIR/compose/task-init.sh:/usr/local/sbin/task-init:ro" \
