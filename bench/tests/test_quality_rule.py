@@ -34,6 +34,7 @@ class ConstantsTest(unittest.TestCase):
         # Changing any of these changes the rule after the fact: bench/plans/README.md holds them, set before any run.
         self.assertEqual((rule.SEED, rule.RESAMPLES, rule.QUANTILE), (20261210, 10_000, 0.10))
         self.assertEqual((rule.TRAPS_COST, rule.TB2_MARGIN, rule.TB2_COST_PER_PASS), (1.10, 2, 1.10))
+        self.assertEqual((rule.NAMED_GAIN, rule.NAMED_TASK_LOSS), (7, 2))
 
 
 class DecideTest(unittest.TestCase):
@@ -137,6 +138,81 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(verdict["unpriced"], ["after t00__x"])
         missing = subprocess.run([*cmd, "tb2", str(self.root / "nowhere"), str(self.root / "after")], capture_output=True, text=True, timeout=120)
         self.assertEqual(missing.returncode, 2)
+
+
+class NamedTest(unittest.TestCase):
+    """A named-task A/B: 4 tasks, one trial a task in each arm's job of each of 12 rounds, pooled by task."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def trial(self, job: str, name: str, reward, cost=0.03) -> None:
+        d = self.root / job / name
+        (d / "agent").mkdir(parents=True)
+        (d / "result.json").write_text(json.dumps({"verifier_result": {"rewards": {"reward": reward}}}))
+        (d / "agent" / "invincible-agent.jsonl").write_text(json.dumps({"type": "final", "cost_usd": cost}) + "\n")
+
+    def rounds(self, base: dict[str, int], after: dict[str, int], cost: dict[str, float] | None = None) -> list[str]:
+        """Each task passes its first n of 12 rounds in each arm; returns the command's job arguments."""
+        args: dict[str, list[str]] = {"base": [], "after": []}
+        for arm, passes in (("base", base), ("after", after)):
+            for r in range(1, 13):
+                job = f"fix-{arm}-r{r}"
+                for task, n in passes.items():
+                    self.trial(job, f"{task}__{arm}{r}", 1.0 if r <= n else 0.0, (cost or {}).get(arm, 0.03))
+                args[arm].append(str(self.root / job))
+        return ["--base", *args["base"], "--after", *args["after"]]
+
+    def run_rule(self, jobs: list[str]) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-I", str(RULE), "named", *jobs, "--json"], capture_output=True, text=True, timeout=120)
+
+    def verdict(self, jobs: list[str]) -> dict:
+        out = self.run_rule(jobs)
+        self.assertIn(out.returncode, (0, 1), out.stderr)
+        v = json.loads(out.stdout)
+        self.assertEqual(out.returncode, 0 if v["holds"] else 1)
+        return v
+
+    def test_seven_more_passes_of_48_hold(self):
+        v = self.verdict(self.rounds({"a": 6, "b": 6, "c": 6, "d": 6}, {"a": 10, "b": 9, "c": 6, "d": 6}))
+        self.assertEqual((v["runs"], v["successes"]), ({"base": 48, "after": 48}, {"base": 24, "after": 31}))
+        self.assertEqual((v["D"], v["task_D"], v["holds"]), (7, {"a": 4, "b": 3, "c": 0, "d": 0}, True))
+
+    def test_six_more_dont(self):
+        v = self.verdict(self.rounds({"a": 6, "b": 6, "c": 6, "d": 6}, {"a": 9, "b": 9, "c": 6, "d": 6}))
+        self.assertEqual((v["D"], v["holds"]), (6, False))
+
+    def test_a_task_three_worse_stops_it_whatever_the_total(self):
+        v = self.verdict(self.rounds({"a": 3, "b": 3, "c": 3, "d": 9}, {"a": 9, "b": 8, "c": 3, "d": 6}))
+        self.assertEqual((v["D"], v["task_D"]["d"], v["holds"]), (8, -3, False))
+
+    def test_a_task_two_worse_is_allowed(self):
+        v = self.verdict(self.rounds({"a": 3, "b": 3, "c": 3, "d": 9}, {"a": 8, "b": 8, "c": 3, "d": 7}))
+        self.assertEqual((v["D"], v["task_D"]["d"], v["holds"]), (8, -2, True))
+
+    def test_dearer_passes_stop_it(self):
+        # 31 passes for 48 x $0.045 against 24 for 48 x $0.03: 1.5 x 24/31 = 1.16 times the cost per pass.
+        v = self.verdict(self.rounds({"a": 6, "b": 6, "c": 6, "d": 6}, {"a": 10, "b": 9, "c": 6, "d": 6}, {"after": 0.045}))
+        self.assertEqual((v["D"], v["cost_per_pass_ratio"], v["cost_ok"], v["holds"]), (7, round(1.5 * 24 / 31, 4), False, False))
+
+    def test_a_trial_that_never_started_in_any_round_voids_it(self):
+        jobs = self.rounds({"a": 6, "b": 6, "c": 6, "d": 6}, {"a": 10, "b": 9, "c": 6, "d": 6})
+        d = self.root / "fix-after-r5" / "c__lost"
+        (d / "agent" / "setup").mkdir(parents=True)
+        (d / "result.json").write_text(json.dumps({"verifier_result": None, "exception_info": {"exception_type": "AgentSetupTimeoutError"}}))
+        void = self.run_rule(jobs)
+        self.assertEqual((void.returncode, void.stdout), (3, ""))
+        self.assertIn("after fix-after-r5 c__lost (AgentSetupTimeoutError)", void.stderr)
+
+    def test_rounds_must_pair(self):
+        jobs = self.rounds({"a": 4}, {"a": 4})
+        short = self.run_rule(jobs[:-1])
+        self.assertEqual(short.returncode, 2)
+        self.assertIn("12 base job folders and 11 after", short.stderr)
 
 
 if __name__ == "__main__":
