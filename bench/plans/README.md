@@ -124,7 +124,7 @@ saved runs).
 a740d7da4f04930fd263b3521269714d68cabc61 (#133) on 10 Dec 2026, before any effort-low run. A change after a run is a
 new rule, with its own commit and date.
 
-**Changed on 13 Dec 2026, after its run: a trial that never started voids step 2.**
+**Changed on 13 Dec 2026, before step 2 ran (no effort-low job existed): a trial that never started voids step 2.**
 - **The new rule:** a TB2 trial whose agent never started (no agent log: its container or the agent's setup failed)
   measured nothing. `effort_rule.py tb2` gives no verdict (exit 3) and names those trials, which are run again. It's the
   check `quality_rule.py tb2` has had since 12 Dec (#155).
