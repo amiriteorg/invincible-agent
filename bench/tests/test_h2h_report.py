@@ -241,6 +241,44 @@ class H2HReportTest(unittest.TestCase):
             )
         return dirs
 
+    def test_a_trial_whose_agent_never_started_leaves_its_run_incomplete_until_run_again(self) -> None:
+        # From 10 Dec 2026, agent setup's apt-get hung in bookworm task containers, for every harness. Harbor stops such a
+        # setup after 360 s and stamps the trial finished, with no reward. Read as a failed task, it would lower that
+        # harness's passes for a reason outside its agent (Claude Code lost 4 of 8 bookworm trials in a TB2 repeat). Like
+        # a trial a stop cut off, it leaves its run incomplete until a part run again completes the task.
+        ia = self._build_arm(prefix="tb2-h2h", harness="invincible-agent", pass_sets=[set(ALL_TASKS[:40])] * 3,
+                             version=f"0.3.0 (git {NEW_IA_COMMIT[:12]})", agent_commit=NEW_IA_COMMIT)
+        droid = self._build_arm(prefix="tb2-repeat", harness="droid", pass_sets=[set(ALL_TASKS[:35])] * 3, version="1.28.0")
+        cc = self._build_arm(prefix="tb2-repeat", harness="claude-code", pass_sets=[set(ALL_TASKS[:35])] * 3, version="2.1.337")
+        hung = ALL_TASKS[3]
+        trial = next(cc[1].glob(f"{hung}__*"))
+        res = json.loads((trial / "result.json").read_text(encoding="utf-8"))
+        res.update(agent_execution=None, verifier_result=None, exception_info={"exception_type": "AgentSetupTimeoutError"})
+        (trial / "result.json").write_text(json.dumps(res), encoding="utf-8")
+
+        def report(cc_runs: list[str]) -> tuple[int, dict]:
+            proc = run_cli("--ia", *(str(p) for p in ia), "--droid", *(str(p) for p in droid), "--claude-code", *cc_runs,
+                           "--splits", str(self.splits), "--state-dir", str(self.state), "--tasks-dir", str(self.root / "no-cache"),
+                           "--bootstrap", "500", "--json")
+            return proc.returncode, json.loads(proc.stdout or "{}")
+
+        rc, rep = report([str(p) for p in cc])
+        self.assertEqual(rc, 1, rep)
+        self.assertFalse(rep["concluded"])
+        self.assertTrue(any("claude-code" in r and "unfinished" in r for r in rep["refusal_reasons"]), rep["refusal_reasons"])
+        # Run again as a part of the same run (joined with +), the task counts, and the report concludes.
+        part = make_job(self.root, job_name="tb2-repeat-2b__claude-code__deepseek-deepseek-flash__t1", job_id="uuid-cc-2b",
+                        harness="claude-code", tasks=[hung], passing={hung}, version="2.1.337",
+                        ledger_path=self.state / "spend-tb2-repeat-2b.jsonl")
+        rc, rep = report([str(cc[0]), f"{cc[1]}+{part}", str(cc[2])])
+        self.assertEqual(rc, 0, rep.get("refusal_reasons"))
+        self.assertTrue(rep["concluded"])
+        # A trial whose agent started and then failed still counts as a failed task.
+        res.update(agent_execution={"started_at": "2026-12-14T10:01:00Z"}, exception_info={"exception_type": "AgentTimeoutError"})
+        (trial / "result.json").write_text(json.dumps(res), encoding="utf-8")
+        rc, rep = report([str(p) for p in cc])
+        self.assertEqual(rc, 0, rep.get("refusal_reasons"))
+
     def test_ia_clearly_wins_is_best(self) -> None:
         # IA passes 46/50 heldout (37/40 untouched), Droid 36/50 (29/40), CC 34/50 (27/40).
         ia_pass = set(DEV_TASKS[:5]) | set(SEL_TASKS[:9]) | set(UNT_TASKS[:37])
