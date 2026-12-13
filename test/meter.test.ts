@@ -690,6 +690,89 @@ describe("the metering proxy", () => {
     assert.equal((await first).status, 200);
   });
 
+  /** A provider that sends its whole reply, end marker included, then holds the stream open until the meter's connection goes. */
+  const holdingProvider = async (reply: string): Promise<{ url: string; close(): Promise<void> }> => {
+    const server = createServer((req, res) => {
+      req.resume();
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(reply);
+      res.on("close", () => res.end());
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const handle = {
+      url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      close: () =>
+        new Promise<void>((resolve) => {
+          server.closeAllConnections();
+          server.close(() => resolve());
+        }),
+    };
+    servers.push(handle);
+    return handle;
+  };
+  /** A client that reads until it has seen `marker`, then leaves, as OpenCode's does at [DONE]: the text it read. */
+  const readUntil = (url: string, headers: Record<string, string>, body: string, marker: string): Promise<string> =>
+    new Promise<string>((resolve, reject) => {
+      let text = "";
+      const req = request(url, { method: "POST", headers: { "content-type": "application/json", ...headers } }, (res) => {
+        res.setEncoding("utf8");
+        res.on("data", (d: string) => {
+          text += d;
+          if (text.includes(marker)) {
+            req.destroy();
+            resolve(text);
+          }
+        });
+      });
+      req.on("error", (error) => (text.includes(marker) ? resolve(text) : reject(error)));
+      req.end(body);
+    });
+  const lastRow = (stateDir: string): { usageKnown: boolean } =>
+    readFileSync(join(stateDir, "requests.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { usageKnown: boolean })
+      .at(-1)!;
+
+  // OpenCode's client closes once it has read [DONE]; DeepSeek can keep its reply open after it (keep-alive comments). The
+  // counts were relayed whole, so the request is priced by them, not charged its reservation (trial 1, 13 Dec: 31 of 105).
+  it("prices a reply whose client leaves after [DONE] by its counts, while the provider still holds the stream open", async () => {
+    const data = (o: unknown): string => `data: ${JSON.stringify(o)}\n\n`;
+    const up = await holdingProvider(
+      data({ choices: [{ index: 0, delta: { role: "assistant", content: "done" } }] }) +
+        data({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }) +
+        data({ choices: [], usage: { prompt_tokens: 1000, completion_tokens: 200 } }) +
+        "data: [DONE]\n\n",
+    );
+    const m = await startMeter("after-done", { deep: deep(up.url) });
+    const token = await open(m.socket, "after-done", 0.5);
+    const seen = await readUntil(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat(), "data: [DONE]");
+    assert.ok(seen.includes('"prompt_tokens":1000'), "the client got the counts");
+    const closed = await control(m.socket, "DELETE", `/runs/${token}`);
+    assert.equal(closed.status, 200);
+    const want = priceOf(1000, 200, PRICES["deepseek-flash"]!);
+    assert.ok(Math.abs(Number(closed.json.spentUsd) - want) < 1e-12, `priced by its counts: ${String(closed.json.spentUsd)} for ${want}`);
+    assert.equal(lastRow(m.config.stateDir).usageKnown, true);
+  });
+
+  it("prices an Anthropic-style reply whose client leaves after message_stop by its counts", async () => {
+    const event = (type: string, o: Record<string, unknown>): string => `event: ${type}\ndata: ${JSON.stringify({ type, ...o })}\n\n`;
+    const up = await holdingProvider(
+      event("message_start", { message: { usage: { input_tokens: 1000, output_tokens: 1 } } }) +
+        event("message_delta", { delta: { stop_reason: "end_turn" }, usage: { output_tokens: 200 } }) +
+        event("message_stop", {}),
+    );
+    const m = await startMeter("after-stop", { anth: anthUp(up.url) });
+    const token = await open(m.socket, "after-stop", 0.5);
+    const body = JSON.stringify({ model: "claude-haiku-5-5", max_tokens: 1000, stream: true, messages: [{ role: "user", content: "hi" }] });
+    await readUntil(`${m.base}/anth/v1/messages`, { "x-api-key": token, "anthropic-version": "2023-06-01" }, body, "message_stop");
+    const closed = await control(m.socket, "DELETE", `/runs/${token}`);
+    assert.equal(closed.status, 200);
+    const want = priceOf(1000, 200, PRICES["claude-haiku-5-5"]!);
+    assert.ok(Math.abs(Number(closed.json.spentUsd) - want) < 1e-12, `priced by its counts: ${String(closed.json.spentUsd)} for ${want}`);
+    assert.equal(lastRow(m.config.stateDir).usageKnown, true);
+  });
+
   it("N1: a client that stops reading holds its slot no longer than the deadline, and its run still closes", async () => {
     const stream = await endless();
     const up = await fake("openai", turns(3));
