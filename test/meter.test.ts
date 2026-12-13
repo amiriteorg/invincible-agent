@@ -31,7 +31,7 @@ import { createServer, request, type ClientRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { CLIENTS, Meter, startAndNotify, worstCaseUsd, type MeterConfig, type Upstream } from "../bench/meter/proxy.ts";
+import { CLIENTS, Meter, startAndNotify, systemdNotify, worstCaseUsd, type MeterConfig, type Upstream } from "../bench/meter/proxy.ts";
 import type { Price } from "../src/providers/models.ts";
 import { startFakeModel, type FakeModel, type FakeTurn, type Script } from "./helpers/fake-model.ts";
 import { ROOT, shortTempDir, tempDir } from "./helpers/run.ts";
@@ -820,6 +820,33 @@ describe("the metering proxy", () => {
     const none: string[][] = [];
     await startAndNotify(quiet, {}, (args) => none.push(args));
     assert.deepEqual(none, [], "not run under systemd: no notice");
+  });
+
+  it("says on stderr, once, when systemd-notify can't be run or fails, and the meter still runs", async () => {
+    // Without the line, a start that then times out says nothing in the journal about why.
+    const cases = [
+      { name: "missing", command: join(dir.path, "no-such-systemd-notify"), said: "status none, error ENOENT" },
+      { name: "failing", command: "false", said: "status 1, error none" },
+    ];
+    for (const { name, command, said } of cases) {
+      const config: MeterConfig = {
+        listen: ["127.0.0.1:0"],
+        control: join(dir.path, `${name}.sock`),
+        stateDir: join(dir.path, `${name}-state`),
+        dayCapUsd: 1,
+        upstreams: {},
+        prices: PRICES,
+      };
+      const meter = new Meter(config);
+      meters.push(meter);
+      const lines: string[] = [];
+      await startAndNotify(meter, { NOTIFY_SOCKET: "/run/systemd/notify" }, (args) => systemdNotify(args, command, (line) => lines.push(line)));
+      assert.deepEqual(lines, [`meter: systemd-notify --ready --pid=${process.pid} failed (${said}): systemd won't see the meter as started\n`]);
+      assert.equal((await control(config.control, "GET", "/status")).status, 200, `${name}: the meter still runs`);
+    }
+    const quiet: string[] = [];
+    systemdNotify(["--ready"], "true", (line) => quiet.push(line));
+    assert.deepEqual(quiet, [], "a notice that went through says nothing");
   });
 
   it("installs invmeter as a notify unit, so systemctl start and restart return once it answers", () => {

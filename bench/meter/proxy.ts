@@ -1262,6 +1262,14 @@ export class Meter {
   }
 }
 
+/** Runs systemd-notify; if it can't run or fails, one stderr line says so, so a start that times out says why. */
+export function systemdNotify(args: string[], command = "systemd-notify", log: (line: string) => void = (line) => void process.stderr.write(line)): void {
+  const r = spawnSync(command, args, { stdio: "ignore" });
+  if (r.status === 0 && !r.error) return;
+  const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
+  log(`meter: systemd-notify ${args.join(" ")} failed (status ${r.status ?? "none"}, error ${code ?? "none"}): systemd won't see the meter as started\n`);
+}
+
 /**
  * Starts the meter, then tells systemd it is ready (Type=notify) once every listener and the control socket answer:
  * systemctl start and restart return only then. `systemd-notify` runs as a child, so the unit has NotifyAccess=all; its
@@ -1270,7 +1278,7 @@ export class Meter {
 export async function startAndNotify(
   meter: Meter,
   env: NodeJS.ProcessEnv = process.env,
-  notify: (args: string[]) => void = (args) => void spawnSync("systemd-notify", args, { stdio: "ignore" }),
+  notify: (args: string[]) => void = systemdNotify,
 ): Promise<{ addresses: string[] }> {
   const started = await meter.start();
   if (env.NOTIFY_SOCKET) notify(["--ready", `--pid=${process.pid}`]);
