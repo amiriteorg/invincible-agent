@@ -44,6 +44,7 @@ for t in tasks:
                                                      "agent_info": {"version": os.environ.get("FAKE_VERSION", "2.1.337")}}))
 rec = json.loads(Path(os.environ["FAKE_RECORD"]).read_text())
 rec["rig_commit"] = os.environ.get("FAKE_RIG_COMMIT", rec["rig_commit"])
+rec["extra_compose"] = [] if os.environ.get("FAKE_DROP_EXTRA") else [p for p in os.environ.get("INVBENCH_EXTRA_COMPOSE", "").split(":") if p]
 job.joinpath("invbench-run.json").write_text(json.dumps(rec))
 EOF
 """
@@ -119,7 +120,9 @@ class RerunTest(unittest.TestCase):
         self.assertEqual(p["command"][:4], [str(rig / "bench" / "run.sh"), "claude-code", "deepseek/deepseek-flash", "--job-name"])
         cmd = p["command"]
         self.assertEqual([cmd[i + 1] for i, a in enumerate(cmd) if a == "--task"], ["b-task", "c-task"])
-        self.assertEqual(cmd[cmd.index("--"):], ["--", "-k", "1", "--max-retries", "2", "--retry-include", "AgentSetupTimeoutError"])
+        self.assertEqual(cmd[cmd.index("--"):], ["--", "-k", "1"], "no retries unless asked: the new runs have none")
+        retried = json.loads(self.run_tool(job, rig, "--json", "--retries", "2").stdout)["command"]
+        self.assertEqual(retried[retried.index("--"):], ["--", "-k", "1", "--max-retries", "2", "--retry-include", "AgentSetupTimeoutError"])
         self.assertEqual(cmd[cmd.index("--concurrency") + 1], "2")
         self.assertNotIn("--agent-ref", cmd)
         env = p["env"]
@@ -179,10 +182,33 @@ class RerunTest(unittest.TestCase):
         job = self.job(sha)
         extra = self.root / "apt-net.yaml"
         extra.write_text("services: {}\n")
-        p = json.loads(self.run_tool(job, rig, "--json", "--extra-overlay", str(extra), "--retries", "0", "--task", "secret-task").stdout)
+        p = json.loads(self.run_tool(job, rig, "--json", "--extra-overlay", str(extra), "--task", "secret-task").stdout)
         self.assertEqual(p["env"]["INVBENCH_EXTRA_COMPOSE"], f"{rig / 'bench' / 'compose' / 'debian-archive.yaml'}:{extra}")
+        self.assertEqual(p["extra_overlays"], [str(extra)])
         self.assertEqual(p["command"][p["command"].index("--"):], ["--", "-k", "1"])
         self.assertEqual(p["tasks"], ["b-task", "c-task", "secret-task"], "a task named on the command line, never read")
+
+    def test_the_plan_names_the_added_overlay(self):
+        rig, sha = self.rig()
+        job = self.job(sha)
+        extra = self.root / "debian-mirrors.yaml"
+        extra.write_text("services: {}\n")
+        text = self.run_tool(job, rig, "--extra-overlay", str(extra))
+        self.assertEqual(text.returncode, 0, text.stderr)
+        self.assertIn(f"added overlays: {extra}", text.stdout)
+
+    def test_a_part_whose_record_lacks_an_added_overlay_doesnt_complete_the_run(self):
+        # The mirror overlay is the fix for the setups that never started: a part that ran without it isn't the run the
+        # head-to-head's new runs are, however its trials came out.
+        rig, sha = self.rig()
+        job = self.job(sha)
+        extra = self.root / "debian-mirrors.yaml"
+        extra.write_text("services: {}\n")
+        done = self.run_tool(job, rig, "--run", "--extra-overlay", str(extra))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        bad = self.run_tool(job, rig, "--run", "--extra-overlay", str(extra), "--label-suffix", "rerun2", FAKE_DROP_EXTRA="1")
+        self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+        self.assertIn(f"the part's record doesn't list the overlay {extra}", bad.stdout)
 
     def test_what_it_refuses(self):
         rig, sha = self.rig()

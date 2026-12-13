@@ -22,17 +22,19 @@ completes the run.
   overlays that rig's bench/run.sh adds itself (the block overlay, meter.yaml, and its TB2 overlays once it has them) are
   left to it.
 - **The route:** a metered job goes through bench/meter.sh run again, with --cap. Any other job goes through bench/run.sh.
-- **Retries:** Harbor's own retry for agent setup timeouts (--max-retries, --retry-include AgentSetupTimeoutError,
-  default 2). Harbor classes that error as retryable with no valid reward, and removes the failed attempt's folder
-  before it retries, so the part keeps one trial per task. The agent's environment is the same either way. --retries 0
-  turns it off.
-- **More overlays:** --extra-overlay adds overlays, such as compose/apt-net.yaml, for every part alike.
+- **More overlays:** --extra-overlay adds overlays, such as the mirror overlay every new run has
+  (compose/debian-mirrors.yaml, or its copy for a pinned rig). The plan names them, and the check below requires the
+  part's run record to list each one.
+- **Retries:** none by default, as the new runs have none. --retries N adds Harbor's own retry for agent setup timeouts
+  (--max-retries N --retry-include AgentSetupTimeoutError). Harbor classes that error as retryable with no valid reward,
+  and removes the failed attempt's folder before it retries, so the part keeps one trial per task. A retry can't beat a
+  slow mirror path; the mirror overlay does.
 
 The part's job is <label>-<suffix>__<harness>__<model>__named<N>, beside the job. Without --run, this prints the plan
 (--json: as JSON) and runs nothing.
 
-With --run, it runs the plan, then checks the part: every task's agent started, and the part's rig commit, agent commit
-and harness version are the job's. It prints the job and the part joined with '+', as bench/h2h_report.py takes a
+With --run, it runs the plan, then checks the part: every task's agent started; the part's rig commit, agent commit
+and harness version are the job's; and its run record lists every overlay --extra-overlay added. It prints the job and the part joined with '+', as bench/h2h_report.py takes a
 resumed run.
 
 It refuses a job whose name says held-out, SWE-bench or team, without opening it. Exit codes: 0 (planned, or run and
@@ -142,10 +144,12 @@ def plan(args: argparse.Namespace) -> dict:
         if not mapped.is_file():
             raise Refused(f"the job's overlay {path} isn't here ({mapped})")
         overlays.append(str(mapped))
+    added = []
     for extra in args.extra_overlay:
         if not extra.is_file():
             raise Refused(f"--extra-overlay {extra}: no such file")
-        overlays.append(str(extra.resolve()))
+        added.append(str(extra.resolve()))
+    overlays += added
     if overlays:
         env["INVBENCH_EXTRA_COMPOSE"] = ":".join(overlays)
     opts = ["--concurrency", str(max(1, min(int(rec.get("concurrency") or 4), len(tasks) or 1)))]
@@ -165,7 +169,8 @@ def plan(args: argparse.Namespace) -> dict:
         command = [str(rig / "bench" / "run.sh"), harness, model, "--job-name", job_name, *opts]
     part = job.parent / job_name
     return {"job": str(job), "tasks": tasks, "job_name": job_name, "part": str(part), "env": env, "command": command,
-            "join": f"{job}+{part}", "rig_commit": rig_commit, "agent_source_commit": agent_commit, "versions": sorted(versions(job))}
+            "join": f"{job}+{part}", "rig_commit": rig_commit, "agent_source_commit": agent_commit, "versions": sorted(versions(job)),
+            "extra_overlays": added}
 
 
 def check(p: dict) -> list[str]:
@@ -184,6 +189,8 @@ def check(p: dict) -> list[str]:
         problems.append(f"the part's agent commit {rec.get('agent_source_commit')} isn't the job's {p['agent_source_commit']}")
     if p["versions"] and not versions(part) <= set(p["versions"]):
         problems.append(f"the part's harness version {sorted(versions(part))} isn't the job's {p['versions']}")
+    recorded = {os.path.realpath(str(x)) for x in rec.get("extra_compose") or []} | {str(x) for x in rec.get("extra_compose") or []}
+    problems += [f"the part's record doesn't list the overlay {o}" for o in p["extra_overlays"] if o not in recorded]
     return problems
 
 
@@ -194,7 +201,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--splits", type=Path, required=True, help="bench/splits/tb2-2.0.json: only its development tasks are read")
     ap.add_argument("--task", action="append", default=[], help="a task to run again too, named, not read; repeatable")
     ap.add_argument("--label-suffix", default="rerun")
-    ap.add_argument("--retries", type=int, default=2, help="Harbor's retries for agent setup timeouts (0: none)")
+    ap.add_argument("--retries", type=int, default=0, help="Harbor's retries for agent setup timeouts (default 0: none)")
     ap.add_argument("--extra-overlay", type=Path, action="append", default=[])
     ap.add_argument("--cap", type=float, default=None, help="a metered job's part: its cap on the proxy, in USD")
     ap.add_argument("--json", action="store_true")
@@ -215,6 +222,7 @@ def main(argv: list[str]) -> int:
         print(json.dumps(p, indent=1))
         return 0
     print(f"{Path(p['job']).name}: {len(p['tasks'])} to run again: {', '.join(p['tasks'])}")
+    print(f"  added overlays: {', '.join(p['extra_overlays']) or 'none'}")
     print("  " + " ".join(f"{k}={v}" for k, v in p["env"].items()) + " " + " ".join(p["command"]))
     if not args.run:
         print(f"  then join: {p['join']}")
