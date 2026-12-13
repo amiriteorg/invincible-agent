@@ -755,6 +755,25 @@ describe("the metering proxy", () => {
     assert.equal(lastRow(m.config.stateDir).usageKnown, true);
   });
 
+  // The end marker alone proves nothing: a provider that sends no usage chunk leaves no counts, and the reservation stands.
+  it("keeps charging the reservation for a reply that ends with [DONE] but carries no counts", async () => {
+    const data = (o: unknown): string => `data: ${JSON.stringify(o)}\n\n`;
+    const up = await holdingProvider(
+      data({ choices: [{ index: 0, delta: { role: "assistant", content: "done" } }] }) +
+        data({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }) +
+        "data: [DONE]\n\n",
+    );
+    const m = await startMeter("no-usage", { deep: deep(up.url) });
+    const token = await open(m.socket, "no-usage", 0.5);
+    const body = chat();
+    await readUntil(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, body, "data: [DONE]");
+    const closed = await control(m.socket, "DELETE", `/runs/${token}`);
+    assert.equal(closed.status, 200);
+    const want = worstCaseUsd(PRICES["deepseek-flash"]!, "openai", Buffer.byteLength(body), 1000, new Date());
+    assert.ok(Math.abs(Number(closed.json.spentUsd) - want) < 1e-12, `charged its reservation: ${String(closed.json.spentUsd)} for ${want}`);
+    assert.equal(lastRow(m.config.stateDir).usageKnown, false);
+  });
+
   it("prices an Anthropic-style reply whose client leaves after message_stop by its counts", async () => {
     const event = (type: string, o: Record<string, unknown>): string => `event: ${type}\ndata: ${JSON.stringify({ type, ...o })}\n\n`;
     const up = await holdingProvider(
