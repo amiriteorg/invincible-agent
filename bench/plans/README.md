@@ -433,6 +433,9 @@ equivalent rebuilt by hand. If it can't be used, the final summary says why.
   rig's TB2 overlays: `dev14-ab.sh --label gate-named-tools --base-commit <BEFORE> --after-commit <AFTER> --tasks
   mteb-retrieve,mteb-leaderboard,pytorch-model-cli,pytorch-model-recovery --rounds 12` (#165). `BEFORE` is main's
   commit on the day; `AFTER` is this fix's head with that commit merged in.
+- **#142 in both arms:** the cleanup rule's new wording (#142) merged into main on 13 Dec 2026 (772b174f50), after
+  both its steps held. `BEFORE`, main on the day, has it, and so does `AFTER`, this fix merged with that commit, so
+  the arms still differ by this fix alone.
 - **The rule:** `quality_rule.py named` (#165): after less base at least +7 passes of 48, no task worse by more than 2,
   and the cost per pass at most 1.10 × the base's. A trial that never started voids it.
 - **No harm elsewhere:** dev14 at k = 3 on the same commits, by step 2's rule (D's lower bound −2 or more of 42); and the
