@@ -6,6 +6,7 @@
 import { writesMaskedSecret } from "../../util/secrets.ts";
 import { formatDuration, preview, truncateMiddle } from "../../util/text.ts";
 import { blockedBy, blockedNote, destroyedNote, destructive } from "../approval.ts";
+import { historyCheck } from "../bash.ts";
 import { fail, ok, type Tool, type ToolContext } from "../types.ts";
 import { describeInput, keyBytes, textToBytes } from "./keys.ts";
 import type { PtySession, WaitOutcome } from "./pty.ts";
@@ -134,6 +135,8 @@ export const terminalStartTool: Tool = {
     if (masked) return fail(masked);
     const rule = blockedBy(command, ctx.blockRules ?? []);
     if (rule) return fail(blockedNote(rule));
+    const history = historyCheck(command, ctx.shell.cwd, ctx);
+    if (history) return fail(history, { errorKind: "history" });
     const danger = destructive(command, ctx.shell.cwd, ctx.root);
     const allowed = await ctx.permissions.ask("command", {
       toolCallId: ctx.callId,
@@ -251,6 +254,12 @@ export const terminalSendTool: Tool = {
       for (const line of typed) {
         const rule = blockedBy(line, ctx.blockRules ?? []);
         if (rule) return fail(`${blockedNote(rule)}\n${renderTerminal(session)}`);
+      }
+      // The history rule too, line by line. A script a line runs by a relative path is looked for from the run's own
+      // folder: the terminal's isn't known here.
+      for (const line of typed) {
+        const history = historyCheck(line, ctx.shell.cwd, ctx);
+        if (history) return fail(`${history}\n${renderTerminal(session)}`, { errorKind: "history" });
       }
       // The folder a terminal's shell is in isn't known here: paths are judged from "/", so a relative one is outside.
       const dangers = typed.map((line) => destructive(line, "/", ctx.root)).filter((d) => d !== null);

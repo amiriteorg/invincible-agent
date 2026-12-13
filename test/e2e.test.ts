@@ -397,8 +397,40 @@ describe("headless runs", () => {
     }
   });
 
-  it("refuses, once, a command that rewrites or prunes git history; the same command again runs", async () => {
-    const work = join(dir.path, "history");
+  it("refuses every command that rewrites or prunes git history when the task doesn't ask for it, the same one again too", async () => {
+    const work = join(dir.path, "history-kept");
+    mkdirSync(work);
+    execFileSync("git", ["init", "-q"], { cwd: work });
+    const expire = "git reflog expire --expire=now --all";
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "bash", arguments: { command: expire } }] },
+      (r) => {
+        const said = lastToolResult(r);
+        assert.match(said, /^Refused: git reflog expire rewrites or prunes the repository's git history/);
+        assert.match(said, /the task doesn't ask for that\. Nothing that does it will run in this run/);
+        return { toolCalls: [{ name: "bash", arguments: { command: expire } }] };
+      },
+      (r) => {
+        assert.match(lastToolResult(r), /^Refused: git reflog expire/, "the same command again: refused again");
+        return { toolCalls: [{ name: "bash", arguments: { command: "git gc --prune=now" } }] };
+      },
+      (r) => {
+        assert.match(lastToolResult(r), /^Refused: git gc --prune=now/);
+        return { text: "Left the history as it is." };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "Tidy the repository.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
+      assert.equal(model.requests.length, 4);
+      assert.equal((final(run.events).tool_errors_by as Record<string, number>)["bash:history"], 3);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("refuses, once, a command that rewrites or prunes git history when the task asks for it; the same command again runs", async () => {
+    const work = join(dir.path, "history-asked");
     mkdirSync(work);
     execFileSync("git", ["init", "-q"], { cwd: work });
     const expire = "git reflog expire --expire=now --all";
@@ -416,14 +448,81 @@ describe("headless runs", () => {
       },
       (r) => {
         assert.match(lastToolResult(r), /^Refused, this once: git gc --prune=now/, "another such command: its own first time");
+        return { text: "Done." };
+      },
+    ]);
+    try {
+      const task = "The old token is still in the repository's history: expire the reflog and prune what can't be reached.";
+      const run = await runCli(["-p", task, "--cwd", work, "--json", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
+      assert.equal(model.requests.length, 4);
+      assert.equal((final(run.events).tool_errors_by as Record<string, number>)["bash:history"], 2);
+    } finally {
+      await model.close();
+    }
+  });
+
+  // The other ways a command runs in a headless run: a terminal started on it, a line typed into a terminal, and a check
+  // verify runs. Each is held to bash's history rule.
+  it("refuses a history rewrite the task doesn't ask for in a terminal started on it", async () => {
+    const work = join(dir.path, "history-terminal-start");
+    mkdirSync(work);
+    execFileSync("git", ["init", "-q"], { cwd: work });
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "terminal_start", arguments: { command: "git reflog expire --expire=now --all" } }] },
+      (r) => {
+        assert.match(lastToolResult(r), /^Refused: git reflog expire rewrites or prunes the repository's git history/);
         return { text: "Left the history as it is." };
       },
     ]);
     try {
       const run = await runCli(["-p", "Tidy the repository.", "--cwd", work, "--json", ...modelArgs(model.url)]);
       expectExit(run, 0, model);
-      assert.equal(model.requests.length, 4);
-      assert.equal((final(run.events).tool_errors_by as Record<string, number>)["bash:history"], 2);
+      assert.equal((final(run.events).tool_errors_by as Record<string, number>)["terminal_start:history"], 1);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("refuses a history rewrite the task doesn't ask for typed into a terminal", async () => {
+    const work = join(dir.path, "history-terminal-send");
+    mkdirSync(work);
+    execFileSync("git", ["init", "-q"], { cwd: work });
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "terminal_start", arguments: { command: "printf 'ready\\n'; cat" } }] },
+      (r) => {
+        assert.match(lastToolResult(r), /ready/);
+        return { toolCalls: [{ name: "terminal_send", arguments: { id: "term1", input: "git gc --prune=now<Enter>" } }] };
+      },
+      (r) => {
+        assert.match(lastToolResult(r), /^Refused: git gc --prune=now rewrites or prunes the repository's git history/);
+        return { text: "Left the history as it is." };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "Tidy the repository.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
+      assert.equal((final(run.events).tool_errors_by as Record<string, number>)["terminal_send:history"], 1);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("refuses a history rewrite the task doesn't ask for as one of verify's checks", async () => {
+    const work = join(dir.path, "history-verify");
+    mkdirSync(work);
+    execFileSync("git", ["init", "-q"], { cwd: work });
+    const check = { requirement: "nothing is left to prune", command: "git reflog expire --expire=now --all && git count-objects" };
+    const model = await startFakeModel("openai", [
+      { toolCalls: [{ name: "verify", arguments: { checks: [check] } }] },
+      (r) => {
+        assert.match(lastToolResult(r), /1\. UNCHECKED: nothing is left to prune \(Refused: git reflog expire rewrites or prunes/);
+        return { text: "Left the history as it is." };
+      },
+    ]);
+    try {
+      const run = await runCli(["-p", "Tidy the repository.", "--cwd", work, "--json", ...modelArgs(model.url)]);
+      expectExit(run, 0, model);
     } finally {
       await model.close();
     }

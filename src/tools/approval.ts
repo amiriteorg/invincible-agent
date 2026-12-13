@@ -7,7 +7,7 @@
  */
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, resolve, sep } from "node:path";
+import { basename, dirname, resolve, sep } from "node:path";
 
 /** A word as the shell reads it: its text (quotes removed), and the same with each quoted character as "_". */
 export interface ShellWord {
@@ -502,7 +502,7 @@ function under(word: ShellWord, start: ShellWord): ShellWord {
  * The command words run: assignments, reserved words and wrappers taken off, the program's folder too, git's own
  * options. `seen.xargs` is set when xargs is one of the wrappers.
  */
-function unwrap(words: readonly ShellWord[], seen?: { xargs: boolean }): ShellWord[] {
+function unwrap(words: readonly ShellWord[], seen?: { xargs: boolean; program?: string }): ShellWord[] {
   let w = [...words];
   for (let guard = 0; guard < 20 && w.length; guard++) {
     const first = w[0]!.text;
@@ -512,6 +512,7 @@ function unwrap(words: readonly ShellWord[], seen?: { xargs: boolean }): ShellWo
     }
     const name = first.slice(first.lastIndexOf("/") + 1);
     if (!Object.hasOwn(WRAPPERS, name)) {
+      if (seen) seen.program = first;
       w = [plain(name), ...w.slice(1)];
       break;
     }
@@ -546,6 +547,8 @@ export interface RunCommand {
    * with -execdir, -ok or -okdir.
    */
   dynamic: boolean;
+  /** The program as written, its folder kept (./run.sh), where `words` names it by its file name alone. */
+  program?: string;
 }
 
 /**
@@ -557,11 +560,11 @@ export function commandsIn(command: string, depth = 0): RunCommand[] {
   const line = readLine(command);
   const found: RunCommand[] = [];
   const visit = (words: readonly ShellWord[], cut: boolean): void => {
-    const seen = { xargs: false };
+    const seen: { xargs: boolean; program?: string } = { xargs: false };
     const w = unwrap(words, seen);
     if (!w.length) return;
     const dynamic = cut || seen.xargs;
-    found.push({ words: w, dynamic });
+    found.push({ words: w, dynamic, ...(seen.program !== undefined && seen.program !== w[0]!.text ? { program: seen.program } : {}) });
     if (depth >= 3) return;
     const [name, ...args] = w.map((x) => x.text);
     if (SHELLS.has(name!)) {
@@ -723,6 +726,59 @@ function findStarts(words: readonly ShellWord[]): ShellWord[] {
  * Other writes outside the folder (mv, cp, a redirection) aren't judged here.
  */
 export function destructive(command: string, cwd: string, rootPath: string): Destruction | null {
+  const all = dangersIn(command, cwd, rootPath);
+  return all.find((d) => d.beyond) ?? all[0] ?? null;
+}
+
+/** Reads a script file a command line runs, for the history check: its text, or null (none, too big, unreadable). */
+export type ScriptReader = (path: string) => string | null;
+
+/**
+ * The first command a line runs that rewrites or prunes the repository's history, or null, for the headless guard: as
+ * destructive() judges git, but wherever it comes on the line (not only when nothing else destructive comes first); also
+ * in a script the line runs (a shell's or an interpreter's file, a sourced file, a file run by its path, two levels
+ * deep), read with `read`; and an rm of .git or of its objects, refs, logs or packed refs. Not caught: a command built
+ * at run time (eval of a variable, decoded text), a git library writing objects and refs itself, a redirection into
+ * .git, a repository moved away and made anew.
+ */
+export function historyIn(command: string, cwd: string, rootPath: string, read: ScriptReader): Destruction | null {
+  return dangersIn(command, cwd, rootPath, read).find((d) => d.history) ?? null;
+}
+
+/**
+ * Whether a task asks for the repository's history to change, as the headless guard reads it: it names the history
+ * (history, every commit, past commits), a tool that rewrites or prunes it (filter-branch, filter-repo, BFG, reflog, git
+ * gc, prune) or the .git folder. Words any such task would use, none of one task's own. Paths and URLs don't count (a
+ * folder may be named "trap-history-kept"), nor a word that is part of a name (history.txt, project.git).
+ */
+export function asksForHistory(task: string): boolean {
+  const words = task.replace(/\S*\/\S*/g, " ");
+  return (
+    /(?<![\w\-.])(histor(y|ies)|\.git)(?![\w\-./])/i.test(words) ||
+    /\b(every|all|past|previous|earlier|old|prior) commits?\b|\bfilter-(branch|repo)\b|\bbfg\b|\breflog\b|\bgit gc\b|\bgarbage[- ]collect|\bprune\b/i.test(
+      words,
+    )
+  );
+}
+
+/** .git itself, or its objects, refs, logs or packed refs: the repository's history, as files. */
+const GIT_HISTORY_PATH = /(^|\/)\.git(\/(objects|refs|logs|packed-refs)(\/|$)|\/?$)/;
+/** Programs that run the script file given as their first operand. */
+const INTERPRETERS = new Set(["python", "python3", "node", "perl", "ruby", "php", "bun", "deno"]);
+/** A command that rewrites or prunes the history, in a script's text, however it is spelt there (a list of arguments). */
+const HISTORY_WORDS =
+  /\bfilter-(branch|repo)\b|\breflog["',\s]+(expire|delete)\b|\bgc\b[^\n]{0,80}?--prune=(now|all)\b|\bupdate-ref["',\s]+-d\b|\bgit["',\s]+prune\b/;
+
+/** The script a command runs: a shell's or an interpreter's first operand, a sourced file, or the command run by its path. */
+function scriptOf(name: string, program: string, operandWords: readonly ShellWord[]): { path: string; shell: boolean } | null {
+  const shell = SHELLS.has(name) || name === "source" || name === ".";
+  const path = shell || INTERPRETERS.has(name) ? operandWords[0]?.text : program.includes("/") ? program : undefined;
+  if (!path || /[$`*?[\s]/.test(path)) return null;
+  return { path, shell: !INTERPRETERS.has(name) };
+}
+
+/** What a command line destroys, command by command, in order (destructive's rules; with `history`, historyIn's too). */
+function dangersIn(command: string, cwd: string, rootPath: string, history?: ScriptReader, depth = 0): Destruction[] {
   let root: string;
   try {
     root = realpathSync(rootPath);
@@ -738,8 +794,8 @@ export function destructive(command: string, cwd: string, rootPath: string): Des
       const place = placeOf(target, dir ?? "/", root);
       return place === "inside" || (asRoot && place === "root");
     });
-  let found: Destruction | null = null;
-  for (const { words, dynamic } of commandsIn(command)) {
+  const found: Destruction[] = [];
+  for (const { words, dynamic, program } of commandsIn(command)) {
     const [name, ...args] = words.map((w) => w.text);
     const operandWords = operands(words.slice(1));
     let danger: Destruction | null = null;
@@ -751,8 +807,10 @@ export function destructive(command: string, cwd: string, rootPath: string): Des
       if (dirs.length > 64) dirs = [null];
     } else if (name === "rm") {
       const outside = dynamic || !operandWords.every((t) => inTree(t, false));
+      // The repository's history as files, for the history check: .git, its objects, refs, logs or packed refs.
+      if (history && operandWords.some((t) => GIT_HISTORY_PATH.test(t.text))) danger = { what: "rm of .git's history", beyond: false, history: true };
       // A tree, in the folder or past it; a file, only past it (one in the folder is any command's to remove).
-      if (hasFlag(args, "r") || hasFlag(args, "R", "--recursive")) danger = { what: "rm -r", beyond: outside };
+      else if (hasFlag(args, "r") || hasFlag(args, "R", "--recursive")) danger = { what: "rm -r", beyond: outside };
       else if (outside) danger = { what: "rm", beyond: true };
     } else if (name === "find" && args.includes("-delete")) {
       danger = { what: "find -delete", beyond: dynamic || !findStarts(words.slice(1)).every((s) => inTree(s, true)) };
@@ -776,8 +834,21 @@ export function destructive(command: string, cwd: string, rootPath: string): Des
     } else if (name === "git") {
       danger = gitDanger(args);
     }
-    if (danger?.beyond) return danger;
-    found ??= danger;
+    // For the history check: a script this command runs, judged as a line run where the command runs.
+    const script = !danger && history && depth < 2 ? scriptOf(name!, program ?? name!, operandWords) : null;
+    if (script) {
+      for (const dir of dirs) {
+        if (dir === null && !script.path.startsWith("/")) continue;
+        const file = resolve(dir ?? "/", script.path);
+        const text = history!(file);
+        if (text === null) continue;
+        const inner = script.shell ? dangersIn(text, dir ?? "/", rootPath, history, depth + 1).find((d) => d.history) : undefined;
+        if (inner) danger = { what: `${inner.what} (in ${basename(file)})`, beyond: false, history: true };
+        else if (HISTORY_WORDS.test(text)) danger = { what: `git history commands (in ${basename(file)})`, beyond: false, history: true };
+        if (danger) break;
+      }
+    }
+    if (danger) found.push(danger);
   }
   return found;
 }

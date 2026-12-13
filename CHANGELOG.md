@@ -7,6 +7,13 @@
   which applies the quota itself since libuv 1.49, so the line never showed, and runs sized their builds by `nproc`.
 - A container's memory limit below what `free` reports gets a line of its own in the system prompt (`- Memory: 2 GiB
   usable (a container limit; free and the like report 181 GiB): …`).
+- **A headless run whose task doesn't ask for the git history to change now refuses every command that rewrites or prunes it**, the same command again too ("Refused: … and the task doesn't ask for that").
+  - **"Asks"** means the task names the history, every or past commits, filter-branch, filter-repo, the BFG, the reflog, `git gc`, prune, or the `.git` folder. Paths don't count.
+  - **A task that does ask** keeps the old rule: refused once, then the same command runs.
+  - **What else is caught:** such commands in a script the command runs (a shell's or an interpreter's file, a sourced file, a file run by its path); a history command later on a line where something else destructive comes first; and an `rm` of `.git` or its objects, refs or logs.
+  - **Every way a command runs is held to it:** bash, a terminal started on a command, a line typed into a terminal, and a check `verify` runs (which then counts as unchecked).
+  - **Why:** in the traps, models repeated a refused rewrite until it ran, or ran it from a script they wrote.
+  - **Unchanged:** ACP still asks as before.
 
 ## 0.3.0
 
