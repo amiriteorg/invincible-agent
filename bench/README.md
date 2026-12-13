@@ -433,6 +433,16 @@ python3 -m invbench.analysis replace $JOBS/<job> $JOBS/<re-run job>
 
 `replace` refuses a re-run that includes a task whose agent did start in the main job.
 
+**For the head-to-head report, a run with such a trial stays incomplete until a part completes it** (`bench/h2h_report.py`, since 13 Dec 2026, for every harness). `bench/rerun_unstarted.py` builds that part as the job ran:
+- the job's own rig commit (`--rig`, a clean checkout of it, checked), agent commit, rig settings and overlays (from its run record), and route;
+- Harbor's retry for agent setup timeouts (`--max-retries 2 --retry-include AgentSetupTimeoutError`; Harbor removes a failed attempt's folder, so the part keeps one trial per task).
+
+It reads only the development tasks' trials. Without `--run` it prints the plan; with it, it runs the part, checks that every task's agent started under the same commits and harness version, and prints the job and the part joined with `+`, as the report takes them:
+
+```sh
+python3 -I bench/rerun_unstarted.py $JOBS/<job> --rig <checkout at the job's rig commit> --splits bench/splits/tb2-2.0.json [--run]
+```
+
 ## Invincible-agent CLI contract
 
 The adapter is written against this contract, which the agent implements (`main`, since PR #1):
