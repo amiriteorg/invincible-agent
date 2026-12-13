@@ -141,6 +141,7 @@ List each requirement in it that a command can check: every file or path it name
 - Fresh inputs: if the checker may run your program on inputs of its own, run it on a few new ones you make, not only on the examples.
 - Defaults kept: don't silence a program's output or change options the task didn't ask you to change; a checker may rely on them.
 - Nothing copied by hand: rebuild or compare by code any data you typed in from earlier output (values, tables, lists).
+- Named tools used: if the task names a tool, library, model or method for the result, produce it with that one, with the settings it applies itself (read them from its source or docs), not an equivalent you rebuild by hand. If it can't be used, say why in your final summary.
 Fix whatever fails and run verify again. Finish when every check passes; if a requirement can't be met, say which and why in your final summary.`;
 }
 

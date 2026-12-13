@@ -377,10 +377,10 @@ describe("the done-gate", () => {
     );
   });
 
-  it("asks as 0.3.0 does (6a2a2a5): the three lines fix 4 added did worse on the traps, and were taken out", () => {
-    // The done-gate's request, pinned whole. Fix 4 (#113) added three checklist lines (examples as formats,
-    // independent answers, checks that disagree); the traps A/B went from 46/51 to 44/51, and from 4/6 to 2/6 on the
-    // two traps made for them. Those traps stay, to measure the next try.
+  it("asks as 0.3.0 does (6a2a2a5), plus one line for tools the task names: fix 4's three broader lines did worse", () => {
+    // The done-gate's request, pinned whole. Fix 4 (#113) added three checklist lines; the traps A/B went from 46/51 to
+    // 44/51, so they were taken out (#117). The line here is narrower: only for a tool the task names for its result,
+    // where the gate passed a hand-rebuilt equivalent (12 Dec), and it is measured before it merges.
     const task = "Write a.c, under 100 bytes, that prints hi.";
     assert.equal(
       gateRequest(task),
@@ -397,6 +397,7 @@ List each requirement in it that a command can check: every file or path it name
 - Fresh inputs: if the checker may run your program on inputs of its own, run it on a few new ones you make, not only on the examples.
 - Defaults kept: don't silence a program's output or change options the task didn't ask you to change; a checker may rely on them.
 - Nothing copied by hand: rebuild or compare by code any data you typed in from earlier output (values, tables, lists).
+- Named tools used: if the task names a tool, library, model or method for the result, produce it with that one, with the settings it applies itself (read them from its source or docs), not an equivalent you rebuild by hand. If it can't be used, say why in your final summary.
 Fix whatever fails and run verify again. Finish when every check passes; if a requirement can't be met, say which and why in your final summary.`,
     );
   });
