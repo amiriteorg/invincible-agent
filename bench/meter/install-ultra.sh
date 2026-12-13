@@ -158,7 +158,10 @@ After=network-online.target docker.service
 Wants=network-online.target
 
 [Service]
-Type=simple
+# Ready once it answers (proxy.ts startAndNotify): systemctl start and restart wait for that. systemd-notify is its child.
+Type=notify
+NotifyAccess=all
+TimeoutStartSec=60
 User=invmeter
 Group=invmeter
 ExecStart=/opt/invmeter/bin/node /opt/invmeter/app/bench/meter/proxy.ts --config /etc/invmeter/meter.json

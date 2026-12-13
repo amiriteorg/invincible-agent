@@ -14,6 +14,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
+import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, join, resolve } from "node:path";
@@ -1261,6 +1262,21 @@ export class Meter {
   }
 }
 
+/**
+ * Starts the meter, then tells systemd it is ready (Type=notify) once every listener and the control socket answer:
+ * systemctl start and restart return only then. `systemd-notify` runs as a child, so the unit has NotifyAccess=all; its
+ * --pid names this process. Outside systemd (no NOTIFY_SOCKET) nothing is sent.
+ */
+export async function startAndNotify(
+  meter: Meter,
+  env: NodeJS.ProcessEnv = process.env,
+  notify: (args: string[]) => void = (args) => void spawnSync("systemd-notify", args, { stdio: "ignore" }),
+): Promise<{ addresses: string[] }> {
+  const started = await meter.start();
+  if (env.NOTIFY_SOCKET) notify(["--ready", `--pid=${process.pid}`]);
+  return started;
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   const i = process.argv.indexOf("--config");
   const path = i === -1 ? undefined : process.argv[i + 1];
@@ -1277,7 +1293,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     process.stderr.write(`meter: ${e instanceof Error ? e.message : String(e)}\n`);
     process.exit(1);
   }
-  meter.start().then(
+  startAndNotify(meter).then(
     ({ addresses }) => process.stderr.write(`meter: listening on ${addresses.join(", ")}; control at ${config.control}\n`),
     (e: unknown) => {
       process.stderr.write(`meter: ${e instanceof Error ? e.message : String(e)}\n`);

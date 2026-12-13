@@ -31,7 +31,7 @@ import { createServer, request, type ClientRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { CLIENTS, Meter, worstCaseUsd, type MeterConfig, type Upstream } from "../bench/meter/proxy.ts";
+import { CLIENTS, Meter, startAndNotify, worstCaseUsd, type MeterConfig, type Upstream } from "../bench/meter/proxy.ts";
 import type { Price } from "../src/providers/models.ts";
 import { startFakeModel, type FakeModel, type FakeTurn, type Script } from "./helpers/fake-model.ts";
 import { ROOT, shortTempDir, tempDir } from "./helpers/run.ts";
@@ -790,6 +790,43 @@ describe("the metering proxy", () => {
     const want = priceOf(1000, 200, PRICES["claude-haiku-5-5"]!);
     assert.ok(Math.abs(Number(closed.json.spentUsd) - want) < 1e-12, `priced by its counts: ${String(closed.json.spentUsd)} for ${want}`);
     assert.equal(lastRow(m.config.stateDir).usageKnown, true);
+  });
+
+  // systemd counted invmeter started before it listened (Type=simple): a check straight after a restart met no socket.
+  // Under Type=notify it is ready once every listener and the control socket answer, and only then.
+  it("tells systemd it is ready once the control socket answers, and only where systemd asks (NOTIFY_SOCKET)", async () => {
+    const config: MeterConfig = {
+      listen: ["127.0.0.1:0"],
+      control: join(dir.path, "ready.sock"),
+      stateDir: join(dir.path, "ready-state"),
+      dayCapUsd: 1,
+      upstreams: {},
+      prices: PRICES,
+    };
+    const told: { args: string[]; answered: Promise<number> }[] = [];
+    const meter = new Meter(config);
+    meters.push(meter);
+    await startAndNotify(meter, { NOTIFY_SOCKET: "/run/systemd/notify" }, (args) => {
+      // What the control socket says at the moment systemd is told.
+      told.push({ args, answered: control(config.control, "GET", "/status").then((r) => r.status) });
+    });
+    assert.deepEqual(
+      told.map((t) => t.args),
+      [["--ready", `--pid=${process.pid}`]],
+    );
+    assert.equal(await told[0]!.answered, 200, "the control socket answered when systemd was told");
+    const quiet = new Meter({ ...config, control: join(dir.path, "quiet.sock"), stateDir: join(dir.path, "quiet-state") });
+    meters.push(quiet);
+    const none: string[][] = [];
+    await startAndNotify(quiet, {}, (args) => none.push(args));
+    assert.deepEqual(none, [], "not run under systemd: no notice");
+  });
+
+  it("installs invmeter as a notify unit, so systemctl start and restart return once it answers", () => {
+    const install = readFileSync(join(ROOT, "bench/meter/install-ultra.sh"), "utf8");
+    assert.match(install, /^Type=notify$/mu);
+    assert.match(install, /^NotifyAccess=all$/mu, "systemd-notify runs as the proxy's child");
+    assert.doesNotMatch(install, /^Type=simple$/mu);
   });
 
   it("N1: a client that stops reading holds its slot no longer than the deadline, and its run still closes", async () => {
