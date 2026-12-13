@@ -4,7 +4,9 @@
 # any `apt-get install` in those images fails, a harness's setup included. At container start,
 # before any harness setup, compose/task-init.sh points bullseye-security at archive.debian.org and
 # lets apt accept that archive's expired Release file. Other images are left as they are.
-# Not part of the standard run: add it with INVBENCH_EXTRA_COMPOSE=<this file> (bench/run.sh).
+# Part of every TB2 run: bench/run.sh adds it however the run is launched. The TB2 runs had it from the
+# environment they were launched in; a 12 Dec 2026 A/B launched without it hung in agent setup's apt-get
+# on 33 of its 84 trials, where those runs had none.
 services:
   main:
     environment:

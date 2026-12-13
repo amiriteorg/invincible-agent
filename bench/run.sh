@@ -30,8 +30,8 @@
 # Balance guard (invbench.balance; DeepSeek): a job starts only when the account is available with
 # more than its cap, and new trials wait while it is not or holds under INVBENCH_BALANCE_RESERVE_USD
 # (default 5). A hold is logged and written to state/balance-hold.json until it lifts.
-# INVBENCH_EXTRA_COMPOSE: more Compose overlays for the task containers, ':'-separated (e.g.
-# bench/compose/debian-archive.yaml); each run records the ones it used.
+# INVBENCH_EXTRA_COMPOSE: more Compose overlays for the task containers, ':'-separated; each run records
+# the ones it used. A TB2 run always has its own, bench/compose/debian-archive.yaml, however it is launched.
 # INVBENCH_BLOCK_BENCHMARK=1: keep task containers away from the benchmark's own sources through
 # the rig's filter (bench/filter.sh up first); the run records the filter's config hash. Blocked
 # runs also take away web searches the filter cannot see (Claude Code's WebSearch, OpenCode's search)
@@ -77,12 +77,16 @@ case $BENCHMARK in
     DATASET="terminal-bench@2.0" REGISTRY="$RIG_DIR/datasets/registry.json"
     ORDER_FILE="$RIG_DIR/datasets/terminal-bench-2.0.order" TASK_PREFIX=""
     BLOCK_OVERLAY="$RIG_DIR/compose/benchmark-block.yaml"
+    # Every TB2 run's own overlays, however it is launched (compare.sh, meter.sh, the A/B plans): the Debian
+    # archive fix. A 12 Dec 2026 A/B launched without it hung in agent setup's apt-get on 33 of its 84 trials.
+    BENCH_OVERLAYS=("$RIG_DIR/compose/debian-archive.yaml")
     FILTER_NAME=invbench-filter FILTER_NET=invbench-filter-net FILTER_STATE=filter ;;
   swe-bench-verified)
     PIN="$RIG_DIR/datasets/swe-bench-verified.json"
     DATASET="$(sed -n 's/^ *"harbor_dataset": "\(.*\)",$/\1/p' "$PIN")@$(sed -n 's/^ *"version": "\(.*\)",$/\1/p' "$PIN")"
     REGISTRY="" ORDER_FILE="$RIG_DIR/datasets/swe-bench-verified.order" TASK_PREFIX="swe-bench/"
     BLOCK_OVERLAY="$RIG_DIR/compose/swe-bench-block.yaml"
+    BENCH_OVERLAYS=()
     FILTER_NAME=invbench-filter-swebv FILTER_NET=invbench-filter-swebv-net FILTER_STATE=filter-swebv ;;
   *) printf '[run] error: unknown INVBENCH_BENCHMARK %s (terminal-bench-2.0, swe-bench-verified)\n' "$BENCHMARK" >&2
      exit 2 ;;
@@ -447,6 +451,7 @@ CMD+=(--plugin invbench.slot_gate:SlotGate
 [[ $BENCHMARK != swe-bench-verified ]] || CMD+=(--plugin invbench.final_patch:FinalPatch)
 EXTRA_COMPOSE=()
 IFS=: read -r -a EXTRA_COMPOSE <<<"${INVBENCH_EXTRA_COMPOSE:-}"
+EXTRA_COMPOSE+=(${BENCH_OVERLAYS[@]+"${BENCH_OVERLAYS[@]}"})
 (( ! METER )) || EXTRA_COMPOSE+=("$RIG_DIR/compose/meter.yaml")
 if [[ -n $BLOCK_RECORD ]]; then
   EXTRA_COMPOSE+=("$BLOCK_OVERLAY")
@@ -454,10 +459,15 @@ if [[ -n $BLOCK_RECORD ]]; then
         --pk "invbench.block_log:BlockLog.filter_name=$FILTER_NAME"
         --pk "invbench.block_log:BlockLog.network=$FILTER_NET")
 fi
+USED_COMPOSE=()   # what Harbor gets, each file once (TB2's own overlay may also come from a caller)
 for overlay in "${EXTRA_COMPOSE[@]}"; do
   [[ -z $overlay ]] && continue
   [[ -f $overlay ]] || die "INVBENCH_EXTRA_COMPOSE: no such file: $overlay"
-  CMD+=(--extra-docker-compose "$(realpath "$overlay")")
+  path=$(realpath "$overlay") seen=0
+  for used in ${USED_COMPOSE[@]+"${USED_COMPOSE[@]}"}; do [[ $used == "$path" ]] && seen=1; done
+  (( seen )) && continue
+  USED_COMPOSE+=("$path")
+  CMD+=(--extra-docker-compose "$path")
 done
 if (( NEEDS_MODEL )); then
   CMD+=(-m "$MODEL"
@@ -511,7 +521,7 @@ git -C "$REPO_DIR" diff --quiet HEAD -- bench 2>/dev/null || rig_commit="$rig_co
 "$VENV/bin/python" -I - "$JOB_DIR/invbench-run.json" "$HARNESS" "$AGENT" "$MODEL" "$ROUTE" \
   "$DATASET" "$REGISTRY" "$TASK_LABEL" "$CONCURRENCY" "$("$HARBOR" --version 2>/dev/null | tail -n 1)" \
   "$rig_commit" "$(hostname -s)" "$AGENT_COMMIT" "$STARTED" "$FINISHED" "$rc" \
-  "$(IFS=:; echo "${EXTRA_COMPOSE[*]}")" "$BLOCK_RECORD" "$CACHE_RECORD" "$NONINTERACTIVE_RECORD" \
+  "$(IFS=:; echo "${USED_COMPOSE[*]-}")" "$BLOCK_RECORD" "$CACHE_RECORD" "$NONINTERACTIVE_RECORD" \
   "$BLOCKED_SETTINGS" "$BENCHMARK" "$PEAK_RECORD" "$METER_ROUTE_JSON" <<'EOF'
 import json, sys
 (out, harness, agent, model, route, dataset, registry, tasks, concurrency, harbor_version,
