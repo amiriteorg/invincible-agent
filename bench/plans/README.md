@@ -325,7 +325,47 @@ Merge the fix only if both hold:
   - **What it sets:** the floor. Which traps flip between identical arms, D and R by chance, and how many traps reach the gate in every run, all with and without `--gate`.
   - **What else it shows:** whether any trap really makes the numeric error that #141's smaller wording targets. That wording gets a step 1 only if one does.
 
-**Tests:** `bench/tests/test_dev14_ab.py`, for the script; `bench/tests/test_quality_rule.py`, for the rule.
+**Added 13 Dec 2026, before any run on it: the named-task A/B, for a fix aimed at a few named tasks.**
+
+- **Why:** dev14 can't see such a fix. When at most one of its tasks is in dev14, a change of one task-run in 42 has
+  power 0.09. Named tasks are chosen because they failed, so they regress to the mean, and the rig's load drifts over
+  a night. A base-then-after run would credit both to the fix.
+- **The run:** the arms take turns, a round at a time, each round one trial of every named task in each arm, in ABBA
+  order (odd rounds base first). Only development tasks are taken; held-out ones are refused.
+
+  ```sh
+  bench/plans/dev14-ab.sh --label <label> --base-commit <sha> --after-commit <sha> \
+    --tasks <task>,<task>,... --rounds 12 [--run] [--from-round N]
+  ```
+
+  Each round's jobs are `<label>-<arm>-r<i>__…__named<n>`, with `-k 1`. The cap is the plan's per-batch cap scaled to
+  the round's trials (of 42). `--from-round` resumes a stopped plan at a round, in that round's order.
+- **The rule:** `quality_rule.py named --base <r1 job> … --after <r1 job> …`, pooled by task:
+  - **Passes:** after's less base's at least +7 (of 48: 4 tasks × 12 rounds).
+  - **No task worse by more than 2.**
+  - **Cost per pass:** at most 1.10 × the base arm's.
+  - A trial that never started, in any round, voids it, as in step 2. The bootstrap's bounds are printed, not ruled on.
+- **No harm elsewhere:** dev14 at k = 3, judged by step 2's rule.
+- **Its error rate, and why 12 rounds and +7:** `bench/plans/named_power.py` sums the rule's chance of holding exactly,
+  from each task's base rate. Each trial is an independent pass at its task's rate. A fix of +δ raises the mean rate by
+  δ, each task by its share of the headroom. The cost condition is left out, which can only overstate these numbers.
+  Rates drifting between rounds aren't modelled; the interleaving puts any drift on both arms.
+
+  | 4 tasks, rounds, bar | False positive | Power at +0.1 | +0.2 | +0.3 |
+  |---|---:|---:|---:|---:|
+  | 8, +4 (the first draft) | 0.09–0.18 | 0.46 | 0.78–0.90 | 0.96–0.99 |
+  | 8, +6 | 0.02–0.08 | 0.19–0.27 | 0.60–0.66 | 0.89–0.93 |
+  | **12, +7** | **0.02–0.08** | **0.30–0.35** | **0.74–0.87** | **0.97–0.99** |
+
+  The ranges cover both fixes' tasks, at three readings of their base rates from the 6 Dec run and the two repeats:
+  as counted (3 passes of 3 is 1.0), smoothed ((passes + 1) / 5), and pooled across the four. +0.3 leaves out the
+  readings with too little headroom for it. The first draft's +4 of 32 is about one standard deviation of the
+  difference: a fix that changes nothing would have cleared it up to about one time in six. Both 8 rounds at +6 and 12
+  at +7 keep that under one in ten. 12 rounds at +7 keeps the power for +0.2 near three in four, against about three
+  in five at 8 rounds, for 1.5 times the trials (96 for both arms, about $3–3.9).
+
+**Tests:** `bench/tests/test_dev14_ab.py`, for the script; `bench/tests/test_quality_rule.py`, for the rule;
+`bench/tests/test_named_power.py`, for the error rates.
 
 ### The done-gate's numbers line: `gate-numbers`
 
