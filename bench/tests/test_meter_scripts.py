@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import socketserver
@@ -278,6 +279,63 @@ class RunShMeterTest(unittest.TestCase):
     def test_swe_bench_takes_no_tb2_overlay(self):
         overlays = self.overlays(INVBENCH_BENCHMARK="swe-bench-verified")
         self.assertNotIn(str(BENCH / "compose" / "debian-archive.yaml"), overlays)
+        self.assertNotIn(str(BENCH / "compose" / "debian-mirrors.yaml"), overlays)
+
+    def test_every_tb2_run_gets_the_mirrors_whatever_the_harness(self):
+        # From 10 Dec 2026 18:00 UTC agent setup's apt-get outlasted Harbor's 360 s in Debian-based task containers (none in
+        # 168 setups of 6-9 Dec; 50 of 96 on 12 Dec), for every harness: Claude Code lost 20 trials in a TB2 repeat. Every
+        # TB2 task container gets the same mirrors, whichever harness runs and however the batch is launched.
+        net = str(BENCH / "compose" / "debian-mirrors.yaml")
+        tb2 = dict(INVBENCH_BENCHMARK="terminal-bench-2.0", INVBENCH_BLOCK_BENCHMARK="1", INVBENCH_NONINTERACTIVE="1",
+                   INVBENCH_INSTALL_CACHE="1", INVBENCH_PEAK_HOLD="1")
+        self.assertEqual(self.overlays(**tb2).count(net), 1, "an A/B batch")
+        self.assertEqual(self.overlays(**tb2, INVBENCH_EXTRA_COMPOSE=net).count(net), 1, "named by the launcher too: once")
+        cc = subprocess.run(
+            [BASH, str(BENCH / "run.sh"), "claude-code", "deepseek/deepseek-flash", "--task", "regex-log", "--dry-run"],
+            env=self.box.env(INVBENCH_BENCHMARK="terminal-bench-2.0", DEEPSEEK_API_KEY="placeholder"),
+            capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(cc.returncode, 0, cc.stderr)
+        argv = self.capture()["argv"]
+        self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "--extra-docker-compose"].count(net), 1, "Claude Code")
+
+    def test_debian_images_fetch_from_the_fast_mirrors(self):
+        # 13 Dec 2026, the probe: Ultra's path to deb.debian.org's Fastly address gives about 16-20 KB/s (9 MB in 60 s
+        # brought 1.26 MB, from the host as from containers), so a bookworm setup's indexes and packages outlast Harbor's
+        # 360 s; ftp.nl.debian.org gave the same file in 0.06 s, ftp.de.debian.org in 0.23 s. security.debian.org is the
+        # same Fastly service. Both names go to ftp.nl, then ftp.de, for every harness: only images that fetch from them
+        # (Debian's, any release) are affected; Ubuntu's archive is left alone.
+        overlay = (BENCH / "compose" / "debian-mirrors.yaml").read_text()
+        hosts = re.findall(r'^\s*-\s*"([^":]+):([0-9.]+)"', overlay, re.M)
+        nl, de = "130.89.149.21", "141.76.2.4"
+        # debian.map.fastlydns.net: the target of both names' SRV records, should an apt follow them after all.
+        self.assertEqual(hosts, [("deb.debian.org", nl), ("deb.debian.org", de), ("security.debian.org", nl),
+                                 ("security.debian.org", de), ("debian.map.fastlydns.net", nl),
+                                 ("debian.map.fastlydns.net", de)])
+        for ip, mirror in ((nl, "ftp.nl.debian.org"), (de, "ftp.de.debian.org")):
+            self.assertRegex(overlay, rf"{re.escape(ip)}[^\n]*#\s*{re.escape(mirror)}", "each address says which mirror it is")
+        service = overlay.split("services:", 1)[1]
+        self.assertNotIn("ubuntu", service)
+        # Hosts and apt's SRV setting only: no command, no environment, no apt timeouts or retries (the probe found them
+        # no help on a slow path).
+        for key in ("command:", "environment:"):
+            self.assertNotIn(key, service)
+
+    def test_apt_in_task_containers_skips_srv_records(self):
+        # 13 Dec 2026, the exec diagnostic: apt looks up _http._tcp.deb.debian.org (and security's) first and connects to
+        # its target, debian.map.fastlydns.net, a Fastly name (apt 2.6.1, methods/connect.cc), so the /etc/hosts entries
+        # for deb.debian.org were never used and the setups still hung. With SRV records off, apt resolves the names
+        # themselves, through /etc/hosts; its Host header is the URI's host either way (methods/http.cc).
+        overlay = (BENCH / "compose" / "debian-mirrors.yaml").read_text()
+        volumes = re.findall(r"^\s*-\s*(.+?:/\S+)\s*$", overlay.split("volumes:", 1)[1] if "volumes:" in overlay else "", re.M)
+        self.assertEqual(volumes, ["${INVBENCH_RIG_DIR:?run through bench/run.sh}/compose/apt-no-srv.conf"
+                                   ":/etc/apt/apt.conf.d/99no-srv-records:ro"], "one mount, read-only: apt's setting")
+        conf = (BENCH / "compose" / "apt-no-srv.conf").read_text()
+        settings = [line.strip() for line in conf.splitlines() if line.strip() and not line.strip().startswith(("//", "#"))]
+        self.assertEqual(settings, ['Acquire::EnableSrvRecords "false";'])
+        # Agents can read the file in their container: it names nothing of the rig or the benchmark.
+        for word in ("bench", "tb2", "terminal", "harbor", "invincible", "rig", "task"):
+            self.assertIsNone(re.search(rf"\b{word}", conf.lower()), word)
 
 
 class _Control(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
