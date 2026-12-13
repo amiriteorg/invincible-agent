@@ -7,8 +7,10 @@ fixed seed.
     python3 -I bench/plans/effort_rule.py tb2 <base job> <low job>      # two Harbor job folders
 
 It prints the statistics, their bootstrap bounds and the verdict, and exits 0 when the rule holds (step 1: go on to
-step 2; step 2: make low DeepSeek's setting), 1 when it doesn't, 2 on bad input. It only reads, with the standard
-library alone, so it runs isolated (-I) anywhere.
+step 2; step 2: make low DeepSeek's setting), 1 when it doesn't, 2 on bad input, and 3, no verdict, when step 2
+measured too little to judge: a TB2 trial whose agent never started (13 Dec 2026, as quality_rule.py's since 12 Dec).
+"Holds" or "doesn't hold" would then be a false verdict; the trials it names are run again. It only reads, with the
+standard library alone, so it runs isolated (-I) anywhere.
 
 The rule, per step (its numbers are the constants below):
 - **Cost down:** R, the after arm's total cost over the before arm's, is at most the step's cost_point, and, where the
@@ -24,7 +26,9 @@ What counts:
   no cost) costs 0 and is named.
 - **tb2:** a trial passes when its reward is 1 or more, and an error (no reward) doesn't pass. Its cost is IA's own
   `cost_usd`: from its final event, else its usage events summed, else 0, named. The unit is the task, from the trial
-  folder's name.
+  folder's name. But a trial whose agent never started, with no agent log (the adapter opens it as the agent starts;
+  Harbor leaves none when the container or the agent's setup fails), measured nothing: it voids step 2 (no verdict),
+  never a failed $0 trial. One whose agent started and then failed still counts as failed.
 """
 
 from __future__ import annotations
@@ -48,6 +52,12 @@ RULES: dict[str, dict[str, float | None]] = {
 }
 
 Runs = dict[str, dict[str, list[tuple[bool, float]]]]  # unit -> arm -> [(success, cost)]
+
+NO_VERDICT = 3
+
+
+class NoVerdict(Exception):
+    """Step 2 measured too little to judge: trials never started."""
 
 
 def rank(values: list[float], q: float) -> float:
@@ -157,6 +167,35 @@ def trial_cost(trial: Path) -> float | None:
     return total if seen else None
 
 
+AGENT_LOG = Path("agent") / "invincible-agent.jsonl"
+
+
+def never_started(job: Path) -> list[str]:
+    """A Harbor job's trials whose agent never started (no agent log), each with the exception Harbor recorded."""
+    out = []
+    for trial in sorted(p for p in job.iterdir() if p.is_dir()):
+        if (trial / AGENT_LOG).is_file():
+            continue
+        try:
+            result = json.loads((trial / "result.json").read_text(encoding="utf-8"))
+            exception = (result.get("exception_info") or {}).get("exception_type")
+        except (OSError, ValueError, AttributeError):
+            exception = None
+        out.append(f"{trial.name} ({exception or 'no exception recorded'})")
+    return out
+
+
+def check_tb2_started(jobs: dict[str, Path]) -> None:
+    """Raises NoVerdict naming every trial, of any arm, whose agent never started."""
+    unstarted = [f"{arm} {trial}" for arm, job in jobs.items() for trial in never_started(job)]
+    if unstarted:
+        n = len(unstarted)
+        raise NoVerdict(
+            f"{n} trial{'s' if n != 1 else ''} never started (no agent log), so step 2 measured too little: "
+            f"{', '.join(unstarted)}. Run them again; until then step 2 has no verdict"
+        )
+
+
 def tb2_runs(base: Path, low: Path) -> tuple[Runs, list[str]]:
     runs: Runs = defaultdict(lambda: defaultdict(list))
     unpriced: list[str] = []
@@ -195,8 +234,12 @@ def main(argv: list[str]) -> int:
             for job in (args.base, args.low):
                 if not job.is_dir():
                     raise ValueError(f"{job} is not a folder")
+            check_tb2_started({"base": args.base, "low": args.low})
             runs, unpriced = tb2_runs(args.base, args.low)
             verdict = decide(runs, "tb2", "base", "low")
+    except NoVerdict as e:
+        print(f"effort_rule: no verdict: {e}", file=sys.stderr)
+        return NO_VERDICT
     except (OSError, ValueError) as e:
         print(f"effort_rule: {e}", file=sys.stderr)
         return 2

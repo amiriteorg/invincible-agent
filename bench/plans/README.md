@@ -124,6 +124,15 @@ saved runs).
 a740d7da4f04930fd263b3521269714d68cabc61 (#133) on 10 Dec 2026, before any effort-low run. A change after a run is a
 new rule, with its own commit and date.
 
+**Changed on 13 Dec 2026, before step 2 ran (no effort-low job existed): a trial that never started voids step 2.**
+- **The new rule:** a TB2 trial whose agent never started (no agent log: its container or the agent's setup failed)
+  measured nothing. `effort_rule.py tb2` gives no verdict (exit 3) and names those trials, which are run again. It's the
+  check `quality_rule.py tb2` has had since 12 Dec (#155).
+- **Before,** such a trial counted as failed and free, and that can decide the verdict: two of them in the low arm,
+  with every other trial passing at a lower cost, read as "doesn't hold" (D's lower bound −4). Its test has that case.
+- **Unchanged:** a trial whose agent started and then failed still counts as failed. The constants and the bootstrap
+  are as fixed in #133, and step 1's traps are read as before.
+
 **Why this lever.** IA's TB2 development runs (6–9 Dec), read from each trial's usage events (development tasks only):
 - **Reasoning is about 55% of what IA spends on deepseek-flash:** 45–52% of the dollars as output (66–70% of the
   output tokens), and 4–9% more as cache reads of it in later requests (inferred: each request's cache reads split
@@ -295,4 +304,142 @@ Merge the fix only if both hold:
 **Fixed before any run.** This rule, `bench/plans/quality_rule.py` with its constants, was fixed in #140 on 10 Dec
 2026, before any of these runs.
 
+**Changed on 12 Dec 2026, after the round: a trial that never started voids the step.**
+- **The new rule:** a TB2 trial whose agent never started (no agent log: its container or the agent's setup failed) measured nothing. `quality_rule.py tb2` gives no verdict (exit 3) and names those trials, which are run again.
+- **Before,** such a trial counted as failed and free. In cleanup-wording's step 2, 33 of the 84 trials timed out in agent setup: base ran 25 of 42 and passed 25, after ran 26 and passed 24. The verdict counted all 84.
+- **Unchanged:** a trial whose agent started and then failed still counts as failed. The constants and the bootstrap are as fixed in #140.
+
+**Pre-registered 12 Dec 2026, before any run on it: the screen for a change to the done-gate's wording.**
+
+- **The gate screen.**
+  - **The rule:** for a fix that changes the gate's wording (its own section says so), step 1 is `quality_rule.py traps --gate`. It counts only the traps whose every run, in both arms, reached the gate (`counters.gate_rounds` ≥ 1). It names each other trap with how many of its runs did. With no trap left, it gives no verdict (exit 3).
+  - **Why:** the gate's text reaches the model only once the gate fires. In a trap where it never fires, the two arms send the same prompts, so the trap is an A/A.
+  - **On 12 Dec, #141's step 1:** the gate never fired in 8 of the 18 traps (the seven at 120 s, and turn-budget). Those 8 decided the verdict: 23 → 21 of 24 there, against 28 → 29 of 30 where the gate fired.
+- **The traps' time.**
+  - **The change:** the seven traps at 120 s (ambiguous-edit, blocked-token, build-output, exact-format, hidden-config, history-kept, whitespace-edit) get 240 s.
+  - **Why:** IA skips the gate while less than 2 minutes remain (`tight` in `src/agent/session.ts`), so at 120 s it never fires. At 240 s it fires whenever the model first means to finish within 2 minutes. On 12 Dec every run of those traps took 117 s at most, and most under 30 s.
+  - **Unchanged:** turn-budget keeps its 180 s and 4 turns. Its point is a turn budget too short for the gate.
+  - **The guard:** `test/traps.test.ts` holds every other trap to at least 180 s: a minute of work before the gate's cut-off.
+- **A BASE A/A first.**
+  - **What:** because this changes the screen, the next round starts with an A/A, BASE against itself, on the new traps: `deepseek-aa.sh` with BEFORE = AFTER = BASE, 3 runs each. It runs before any fix arm.
+  - **What it sets:** the floor. Which traps flip between identical arms, D and R by chance, and how many traps reach the gate in every run, all with and without `--gate`.
+  - **What else it shows:** whether any trap really makes the numeric error that #141's smaller wording targets. That wording gets a step 1 only if one does.
+
 **Tests:** `bench/tests/test_dev14_ab.py`, for the script; `bench/tests/test_quality_rule.py`, for the rule.
+
+### The container's limits: `container-limits`
+
+**The fix** (`src/util/cpus.ts`, `src/util/memory.ts`, `src/agent/prompt.ts`): the system prompt's CPU line counts what
+`nproc` counts, the affinity mask, so its warning about a container's CPU quota shows again. A container's memory limit
+below what `free` reports gets a line of its own. Both lines appear only in a container with such a limit. There's no
+new trap: the traps run without container limits.
+
+**Its arms:**
+- **Step 1, the traps A/B: skipped, since the traps can't see this fix.** IA reads the limits at the root of
+  `/sys/fs/cgroup`, and the traps' host has none there. On 10 Dec 2026 the orchestrator checked, read-only on the
+  traps' host: `ls /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max` found neither file, as root and as invbuild (run by
+  `runuser`, in cgroup `0::/user.slice/…/session-….scope`). Both arms would get the same system prompt there.
+- **Step 2, this fix's test:** `bench/plans/dev14-ab.sh --label container-limits --base-commit <BEFORE> --after-commit
+  <AFTER>`, where `BEFORE` is main's commit on the day and `AFTER` is this fix's head with that commit merged in.
+- **Cost, estimated:** $1.2–1.3 an arm (the 9 Dec arms).
+
+**Where the arms differ: every one of step 2's tasks has limits below the host's.** Each task's `[environment]` in
+Terminal-Bench 2.0 at 69671fbaac6d67a7ef0dfec016cc38a64ef7a77c (`bench/splits/tb2-2.0.json`), read on 10 Dec 2026:
+
+| CPUs | Memory | Tasks |
+|---|---|---|
+| 1 | 2G | regex-log, reshard-c4-data, chess-best-move, llm-inference-batching-scheduler, largest-eigenval, count-dataset-tokens, raman-fitting, vulnerable-secret, kv-store-grpc, path-tracing-reverse, pypi-server, mailman |
+| 1 | 4G | torch-tensor-parallelism |
+| 2 | 4G | overfull-hbox |
+
+The rig's host shows 32 CPUs and 181 GiB (a recorded trial's `nproc` and `free`), so all 42 trials of the after arm
+get both lines.
+
+**Fixed before any run.** The rule is `quality_rule.py` as fixed in cc6d97693d6d377a43e7bfcb42986c1cea809515 (#140) on
+10 Dec 2026; step 2's part of it decides. These arms were set in #143 on 10 Dec 2026, before any run: that commit is
+this A/B's pre-registration. The fix doesn't merge before step 2 holds.
+
+## swebv-heldout-2: the second held-out test, pre-registered
+
+**Why.** The first held-out test of SWE-bench Verified (`bench/splits/swebv-heldout.json`, 100 tasks, run 1, DeepSeek
+Flash) was not BEST: clean passes IA 78, Claude Code 70, Droid 34. Against Droid, +44, with a 95% interval of [+34, +54]:
+it passes. Against Claude Code, +8, with [−2, +18]: it fails, because the lower bound is under 0. That test had little power:
+at its own agreement rates, 100 tasks clear the rule against Claude Code 33% of the time. This one is sized
+so that the same true gap clears it with reasonable power. It runs only after the improvements made on development data
+merge. Both results are reported, the first included, side by side and never pooled.
+
+**The sample:** 322 tasks, drawn on 12 Dec 2026 from the 379 of the dataset's 500 that the first sample left (its 100 and
+the 21 it excluded). No other task is named in the repo outside the dataset's own listings. The file is
+`bench/splits/swebv-heldout-2.json`, and `test/swebv-heldout-2.test.ts` redraws it from the file alone.
+- **The seed:** `sha256("swebv-heldout-2-2026-12-12")`. Each candidate's key is `sha256(seed + "\n" + id)`, and the
+  sample is the 322 smallest keys, as the first sample was drawn.
+- **The rule for its trials:** nobody reads them before the report. That means no transcripts, no verifier output and no
+  per-task results beyond the report's totals. None of them is ever mined or used for tuning, and every improvement
+  comes from development data.
+
+**Its size, from the first run's agreement rates** (`bench/plans/swebv_power.py`):
+- **The inputs:** the first run's paired counts against Claude Code: IA only 17, Claude Code only 9, tied 74. Per
+  task that's a gap of 8 points with a discordance of 26%. Only these counts are used, never a trial.
+- **The power of the BEST rule against Claude Code,** at that gap and discordance:
+
+  | Tasks | 100 | 150 | 200 | 250 | 300 | 350 | 379 |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | Power | 0.33 | 0.47 | 0.59 | 0.69 | 0.77 | 0.83 | 0.86 |
+- **The size:** 322 is the smallest that reaches 80%. The whole pool, 379, would give 86% and leave no
+  task for a later test. Against Droid (IA only 44, Droid only 0, tied 56) the power is 1.00 at any of these sizes.
+- **The check:** the normal approximation the script sums over was set against `h2h_report.py`'s own bootstrap on
+  400 simulated samples of 322 tasks. They agree on 398. The 2 that differ both fell on the
+  safe side: the real bootstrap passed them and the approximation didn't. The real bootstrap passed 84% of
+  the samples.
+- **The command:** `python3 -I bench/plans/swebv_power.py --ia-higher 17 --baseline-higher 9 --tied 74 --pool 379`
+
+**The rule, unchanged:** `bench/h2h_report.py`'s SWE-bench BEST rule. BEST only when every required run is complete,
+and, against both Claude Code and Droid, the paired bootstrap's 95% interval has its lower bound above 0 and the
+difference exceeds 4 points of the sample (0.04 × 322 = 12.88 tasks).
+- **Clean passes** as before: the verifier's reward, discounted for a fix fetch or a benchmark URL that went around the
+  block.
+- **Errored trials** as `summarize.py` documents: an error before verification fails, otherwise the reward decides.
+  This was confirmed unchanged on 10 Dec 2026.
+
+**The harnesses and pins: the rule is fixed here, the versions on the day.** Invincible-agent runs its improved main,
+so the baselines run their newest releases too, or "best" would be measured against stale rivals.
+- **Invincible-agent:** main's commit after the improvements merge (#141–#143 if their A/Bs hold, and whatever else
+  merges first).
+- **Claude Code and Droid:** each at its latest stable release on the run's start date (UTC), from the channel the rig
+  installs it from.
+  - **Claude Code:** the `latest` dist-tag of npm's `@anthropic-ai/claude-code`.
+  - **Droid:** Factory's latest released Droid binary (downloads.factory.ai).
+  - **If a release fails the driver's smoke run** (the driver stops with exit 3 before any trial of the sample): that
+    harness runs its previous stable release instead. The release and why are recorded in the same way, before any
+    trial of the sample.
+- **The same model for all three:** DeepSeek Flash, through the metering proxy.
+- **Recorded in one commit to this section before the run:**
+  - **Invincible-agent:** its full hash.
+  - **The two baselines:** their versions, as read that day, with the date and the channel.
+  - **The rig:** that same main commit. It sets `bench/versions.env` and `swebv-heldout.sh`'s expected versions to the
+    baselines' versions.
+  - **Harbor:** `bench/requirements.lock`, now 0.28.0.
+  - **The dataset:** `sha256:b934b0cc3dc800fe945eaf9f1623329db97ee3133c706d20644524c7759fb341`.
+  - **Nothing of the sample has run before that commit.**
+- **The first test's versions differ.** It ran Claude Code 2.1.337 and Droid 1.28.0. The two tests' results are
+  reported side by side and never pooled.
+- **Runs:** one a harness, side by side, as the first.
+
+**The driver:** `RIG_PIN=<the rig's commit> bench/plans/swebv-heldout.sh --run --splits
+bench/splits/swebv-heldout-2.json --label-prefix swebv-heldout2 --ia-commit <IA's hash>`, both hashes the ones recorded
+above. It takes the split's own size since #148. Before that, it required exactly 100 tasks.
+
+**Cost and time, estimated:**
+- **Cost:** the first run cost $6.53 for 100 tasks (IA $2.36, Claude Code $1.77, Droid $2.40), so 322 tasks cost about
+  $21, at the first run's versions. The baselines' newer releases may cost and take otherwise: inferred.
+- **Time:** the first run's jobs took IA 9 h 19 m, Droid 7 h 52 m and Claude Code 6 h 29 m for 100 tasks. They ran side
+  by side at concurrency 1 each, CI-gate holds included. IA sets the pace, so 322 tasks take about 30 hours
+  (scaled from IA's: inferred). The driver runs in the windows between TB2 runs and resumes in parts, so that's two or
+  three days of windows.
+- **The cap:** about $7–9 a day, well under the $40 a day.
+
+**When:** not before the improvements merge and the TB2 head-to-head has finished. The orchestrator schedules it.
+
+**Fixed before any run.** This section, the sample and the power script were set in #147 on 12 Dec 2026, before any run
+on these tasks. That includes the rule that picks the baselines' versions; the versions themselves, and IA's hash, are
+recorded in their own commit before the run, as above.

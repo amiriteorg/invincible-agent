@@ -12,6 +12,11 @@
   tools. A server offered over ACP without it is left out, and said so. A reply over ACP is held to the same 32 MB as a
   stdio or HTTP server's. The ACP layer uses the SDK's unstable entry for this, as the stable schema refuses such a
   server.
+- In a container whose CPU quota is below what `nproc` reports, the system prompt says so again (`- CPUs: 1 usable (a
+  container limit; nproc and the like report 32): …`). It had compared the quota with Node's `availableParallelism()`,
+  which applies the quota itself since libuv 1.49, so the line never showed, and runs sized their builds by `nproc`.
+- A container's memory limit below what `free` reports gets a line of its own in the system prompt (`- Memory: 2 GiB
+  usable (a container limit; free and the like report 181 GiB): …`).
 
 ## 0.3.0
 

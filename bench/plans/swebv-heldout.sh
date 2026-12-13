@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # SWE-bench Verified held-out head-to-head driver: Invincible-agent (6a2a2a5) vs the TB2 repeats'
-# Claude Code (2.1.337) and Droid (1.28.0) on the 100-task held-out sample pinned in
-# bench/splits/swebv-heldout.json (#119). Same model (deepseek/deepseek-flash), blocked through
+# Claude Code (2.1.337) and Droid (1.28.0) on a held-out sample pinned in a splits file: by default
+# bench/splits/swebv-heldout.json (#119, 100 tasks); another, of any size from 30, with --splits.
+# Same model (deepseek/deepseek-flash), blocked through
 # SWE-bench's own filter (invbench-filter-swebv), headless, install cache, peak hold, and spend/
 # balance caps as the TB2 repeats.
 #
-# Count recommendation: default RUNS=1 (100 tasks x 3 harnesses = 300 trials, ~13-20 h off-peak,
+# Count recommendation, for the first sample: default RUNS=1 (100 tasks x 3 harnesses = 300 trials, ~13-20 h off-peak,
 # ~$12-$15). That fits the Wed 16 / Thu 17 Dec schedule (either in Fri ~13:30 -> Sat 10:00 UTC if
 # smoke confirms fast trials, or right after tb2-headtohead.sh exits) and the post-TB2 DeepSeek
 # balance. Pass --runs 3 (or RUNS=3) if the smoke estimate, balance (~$36-$45) and schedule
@@ -30,16 +31,16 @@
 # exception_type != CancelledError, which is what Harbor 0.28 records on SIGTERM). Resumed parts
 # launch each harness with its exact remaining task list side by side under one shared
 # invbench-filter-swebv and one spend ledger, and bench/h2h_report.py accepts multi-part logical
-# runs as PART1+PART2 (requiring 100/100 completed tasks once per harness, zero duplicates).
+# runs as PART1+PART2 (requiring every sample task completed once per harness, zero duplicates).
 #
 # Usage (read-only preview first; install and run as root on Ultra):
 #   bench/plans/swebv-heldout.sh [--splits PATH]                 dry run (default): checks pins,
 #                                                                splits, and TB2 window; spends $0
 #   bench/plans/swebv-heldout.sh --check-window                  exit 0 if window open, 4 if closed
 #   bench/plans/swebv-heldout.sh --pull [--splits PATH]          pull, verify, gitcheck, and build
-#                                                                the 100 pinned SWE-bench images
+#                                                                the sample's pinned SWE-bench images
 #   bench/plans/swebv-heldout.sh --smoke [--splits PATH]         3-task smoke per harness (outside
-#                                                                the 100) + print time/cost estimate
+#                                                                the sample) + print time/cost estimate
 #   bench/plans/swebv-heldout.sh --run [--runs 1|3] [--splits PATH]
 #                                                                verify/run smoke first, verify
 #                                                                images, then run 1..RUNS full runs
@@ -53,10 +54,10 @@
 # Options:
 #   --dry-run                preview pins, splits, window status and commands (default; spends $0)
 #   --check-window           print TB2 window status and exit 0 (open) or 4 (closed)
-#   --pull                   pull, verify, gitcheck and build the 100 held-out SWE-bench images
+#   --pull                   pull, verify, gitcheck and build the sample's held-out SWE-bench images
 #   --smoke                  run the 3-task smoke per harness and print time/cost estimate
-#   --run                    run smoke (unless already clean) then 1..RUNS of the 100 held-out tasks
-#   --runs N                 number of 100-task runs per harness: 1..3 (default: $RUNS or 1)
+#   --run                    run smoke (unless already clean) then 1..RUNS full runs of the sample
+#   --runs N                 number of full runs of the sample per harness: 1..3 (default: $RUNS or 1)
 #   --splits PATH            path to swebv-heldout.json (auto-discovered if omitted)
 #   --ia-commit SHA          40-hex Invincible-agent commit (default: 6a2a2a56407b60ca658852f71545728c0f148fcb)
 #   --label-prefix PREFIX    job label prefix (default: swebv-heldout)
@@ -86,7 +87,7 @@ EXPECTED_DROID_VERSION="1.28.0"
 MODEL="deepseek/deepseek-flash"
 HARNESSES=(invincible-agent claude-code droid)
 # Three fast, diverse tasks from the 20-task blocked oracle run (swebv-oracle-20261207d__blocked.json),
-# all in swebv-heldout.json's excluded set and outside the 100-task sample (images already on Ultra).
+# all in swebv-heldout.json's excluded set and outside the sample (images already on Ultra).
 SMOKE_TASKS=(django__django-11815 scikit-learn__scikit-learn-13779 pytest-dev__pytest-6197)
 
 MODE="dry-run"
@@ -591,7 +592,7 @@ droid_ver=$(sed -n 's/^DROID_VERSION=\([^[:space:]#]*\).*/\1/p' "$RIG_DIR/versio
 [[ $cc_ver == "$EXPECTED_CC_VERSION" ]] || die "versions.env CLAUDE_CODE_VERSION='$cc_ver', expected '$EXPECTED_CC_VERSION'"
 [[ $droid_ver == "$EXPECTED_DROID_VERSION" ]] || die "versions.env DROID_VERSION='$droid_ver', expected '$EXPECTED_DROID_VERSION'"
 
-# Validate swebv-heldout.json invariants, pin match, and smoke-task disjointness; load the 100 sample IDs.
+# Validate the splits file's invariants, pin match, and smoke-task disjointness; load the sample's IDs (30 or more).
 SAMPLE_TASKS=()
 while IFS= read -r task_id; do
   if [[ -n $task_id ]]; then SAMPLE_TASKS+=("$task_id"); fi
@@ -613,8 +614,10 @@ excluded = data.get("excluded")
 seed = data.get("seed")
 dataset = data.get("dataset") or {}
 
-if not isinstance(sample, list) or len(sample) != 100 or len(set(sample)) != 100:
-    sys.exit("splits error: 'sample' must contain 100 unique task IDs")
+if not isinstance(sample, list) or len(set(sample)) != len(sample):
+    sys.exit("splits error: 'sample' must be a list of unique task IDs")
+if len(sample) < 30:
+    sys.exit("splits error: 'sample' must hold at least 30 unique task IDs (bench/h2h_report.py rests no BEST on fewer)")
 if sample != sorted(sample):
     sys.exit("splits error: 'sample' must be sorted alphabetically")
 if not isinstance(excluded, dict):
@@ -642,7 +645,9 @@ for iid in sample:
     print(iid)
 PY
 )
-(( ${#SAMPLE_TASKS[@]} == 100 )) || die "failed to load 100 held-out tasks from $SPLITS"
+SAMPLE_SIZE=$("$PY" -I -c 'import json, sys; print(len(json.load(open(sys.argv[1], encoding="utf-8"))["sample"]))' "$SPLITS")
+(( ${#SAMPLE_TASKS[@]} >= 30 && ${#SAMPLE_TASKS[@]} == SAMPLE_SIZE )) \
+  || die "failed to load the $SAMPLE_SIZE held-out tasks of $SPLITS (got ${#SAMPLE_TASKS[@]})"
 
 SAMPLE_TASK_ARGS=()
 for t in "${SAMPLE_TASKS[@]}"; do SAMPLE_TASK_ARGS+=(--task "$t"); done
@@ -1156,10 +1161,10 @@ if [[ $MODE == dry-run ]]; then
   for (( r = 1; r <= RUNS; r++ )); do
     pj=$(mktemp)
     inspect_run_parts "${LABEL_PREFIX}-${r}" "$pj"
-    line=$("$PY" -I - "$pj" <<'PY'
+    line=$("$PY" -I - "$pj" "${#SAMPLE_TASKS[@]}" <<'PY'
 import json, sys
 p = json.load(open(sys.argv[1], encoding="utf-8"))
-bits = ", ".join(f"{h} {info['done']}/100" for h, info in p["harnesses"].items())
+bits = ", ".join(f"{h} {info['done']}/{sys.argv[2]}" for h, info in p["harnesses"].items())
 extra = f" -> next {p['part_label']}" if p["status"] == "resume" else ""
 print(f"    {p['run_label']}: {p['status']}{extra} ({bits})")
 PY
@@ -1183,9 +1188,9 @@ ${run_summary%$'\n'}
   TB2 window:    $w_state (deadline=$w_deadline; $w_reason)
 
 Commands:
-  1. Pull/verify/gitcheck/build 103 pinned images (outside task slots, open TB2 window):
+  1. Pull/verify/gitcheck/build $PULL_COUNT pinned images (outside task slots, open TB2 window):
        bash ${BASH_SOURCE[0]} --pull --splits $SPLITS
-  2. 3-task smoke per harness (outside the 100) + measured time/cost estimate:
+  2. 3-task smoke per harness (outside the sample) + measured time/cost estimate:
        bash ${BASH_SOURCE[0]} --smoke --splits $SPLITS
   3. Full held-out run(s) (verifies smoke + images first; resumes stopped parts; refuses if TB2 window closed):
        bash ${BASH_SOURCE[0]} --run --runs $RUNS --splits $SPLITS
@@ -1270,7 +1275,7 @@ run_smoke() {
     rem_now=$(printf '%s\n' "$w_now" | sed -n 's/^WINDOW_REMAINING_SEC=//p' | head -n 1)
   fi
   if ! smoke_verify_and_estimate "$SMOKE_LABEL" "$rem_now"; then
-    die "smoke FAILED ($SMOKE_LABEL): refusing to start 100-task runs" 3
+    die "smoke FAILED ($SMOKE_LABEL): refusing to start the full runs" 3
   fi
   log "smoke ok ($SMOKE_LABEL)"
 }
@@ -1282,7 +1287,7 @@ if [[ $MODE == smoke ]]; then
 fi
 
 # ------------------------------------------------------------------------------------ mode: run
-# 1. Smoke must pass before any 100-task paid run starts.
+# 1. Smoke must pass before any full paid run starts.
 smoke_dirs_exist=0
 for h in "${HARNESSES[@]}"; do
   if [[ -d "$B/jobs/${SMOKE_LABEL}__${h}__${MODEL_SLUG}__named${#SMOKE_TASKS[@]}" ]]; then
@@ -1294,17 +1299,17 @@ done
 if (( FORCE_SMOKE )); then
   run_smoke
 elif (( smoke_dirs_exist )); then
-  log "found existing smoke job(s) for $SMOKE_LABEL; verifying before starting 100-task runs"
+  log "found existing smoke job(s) for $SMOKE_LABEL; verifying before starting the full runs"
   if ! smoke_verify_and_estimate "$SMOKE_LABEL" "$w_rem"; then
     die "existing smoke ($SMOKE_LABEL) FAILED verification; fix and re-run with a new --smoke-label" 3
   fi
   log "existing smoke ok ($SMOKE_LABEL)"
 else
-  log "no smoke found for $SMOKE_LABEL; running 3-task smoke first before any 100-task run"
+  log "no smoke found for $SMOKE_LABEL; running 3-task smoke first before any full run"
   run_smoke
 fi
 
-# 2. Verify all 100 pinned SWE-bench images are on the host before starting run 1.
+# 2. Verify all the sample's pinned SWE-bench images are on the host before starting run 1.
 if [[ ${INVBENCH_SKIP_IMAGE_VERIFY:-0} != 1 ]]; then
   log "verifying all ${#SAMPLE_TASKS[@]} pinned SWE-bench task images are present"
   PYTHONPATH="$RIG_DIR" "$PY" -m invbench.swebench images verify "${SAMPLE_TASK_ARGS[@]}" \
@@ -1327,7 +1332,7 @@ print(json.load(open(sys.argv[1], encoding="utf-8"))["status"])
 PY
   )
   if [[ $run_status == complete ]]; then
-    log "run $run_idx/$RUNS ($run_label) already complete (100/100 per harness); skipping"
+    log "run $run_idx/$RUNS ($run_label) already complete (${#SAMPLE_TASKS[@]}/${#SAMPLE_TASKS[@]} per harness); skipping"
     rm -f "$plan_json"
     continue
   fi

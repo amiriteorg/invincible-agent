@@ -23,6 +23,7 @@ const machineFree = (prompt: string): string =>
     .replace(/^- Platform: .*$/m, "- Platform: <platform>")
     .replace(/^- Shell: .*$/m, "- Shell: <shell>")
     .replace(/^- CPUs: .*$/m, "- CPUs: <cpus>")
+    .replace(/^- Memory: .*\n/m, "")
     .replace(/^- Date: .*$/m, "- Date: <date>")
     .replace(/^- Git repository: .*$/m, "- Git repository: <git>");
 
