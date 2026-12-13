@@ -346,6 +346,30 @@ data the task gives, one check must compare them with something the computation 
 10 Dec 2026. These arms were set in #141 on 10 Dec 2026, before any run: that commit is this A/B's pre-registration.
 The fix doesn't merge before both steps hold.
 
+**Added 13 Dec 2026, before any run of it: the named-task A/B, which now decides.**
+
+- **Step 1 failed on 12 Dec 2026.** The traps went from 51 to 50 successes of 54. Where the gate never fired, 23 → 21
+  of 24; where it fired, 28 → 29 of 30. The arms send the model the same prompts until the gate fires, so the loss came
+  from traps the fix couldn't reach. That result stands and is reported with this one.
+- **Why this is a different test, not step 1 again.** The traps are synthetic and few of them make the error this line
+  targets. This A/B runs real TB2 development tasks whose results are numbers computed from given data. In three of
+  them, IA's own trials (the 6 Dec run and the two repeats) checked those numbers against its own earlier output, or
+  set aside a value the task stated, and failed: model-extraction-relu-logits, extract-elf and gcode-to-text. The
+  fourth, raman-fitting, is a fit to given data that IA passed, kept to show harm. It measures passes on those tasks,
+  with its own rule, set here before any run. Its arms take turns round by round, because tasks chosen for failing
+  regress to the mean and the rig's load drifts.
+- **The run:** `dev14-ab.sh --label gate-numbers --base-commit <BEFORE> --after-commit <AFTER> --tasks
+  model-extraction-relu-logits,extract-elf,gcode-to-text,raman-fitting --rounds 8`. That's 32 trials an arm, DeepSeek
+  Flash, the rig's TB2 overlays, with `BEFORE` and `AFTER` as above. The plan's options come with #165.
+- **The rule:** `quality_rule.py named` (#165): after less base at least +4 passes of 32, no task worse by more than 2,
+  and the cost per pass at most 1.10 × the base's. A trial that never started voids it.
+- **No harm elsewhere:** dev14 at k = 3 on the same commits, by step 2's rule (D's lower bound −2 or more of 42).
+- **Expected:** IA passed 7 of 12 on these four tasks (0.58) in those three runs. If the line stops the self-confirming check,
+  +0.2 to +0.3. At 32 an arm the power is 0.53 for +0.2 and 0.87 for +0.3; dev14 alone, with only raman-fitting of
+  these in it, has 0.09.
+- **Cost, estimated:** about $2–2.6 for the 64 trials, and $1.2–1.3 an arm for dev14.
+- **When:** after the head-to-head, when the orchestrator schedules it. The fix doesn't merge before both hold.
+
 ### The container's limits: `container-limits`
 
 **The fix** (`src/util/cpus.ts`, `src/util/memory.ts`, `src/agent/prompt.ts`): the system prompt's CPU line counts what
