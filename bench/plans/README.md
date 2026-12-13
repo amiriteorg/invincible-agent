@@ -359,15 +359,16 @@ The fix doesn't merge before both steps hold.
   with its own rule, set here before any run. Its arms take turns round by round, because tasks chosen for failing
   regress to the mean and the rig's load drifts.
 - **The run:** `dev14-ab.sh --label gate-numbers --base-commit <BEFORE> --after-commit <AFTER> --tasks
-  model-extraction-relu-logits,extract-elf,gcode-to-text,raman-fitting --rounds 8`. That's 32 trials an arm, DeepSeek
+  model-extraction-relu-logits,extract-elf,gcode-to-text,raman-fitting --rounds 12`. That's 48 trials an arm, DeepSeek
   Flash, the rig's TB2 overlays, with `BEFORE` and `AFTER` as above. The plan's options come with #165.
-- **The rule:** `quality_rule.py named` (#165): after less base at least +4 passes of 32, no task worse by more than 2,
+- **The rule:** `quality_rule.py named` (#165): after less base at least +7 passes of 48, no task worse by more than 2,
   and the cost per pass at most 1.10 × the base's. A trial that never started voids it.
 - **No harm elsewhere:** dev14 at k = 3 on the same commits, by step 2's rule (D's lower bound −2 or more of 42).
 - **Expected:** IA passed 7 of 12 on these four tasks (0.58) in those three runs. If the line stops the self-confirming check,
-  +0.2 to +0.3. At 32 an arm the power is 0.53 for +0.2 and 0.87 for +0.3; dev14 alone, with only raman-fitting of
-  these in it, has 0.09.
-- **Cost, estimated:** about $2–2.6 for the 64 trials, and $1.2–1.3 an arm for dev14.
+  +0.2 to +0.3. At 48 an arm the rule's power is 0.74–0.78 for +0.2 and 0.97–0.98 for +0.3, and a fix that changes
+  nothing passes it 5–8% of the time (`named_power.py`, #165, at these tasks' rates read three ways). dev14 alone,
+  with only raman-fitting of these in it, has 0.09.
+- **Cost, estimated:** about $3–3.9 for the 96 trials, and $1.2–1.3 an arm for dev14.
 - **When:** after the head-to-head, when the orchestrator schedules it. The fix doesn't merge before both hold.
 
 ### The container's limits: `container-limits`
