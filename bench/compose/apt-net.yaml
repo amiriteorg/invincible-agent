@@ -1,7 +1,8 @@
 # Compose overlay for every Terminal-Bench 2.0 task container: apt's network settings, the same for every harness.
 # From 10 Dec 2026 18:00 UTC, agent setup's apt-get hung on Debian's mirror (deb.debian.org) in bookworm task containers,
 # now and then and for every harness, while the host's own requests to the mirror were fine. Harbor stops a setup after
-# 360 s, and the trial is lost (none of 168 such setups hung on 6-9 Dec; 50 of 96 did on 12 Dec). apt's defaults let a
+# 360 s, and the trial is lost: none of 168 such setups hung on 6-9 Dec, 50 of 96 did on 12 Dec, and tb2-repeat-2's
+# Claude Code run lost 20 trials to it. apt's defaults let a
 # stalled connection hold for 120 s before it retries, so a few stalls outlast agent setup. With compose/apt-net.conf, a
 # stall is dropped after 20 s and the download tried again, up to 3 more times. The settings hold for every apt in the
 # container, the agent's own included, and for every harness alike.
