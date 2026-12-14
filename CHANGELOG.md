@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.4.0
+
+The first release on npm since 0.2.0: 0.3.0's tag never published (npm refused its upload with a 404 on 9 December),
+so 0.4.0 carries 0.3.0's changes below as well as these.
+
 - MCP servers the client offers over the ACP connection itself (the ACP RFD "MCP-over-ACP": `"type": "acp"` in
   `session/new`'s `mcpServers`): their tools join the session like any MCP server's, each call an `mcp/message` request
   to the client, with no MCP handshake. A client with tools of its own (an app that isn't on the agent's computer, such
