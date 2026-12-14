@@ -303,30 +303,29 @@ describe("paths a task names", () => {
     assert.deepEqual(missingPaths("Write the result to /app/out.txt.", exists), ["/app/out.txt"], "an output the task asks for is still named");
   });
 
-  it("leave out, as missing, a program named only inside a command the task shows (no extension): that command builds or runs it", () => {
-    const exists = (p: string) => p === "/app";
-    // The binary a shown build makes without naming it as an output, in an inline command and in a code block.
+  it("leave out, as missing, a program only a command the task shows builds and runs: the build makes it", () => {
+    const exists = (p: string) => p === "/app" || p === "/usr";
+    // Built and run in one shown command: a compiler or build tool in the span, or the program's own source beside it.
     assert.deepEqual(missingPaths("Write /app/src/tool.rs so that I can run `rustc /app/src/tool.rs && /app/src/tool 5`.", exists), ["/app/src/tool.rs"]);
     assert.deepEqual(
       missingPaths("Put your program in /app/src/prog.c. I will test it with:\n\n```\ncc -std=c11 /app/src/prog.c && /app/src/prog 3\n```\n", exists),
       ["/app/src/prog.c"],
     );
-    assert.deepEqual(missingPaths("Put your program in /app/src/prog.c. I run it as:\n\n    cc /app/src/prog.c && /app/src/prog 3\n", exists), [
-      "/app/src/prog.c",
-    ]);
-    // A path alone in its own code span is a name, as in prose; and one named in prose is named wherever else it appears.
+    assert.deepEqual(missingPaths("Write /app/x/main.go; I'll use `cd /app/x && go build && /app/x/main`.", exists), ["/app/x/main.go"]);
+    // Still named: a path alone in its own span, one the prose names, a file with an extension, and a program no
+    // shown command builds (it is the deliverable, or something already there).
     assert.deepEqual(missingPaths("Save the answer to `/app/answer.txt`.", exists), ["/app/answer.txt"]);
-    assert.deepEqual(
-      missingPaths("Write /app/run.sh; I will call `bash /app/run.sh /app/data.csv`.", exists),
-      ["/app/run.sh", "/app/data.csv"],
-      "a file with an extension is still named",
-    );
-    assert.deepEqual(
-      missingPaths("It must run as `python /app/solve.py --fast`.", exists),
-      ["/app/solve.py"],
-      "a deliverable named only in its command is still named",
-    );
     assert.deepEqual(missingPaths("Produce /app/report.json. Check it with `jq . /app/report.json`.", exists), ["/app/report.json"]);
+    assert.deepEqual(missingPaths("It must run as `python /app/solve.py --fast`.", exists), ["/app/solve.py"]);
+    assert.deepEqual(missingPaths("Install the CLI so that `/usr/local/bin/mytool --version` prints 1.0.", exists), ["/usr/local/bin/mytool"]);
+    assert.deepEqual(missingPaths("Make sure `/app/solution/run --input x` prints the total.", exists), ["/app/solution/run"]);
+    assert.deepEqual(missingPaths("`cat /app/answer` should print 42.", exists), ["/app/answer"]);
+    assert.deepEqual(missingPaths("Put them in a folder, where `ls /app/results/` shows them.", exists), ["/app/results"]);
+    // Prose indented in a list is prose, not a command.
+    assert.deepEqual(missingPaths("- Build the server:\n    - the compiled binary must be at /app/build/server, built with `make`\n", exists), [
+      "/app/build/server",
+    ]);
+    assert.deepEqual(missingPaths("1. Build it.\n    The tool goes to /app/bin/tool.\n", exists), ["/app/bin/tool"]);
   });
 });
 

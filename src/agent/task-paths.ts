@@ -30,28 +30,43 @@ export function commandOutputs(text: string): string[] {
   return [...new Set([...text.matchAll(OUTPUT)].map((match) => match[1]!.replace(/[.,;:!?]+$/, "")))];
 }
 
-/** A command the task shows: a fenced block, an indented line, or an inline code span. */
-const CODE = /```[\s\S]*?```|^(?: {4}|\t).*$|`[^`\n]+`/gm;
+/** A command the task shows: a fenced block or an inline code span (an indented line may be a list's prose). */
+const CODE = /```[\s\S]*?```|`[^`\n]+`/g;
+
+/** A command that builds a program: a compiler or a build tool. */
+const BUILDS =
+  /(?:^|[\s;&|(])(?:cc|gcc|g\+\+|c\+\+|clang|clang\+\+|rustc|cargo|go\s+build|make|cmake|javac|ghc|ocamlopt|ocamlfind|nim|zig\s+build-exe|swiftc|kotlinc|fpc|gfortran)(?=[\s;&|)]|$)/;
 
 /**
- * The absolute paths without an extension that `text` mentions only inside the commands it shows, never in its prose
- * nor alone in a code span of their own: the programs a shown command builds or runs (`rustc /app/x/main.rs && /app/x/main 3` builds /app/x/main without
- * naming it as an output). "Save it to `/app/out.txt`" names a deliverable; "I can run `build && /app/x/main`" says
- * what the user will do, and an agent told to make that binary leaves a file the task didn't ask for.
+ * The programs a command the task shows builds and runs, which `text` mentions only inside such a command, never in
+ * its prose nor alone in a code span of their own: `rustc /app/x/main.rs && /app/x/main 3` builds /app/x/main without
+ * naming it as an output, and an agent told it is missing builds it and leaves a file the task didn't ask for. A
+ * program counts as built when its span runs a compiler or build tool, or holds its own source (/app/x/main beside
+ * /app/x/main.rs). A path with an extension, or one no shown command builds (`cat /app/answer`, `/usr/local/bin/tool
+ * --version`: a deliverable, or something there already), is never left out.
  */
 export function commandOnlyPaths(text: string): string[] {
-  const spans = [...text.matchAll(CODE)].map((m) => ({ start: m.index, end: m.index + m[0].length, body: m[0].replace(/^`+|`+$/g, "").trim() }));
+  const spans = [...text.matchAll(CODE)].map((m) => ({
+    start: m.index,
+    end: m.index + m[0].length,
+    code: m[0],
+    body: m[0].replace(/^`+|`+$/g, "").trim(),
+  }));
   const named = new Set<string>();
-  const inCommands = new Set<string>();
+  const built = new Set<string>();
   for (const match of text.matchAll(PATH)) {
     const path = match[0].replace(/[.,;:!?]+$/, "").replace(/\/+$/, "");
     const span = spans.find((s) => match.index >= s.start && match.index < s.end);
-    if (span === undefined || span.body.replace(/[.,;:!?/]+$/, "") === path) named.add(path);
-    else inCommands.add(path);
+    if (span === undefined || span.body.replace(/[.,;:!?/]+$/, "") === path) {
+      named.add(path);
+      continue;
+    }
+    const base = path.split("/").pop() ?? "";
+    if (/\.[\w+-]+$/.test(base)) continue;
+    const ownSource = new RegExp(`${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.[A-Za-z0-9+]+(?![\\w/])`).test(span.code);
+    if (BUILDS.test(span.body) || ownSource) built.add(path);
   }
-  // Only a path without an extension: a built program (/app/x/main). A file with one (/app/solve.py) named only in a
-  // command may well be the deliverable ("it must run as `python /app/solve.py`"), so it is still named.
-  return [...inCommands].filter((path) => !named.has(path) && !/\.[\w+-]+$/.test(path.split("/").pop() ?? ""));
+  return [...built].filter((path) => !named.has(path));
 }
 
 /**

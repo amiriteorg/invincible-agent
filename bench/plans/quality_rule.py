@@ -260,6 +260,8 @@ def main(argv: list[str]) -> int:
                     raise ValueError(f"{job} is not a folder")
             check_tb2_started({f"{arm} {job.name}": job for arm, jobs in (("base", args.base), ("after", args.after)) for job in jobs})
             runs, unpriced = named_runs(args.base, args.after)
+            if args.gain < 1:
+                raise ValueError(f"--gain {args.gain}: the bar for D is at least 1")
             verdict = decide(runs, "named", "base", "after", gain=args.gain)
         else:
             for job in (args.base, args.after):

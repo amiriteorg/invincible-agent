@@ -10,6 +10,6 @@
     ]
   },
   "measures": [
-    "a program the task's own command builds without naming it as an output (a relative -o), then runs by its absolute path: named as missing by the end-of-run note before command-paths"
+    "a program the task's own command builds (a relative -o) and runs by its absolute path: named as missing by the end-of-run note before command-paths"
   ]
 }

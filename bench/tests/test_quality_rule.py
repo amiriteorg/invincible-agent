@@ -217,6 +217,11 @@ class NamedTest(unittest.TestCase):
         short = self.verdict(self.rounds({"a": 4, "b": 11}, {"a": 8, "b": 11}) + ["--gain", "5"])
         self.assertEqual((short["D"], short["holds"]), (4, False))
 
+    def test_a_bar_below_one_is_refused(self):
+        out = self.run_rule(self.rounds({"a": 4, "b": 11}, {"a": 4, "b": 11}) + ["--gain", "0"])
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("the bar for D is at least 1", out.stderr)
+
     def test_without_gain_the_bar_is_named_gain(self):
         v = self.verdict(self.rounds({"a": 4, "b": 11}, {"a": 9, "b": 11}))
         self.assertEqual((v["D"], v["holds"]), (5, False))
