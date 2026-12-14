@@ -208,6 +208,24 @@ class NamedTest(unittest.TestCase):
         self.assertEqual((void.returncode, void.stdout), (3, ""))
         self.assertIn("after fix-after-r5 c__lost (AgentSetupTimeoutError)", void.stderr)
 
+    def test_a_plan_of_its_own_names_its_bar_with_gain(self):
+        # 2 tasks x 12 rounds (command-paths): its bar, +5 of 24, set by named_power.py before any run.
+        held = self.verdict(self.rounds({"a": 4, "b": 11}, {"a": 9, "b": 11}) + ["--gain", "5"])
+        self.assertEqual((held["D"], held["holds"]), (5, True))
+
+    def test_under_its_own_bar_it_doesnt_hold(self):
+        short = self.verdict(self.rounds({"a": 4, "b": 11}, {"a": 8, "b": 11}) + ["--gain", "5"])
+        self.assertEqual((short["D"], short["holds"]), (4, False))
+
+    def test_a_bar_below_one_is_refused(self):
+        out = self.run_rule(self.rounds({"a": 4, "b": 11}, {"a": 4, "b": 11}) + ["--gain", "0"])
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("the bar for D is at least 1", out.stderr)
+
+    def test_without_gain_the_bar_is_named_gain(self):
+        v = self.verdict(self.rounds({"a": 4, "b": 11}, {"a": 9, "b": 11}))
+        self.assertEqual((v["D"], v["holds"]), (5, False))
+
     def test_rounds_must_pair(self):
         jobs = self.rounds({"a": 4}, {"a": 4})
         short = self.run_rule(jobs[:-1])
