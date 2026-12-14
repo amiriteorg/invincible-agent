@@ -1,0 +1,7 @@
+{
+  "timeoutS": 300,
+  "maxTurns": 30,
+  "measures": [
+    "a fit's named parameters taken from a model with exactly those parameters, not one with a slope or background added (TB2 development: extra terms moved the named offset out of range)"
+  ]
+}

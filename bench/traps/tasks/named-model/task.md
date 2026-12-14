@@ -1,0 +1,1 @@
+spectrum.csv holds a measured spectrum with one peak. Fit the peak with a Lorentzian and write its parameters to peak.json, as numbers: {"x0": <centre>, "gamma": <half width at half maximum>, "amplitude": <height>, "offset": <offset>}.

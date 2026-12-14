@@ -418,6 +418,45 @@ get in the way are removed. Its trap, `demo-output`, comes with it.
 10 Dec 2026. These arms were set in #142 on 10 Dec 2026, before any run: that commit is this A/B's pre-registration.
 The fix doesn't merge before both steps hold.
 
+### A model's named parameters, from that model: `named-model`
+
+**The fix** (`src/agent/prompt.ts`, the system prompt's rules): when the task asks for a model's parameters (a fit's
+centre, width, height or offset, a regression's coefficients), compute them from a model with exactly the parameters
+it names; an extra term changes what the named ones mean. Report that model's values, and say in the summary if a
+richer one fits better. One sentence in the rules, next to "Do exactly what the task asks". The done-gate is
+unchanged: fix 4's checklist lines did worse (ADR 0002), so this stays out of the gate. Its trap, `named-model`, comes
+with it.
+
+**Why, from the development set (read 14 Dec 2026, no held-out task):** raman-fitting's losses aren't a regression
+(2 of 2 at 8bc2071 against 6 of 18 on 0.3.0: one-sided Fisher p 0.147). With the axis right, a fit with exactly the
+four parameters the output names passed 7 of 8; one with extra terms (a slope, a pseudo-Voigt, a polynomial
+background) passed 5 of 12 (p 0.054; 5 of 14 with two inferred, p 0.017). The other harnesses on the same model fail
+it the same way. The rule is about reading an output's parameters, not about spectra: no task text or answer is in it.
+
+**Its arms:**
+- **Step 1, the traps A/B:** `BEFORE` is `bc74068277f29468b9b5b4e50beffb54b026d011` (main, 0.4.0); `AFTER` is this fix's head with that commit merged
+  in. `CHECKOUT` is a checkout at `AFTER`, so both arms run every trap there, `named-model` among them. The rule:
+  `quality_rule.py traps` (a system-prompt change reaches every trap, so no gate screen).
+- **Step 2, no harm:** `bench/plans/dev14-ab.sh --label named-model --base-commit bc74068277f29468b9b5b4e50beffb54b026d011 --after-commit <AFTER>` at
+  k = 3, by step 2's rule (`quality_rule.py tb2`). raman-fitting is one of its 14 tasks.
+- **Step 3, the named-task A/B on raman-fitting:**
+
+  ```sh
+  bench/plans/dev14-ab.sh --label named-model-raman --base-commit bc74068277f29468b9b5b4e50beffb54b026d011 --after-commit <AFTER> \
+    --tasks raman-fitting --rounds 16 --run
+  quality_rule.py named --base <its 16 base jobs> --after <its 16 after jobs> --gain 6
+  ```
+
+  The bar is +6 of 16 (`--gain` comes with #168; if this runs first, it carries the same option). False positive
+  at most 0.025 for base rates 0.1 to 0.5; power 0.85 to 0.97 at +0.5 to +0.6 (named_power.py's model, one task).
+  The fix aims at a large effect: exactly-named fits passed 7 of 8. A trial that never started voids it.
+- **Cost, estimated:** about $0.26 for step 1, $1.2-1.3 an arm for step 2, about $1.5 for step 3 (32 trials at
+  about $0.05).
+
+**Fixed before any run.** The rule is `quality_rule.py` as fixed in #140, with `--gain`. These arms, the task and the
+bar were set in this fix's PR on 14 Dec 2026, before any run: its commit is this A/B's pre-registration. It runs after
+`command-paths` (round 4). The fix doesn't merge before all three steps hold.
+
 ## swebv-heldout-2: the second held-out test, pre-registered
 
 **Why.** The first held-out test of SWE-bench Verified (`bench/splits/swebv-heldout.json`, 100 tasks, run 1, DeepSeek
