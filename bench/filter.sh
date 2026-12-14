@@ -394,9 +394,12 @@ github_quota_wait() {   # [<calls the self-test needs>, 6]
   while :; do
     out=$(github_quota) && [[ -n $out ]] || { log "GitHub's API limit couldn't be read: the self-test goes on"; return 0; }
     read -r rem reset <<< "$out"
+    [[ $rem =~ ^[0-9]+$ && $reset =~ ^[0-9]+$ ]] || { log "GitHub's API limit couldn't be read ($out): the self-test goes on"; return 0; }
     (( rem >= want )) && return 0
     (( waited < 3600 )) || { log "GitHub's API limit still has $rem calls after an hour's wait: the self-test goes on"; return 0; }
     t=$(( reset > $(now) ? reset - $(now) + 15 : 60 ))
+    (( t <= 3600 - waited )) || t=$(( 3600 - waited ))   # never past the hour, whatever the clocks say
+    (( t >= 1 )) || t=1
     log "GitHub's API limit has $rem calls for this host, fewer than the self-test's $want: waiting ${t} s for its reset"
     nap "$t"
     waited=$(( waited + t ))

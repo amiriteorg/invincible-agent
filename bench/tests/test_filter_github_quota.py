@@ -41,8 +41,10 @@ class GithubQuotaWaitTest(unittest.TestCase):
         date +%s fixed at 1000, and nap recording its seconds."""
         script = (
             'readings=(' + " ".join(f'"{r}"' for r in readings) + ')\n'
-            'i=0\n'
-            'github_quota() { local r=${readings[$i]}; i=$((i + 1)); [[ -n $r ]] || return 1; echo "$r"; }\n'
+            # github_quota runs in a command substitution (a subshell): its count of readings lives in a file.
+            'count=$(mktemp)\n'
+            'echo 0 > "$count"\n'
+            'github_quota() { local i; i=$(cat "$count"); echo $((i + 1)) > "$count"; local r=${readings[$i]}; [[ -n $r ]] || return 1; echo "$r"; }\n'
             'now() { echo 1000; }\n'
             'nap() { echo "NAP $1"; }\n'
             f'github_quota_wait {want}\n'
@@ -60,9 +62,9 @@ class GithubQuotaWaitTest(unittest.TestCase):
 
     def test_too_few_calls_waits_for_the_reset_then_starts(self):
         r = self.run_wait(["2 1200", "60 4600"])
-        self.assertIn("NAP 215", r.stdout)            # until the reset (200 s from now), and 15 s more
-        self.assertIn("RC 0", r.stdout)
+        self.assertEqual(r.stdout.split(), ["NAP", "215", "RC", "0"])   # one wait: to the reset (200 s from now), 15 s more
         self.assertIn("2 calls", r.stderr)
+        self.assertNotIn("after an hour", r.stderr)
 
     def test_an_unreadable_limit_goes_on(self):
         # No reading: the probes then decide as before, rather than the batch waiting on GitHub's API itself.
@@ -72,9 +74,20 @@ class GithubQuotaWaitTest(unittest.TestCase):
 
     def test_it_gives_up_waiting_after_an_hour(self):
         r = self.run_wait(["1 4600"] * 3)
-        self.assertEqual(r.stdout.count("NAP"), 1)    # one wait of 3615 s, then the hour is up
-        self.assertIn("RC 0", r.stdout)
+        self.assertEqual(r.stdout.split(), ["NAP", "3600", "RC", "0"])   # 3615 s to the reset, cut to the hour
         self.assertIn("after an hour", r.stderr)
+
+    def test_no_wait_passes_the_hour_however_far_the_reset(self):
+        # A host clock far behind GitHub's: a reset 2 h ahead still waits an hour in all.
+        r = self.run_wait(["1 8000", "1 8000"])
+        naps = [int(w) for k, w in zip(r.stdout.split(), r.stdout.split()[1:]) if k == "NAP"]
+        self.assertEqual(sum(naps), 3600)
+        self.assertIn("RC 0", r.stdout)
+
+    def test_a_reading_that_isnt_numbers_goes_on(self):
+        r = self.run_wait(["None 5000"])
+        self.assertEqual(r.stdout.split(), ["RC", "0"], r.stderr)
+        self.assertIn("couldn't be read", r.stderr)
 
 
 if __name__ == "__main__":
