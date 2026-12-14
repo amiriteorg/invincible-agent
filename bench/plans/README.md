@@ -418,6 +418,56 @@ get in the way are removed. Its trap, `demo-output`, comes with it.
 10 Dec 2026. These arms were set in #142 on 10 Dec 2026, before any run: that commit is this A/B's pre-registration.
 The fix doesn't merge before both steps hold.
 
+### A program named only in the task's own command: `command-paths`
+
+**The fix** (`src/agent/task-paths.ts`, `commandOnlyPaths`): the end-of-run note and the done-gate's missing-path line
+no longer name a path without an extension that the task mentions only inside a command it shows (`rustc
+/app/x/main.rs && /app/x/main 3` runs /app/x/main, which that command builds), never in its prose nor alone in a code
+span of its own. A path the prose names, one alone in its own code span, and any file with an extension are still
+named. Its trap, `user-runs-build`, comes with it.
+
+**Why, from the development set (read 14 Dec 2026, no held-out task):** in the TB2 repeats, IA lost polyglot-rust-c
+and polyglot-c-py in all 4 of its trials after the done-gate, and in each one the gate's note named the build's output
+as missing; the agent built it, and the checker, which wants only the source left, failed it. Both had passed on
+6 Dec, before the gate. #105 already leaves out a command's `-o` and `>` outputs, which covers polyglot-c-py's case;
+this covers the program a command builds without naming it as an output.
+
+**Its tasks, chosen mechanically before any run:** every development task whose note differs between the arms. Each
+of the 87 development tasks' `instruction.md` (bench/splits/tb2-2.0.json's dev split; the two held-out tasks never
+read) through base's `missingPaths` and this fix's, with any top-level folder existing and no named path yet: two
+differ.
+
+| Task | Named by base, not by the fix |
+|---|---|
+| polyglot-rust-c | `/app/polyglot/main` |
+| mailman | `/var/mail` |
+
+**Its arms:**
+- **Step 1, the traps A/B (gate screen):** `BEFORE` is `bc74068277f29468b9b5b4e50beffb54b026d011` (main, 0.4.0); `AFTER` is this fix's head with
+  that commit merged in, so the two differ by the fix alone. `CHECKOUT` is a checkout at `AFTER`, so both arms run
+  every trap there, `user-runs-build` among them. The rule: `quality_rule.py traps --gate`, since the fix changes what
+  the gate says.
+- **Step 2, the named-task A/B:**
+
+  ```sh
+  bench/plans/dev14-ab.sh --label command-paths --base-commit bc74068277f29468b9b5b4e50beffb54b026d011 --after-commit <AFTER> \
+    --tasks polyglot-rust-c,mailman --rounds 12 --run
+  quality_rule.py named --base <its 12 base jobs> --after <its 12 after jobs> --gain 5
+  ```
+
+  **The bar is +5 of 24** (2 tasks x 12 rounds), no task below -2, cost per pass at most 1.10 x base's; a trial that
+  never started voids it. `named_power.py --rates 0.33,0.9 --rounds 12 --gain 5`: false positive 0.049; power 0.22 at
+  +0.1, 0.55 at +0.2, 0.875 at +0.3. The rates are IA's on these tasks in the repeats (polyglot-rust-c 1 of 3) and a
+  high rate for mailman, which IA didn't lose there. Back to polyglot-rust-c's 6 Dec rate, the mean gain is about +0.28.
+- **No harm elsewhere:** dev14 at k = 3, by step 2's rule. Its tasks' notes are the same in both arms, so this checks
+  only that nothing else moved.
+- **Cost, estimated:** about $0.26 for step 1, about $1 for step 2 (48 trials of two short tasks), $1.2-1.3 an arm
+  for dev14.
+
+**Fixed before any run.** The rule is `quality_rule.py` as fixed in #140, with this fix's `--gain` (named's bar, 7 by
+default) added in the same commit as this section. These arms, tasks and bar were set in this fix's PR on
+14 Dec 2026, before any run: that commit is this A/B's pre-registration. The fix doesn't merge before all three hold.
+
 ## swebv-heldout-2: the second held-out test, pre-registered
 
 **Why.** The first held-out test of SWE-bench Verified (`bench/splits/swebv-heldout.json`, 100 tasks, run 1, DeepSeek

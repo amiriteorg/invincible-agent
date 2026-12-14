@@ -302,6 +302,32 @@ describe("paths a task names", () => {
     assert.deepEqual(missingPaths(task, exists), ["/app/x/main.c", "/app/x/notes.txt"]);
     assert.deepEqual(missingPaths("Write the result to /app/out.txt.", exists), ["/app/out.txt"], "an output the task asks for is still named");
   });
+
+  it("leave out, as missing, a program named only inside a command the task shows (no extension): that command builds or runs it", () => {
+    const exists = (p: string) => p === "/app";
+    // The binary a shown build makes without naming it as an output, in an inline command and in a code block.
+    assert.deepEqual(missingPaths("Write /app/src/tool.rs so that I can run `rustc /app/src/tool.rs && /app/src/tool 5`.", exists), ["/app/src/tool.rs"]);
+    assert.deepEqual(
+      missingPaths("Put your program in /app/src/prog.c. I will test it with:\n\n```\ncc -std=c11 /app/src/prog.c && /app/src/prog 3\n```\n", exists),
+      ["/app/src/prog.c"],
+    );
+    assert.deepEqual(missingPaths("Put your program in /app/src/prog.c. I run it as:\n\n    cc /app/src/prog.c && /app/src/prog 3\n", exists), [
+      "/app/src/prog.c",
+    ]);
+    // A path alone in its own code span is a name, as in prose; and one named in prose is named wherever else it appears.
+    assert.deepEqual(missingPaths("Save the answer to `/app/answer.txt`.", exists), ["/app/answer.txt"]);
+    assert.deepEqual(
+      missingPaths("Write /app/run.sh; I will call `bash /app/run.sh /app/data.csv`.", exists),
+      ["/app/run.sh", "/app/data.csv"],
+      "a file with an extension is still named",
+    );
+    assert.deepEqual(
+      missingPaths("It must run as `python /app/solve.py --fast`.", exists),
+      ["/app/solve.py"],
+      "a deliverable named only in its command is still named",
+    );
+    assert.deepEqual(missingPaths("Produce /app/report.json. Check it with `jq . /app/report.json`.", exists), ["/app/report.json"]);
+  });
 });
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The end-of-run note and the done-gate's missing-path line no longer name a program (a path without an extension)
+  that the task mentions only inside a command it shows, such as the binary in `rustc main.rs && /app/x/main 3`: an
+  agent told it was missing built it, and a checker that wants only the source failed the task. A path the task's
+  prose names, one alone in its own code span, and any file with an extension are still named. New trap:
+  `user-runs-build`. Doesn't merge before its pre-registered A/B holds (bench/plans/README.md, `command-paths`).
+
 ## 0.4.0
 
 The first release on npm since 0.2.0: 0.3.0's tag never published (npm refused its upload with a 404 on 9 December),
