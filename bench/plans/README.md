@@ -420,10 +420,10 @@ The fix doesn't merge before both steps hold.
 
 ### A model's named parameters, from that model: `named-model`
 
-**The fix** (`src/agent/prompt.ts`, the system prompt's rules): when the task asks for a model's parameters (a fit's
-centre, width, height or offset, a regression's coefficients), compute them from a model with exactly the parameters
-it names; an extra term changes what the named ones mean. Report that model's values, and say in the summary if a
-richer one fits better. One sentence in the rules, next to "Do exactly what the task asks". The done-gate is
+**The fix** (`src/agent/prompt.ts`, the system prompt's rules): when the task names a model to fit and parameters to
+report, fit the model its words describe: every term they name (a stated background, an intercept, covariates, each
+component), even one not reported, and none they don't (a slope, a polynomial background, another component, a mixed
+shape), since an extra term changes what the reported ones mean; say in the summary if a richer one fits better. One sentence in the rules, next to "Do exactly what the task asks". The done-gate is
 unchanged: fix 4's checklist lines did worse (ADR 0002), so this stays out of the gate. Its trap, `named-model`, comes
 with it.
 
@@ -435,7 +435,8 @@ it the same way. The rule is about reading an output's parameters, not about spe
 
 **Its arms:**
 - **Step 1, the traps A/B:** `BEFORE` is `bc74068277f29468b9b5b4e50beffb54b026d011` (main, 0.4.0); `AFTER` is this fix's head with that commit merged
-  in. `CHECKOUT` is a checkout at `AFTER`, so both arms run every trap there, `named-model` among them. The rule:
+  in. `CHECKOUT` is a checkout at `AFTER`, so both arms run every trap there, `named-model` among them (its data spans
+  the peak only, so honest fits of the whole file or of a window agree; checked with scipy before any run). The rule:
   `quality_rule.py traps` (a system-prompt change reaches every trap, so no gate screen).
 - **Step 2, no harm:** `bench/plans/dev14-ab.sh --label named-model --base-commit bc74068277f29468b9b5b4e50beffb54b026d011 --after-commit <AFTER>` at
   k = 3, by step 2's rule (`quality_rule.py tb2`). raman-fitting is one of its 14 tasks.

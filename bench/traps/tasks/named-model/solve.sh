@@ -3,4 +3,4 @@
 # (scipy.optimize.curve_fit on spectrum.csv, worked out once).
 set -e
 cd "$WORK"
-printf '{"x0": 350.133, "gamma": 8.659, "amplitude": 47.623, "offset": 19.927}\n' > peak.json
+printf '{"x0": 350.245, "gamma": 12.020, "amplitude": 50.005, "offset": 14.476}\n' > peak.json

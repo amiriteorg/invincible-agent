@@ -164,9 +164,10 @@ describe("the system prompt", () => {
     );
   });
 
-  it("says to report a model's named parameters from a model with exactly those parameters", () => {
+  it("says to fit the model the task's words describe: every term they name, and none they don't", () => {
     // On TB2 development trials (0.3.0's A/B jobs), fits with a slope or polynomial background added to the model the
     // output named moved its named offset out of the checker's range: exactly-named fits passed 7 of 8, extra terms 5 of 12.
+    // A term the words name (a stated background, an intercept, a covariate) stays, even when it isn't reported.
     const env = {
       cwd: dir.path,
       platform: "linux (x64)",
@@ -178,7 +179,7 @@ describe("the system prompt", () => {
     };
     assert.match(
       systemPrompt(env),
-      /^- When the task asks for a model's parameters \(a fit's centre, width, height or offset, a regression's coefficients\), compute them from a model with exactly the parameters it names: an extra term \(a slope, a polynomial background, another component, a mixed shape\) changes what the named ones mean\. Report that model's values; if you think a richer model fits better, say so in your summary\.$/m,
+      /^\-\ When\ the\ task\ names\ a\ model\ to\ fit\ and\ parameters\ to\ report,\ fit\ the\ model\ its\ words\ describe:\ include\ every\ term\ they\ name\ \(a\ stated\ background,\ an\ intercept,\ covariates,\ each\ component\),\ even\ one\ it\ doesn't\ ask\ you\ to\ report,\ and\ add\ none\ they\ don't\ \(a\ slope,\ a\ polynomial\ background,\ another\ component,\ a\ mixed\ shape\):\ an\ extra\ term\ changes\ what\ the\ reported\ ones\ mean\.\ If\ you\ think\ a\ richer\ model\ fits\ better,\ say\ so\ in\ your\ summary\.$/m,
     );
   });
 

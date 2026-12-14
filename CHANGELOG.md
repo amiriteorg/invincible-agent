@@ -2,10 +2,11 @@
 
 ## Unreleased
 
-- The system prompt says to report a model's named parameters from a model with exactly those parameters: on TB2
-  development trials, fits that added a slope or a polynomial background moved the named offset out of the checker's
-  range (exactly-named fits passed 7 of 8, extra terms 5 of 12). New trap: `named-model`. Doesn't merge before its
-  pre-registered A/B holds (bench/plans/README.md, `named-model`).
+- The system prompt says to fit the model a task's words describe when it names parameters to report: every term they
+  name, even one not reported, and none they don't. On TB2 development trials, fits that added a slope or a
+  polynomial background moved the named offset out of the checker's range (exactly-named fits passed 7 of 8, extra
+  terms 5 of 12). New trap: `named-model`. Doesn't merge before its pre-registered A/B holds
+  (bench/plans/README.md, `named-model`).
 
 ## 0.4.0
 
