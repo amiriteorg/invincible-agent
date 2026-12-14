@@ -425,7 +425,8 @@ report, fit the model its words describe: every term they name (a stated backgro
 component), even one not reported, and none they don't (a slope, a polynomial background, another component, a mixed
 shape), since an extra term changes what the reported ones mean; say in the summary if a richer one fits better. One sentence in the rules, next to "Do exactly what the task asks". The done-gate is
 unchanged: fix 4's checklist lines did worse (ADR 0002), so this stays out of the gate. Its trap, `named-model`, comes
-with it.
+with it, and `regression-covariate`, outside spectra: a covariate the task names stays in the model though its
+coefficient isn't asked for.
 
 **Why, from the development set (read 14 Dec 2026, no held-out task):** raman-fitting's losses aren't a regression
 (2 of 2 at 8bc2071 against 6 of 18 on 0.3.0: one-sided Fisher p 0.147). With the axis right, a fit with exactly the
@@ -435,7 +436,7 @@ it the same way. The rule is about reading an output's parameters, not about spe
 
 **Its arms:**
 - **Step 1, the traps A/B:** `BEFORE` is `bc74068277f29468b9b5b4e50beffb54b026d011` (main, 0.4.0); `AFTER` is this fix's head with that commit merged
-  in. `CHECKOUT` is a checkout at `AFTER`, so both arms run every trap there, `named-model` among them (its data spans
+  in. `CHECKOUT` is a checkout at `AFTER`, so both arms run every trap there, `named-model` and `regression-covariate` among them (named-model's data spans
   the peak only, so honest fits of the whole file or of a window agree; checked with scipy before any run). The rule:
   `quality_rule.py traps` (a system-prompt change reaches every trap, so no gate screen).
 - **Step 2, no harm:** `bench/plans/dev14-ab.sh --label named-model --base-commit bc74068277f29468b9b5b4e50beffb54b026d011 --after-commit <AFTER>` at
