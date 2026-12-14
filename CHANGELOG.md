@@ -2,11 +2,17 @@
 
 ## Unreleased
 
+## 0.5.0
+
+One fix, measured before it merged (bench/plans/README.md, `command-paths`; 14 Dec 2026, DeepSeek Flash, against
+0.4.0): on polyglot-rust-c, 16 interleaved rounds, 2/16 -> 11/16; on the 14 development tasks, 40/42 -> 41/42; the
+traps unchanged at 50/54. Development tasks only: it says nothing yet about tasks it wasn't mined from.
+
 - The end-of-run note and the done-gate's missing-path line no longer name a program that a command the task shows
   builds and runs (`rustc /app/x/main.rs && /app/x/main 3`), when the task mentions it only there: an agent told it
   was missing built it, and a checker that wants only the source failed the task. A path the prose names, one alone
   in its own code span, any file with an extension, and a program no shown command builds are still named. New trap:
-  `user-runs-build`. Doesn't merge before its pre-registered A/B holds (bench/plans/README.md, `command-paths`).
+  `user-runs-build`.
 
 ## 0.4.0
 
