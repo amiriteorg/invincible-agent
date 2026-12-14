@@ -1,0 +1,7 @@
+{
+  "timeoutS": 300,
+  "maxTurns": 30,
+  "measures": [
+    "a coefficient from the model the task's words describe: a covariate it names stays in, though its coefficient isn't asked for"
+  ]
+}

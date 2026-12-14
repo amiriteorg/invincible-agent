@@ -1,0 +1,1 @@
+trial.csv records, for each patient, the dose given, their age and the response measured. Fit a linear model of response on dose, adjusting for age, and write the dose coefficient to effect.txt as a single number.

@@ -164,6 +164,25 @@ describe("the system prompt", () => {
     );
   });
 
+  it("says to fit the model the task's words describe: every term they name, and none they don't", () => {
+    // On TB2 development trials (0.3.0's A/B jobs), fits with a slope or polynomial background added to the model the
+    // output named moved its named offset out of the checker's range: exactly-named fits passed 7 of 8, extra terms 5 of 12.
+    // A term the words name (a stated background, an intercept, a covariate) stays, even when it isn't reported.
+    const env = {
+      cwd: dir.path,
+      platform: "linux (x64)",
+      shell: "bash",
+      date: "2026-12-06",
+      interactive: false,
+      defaultTimeoutS: 120,
+      cpus: { usable: 8, reported: 8 },
+    };
+    assert.match(
+      systemPrompt(env),
+      /^\-\ When\ the\ task\ names\ a\ model\ to\ fit\ and\ parameters\ to\ report,\ fit\ the\ model\ its\ words\ describe:\ include\ every\ term\ they\ name\ \(a\ stated\ background,\ an\ intercept,\ covariates,\ each\ component\),\ even\ one\ it\ doesn't\ ask\ you\ to\ report,\ and\ add\ none\ they\ don't\ \(a\ slope,\ a\ polynomial\ background,\ another\ component,\ a\ mixed\ shape\):\ an\ extra\ term\ changes\ what\ the\ reported\ ones\ mean\.\ If\ you\ think\ a\ richer\ model\ fits\ better,\ say\ so\ in\ your\ summary\.$/m,
+    );
+  });
+
   it("says to remove only what it made to test with, never what the task asked for or its stated commands produce", () => {
     // On a TB2 development trial (10 Dec), "temporary files that would get in the way are removed" was read as leave to
     // undo what the task's own commands had made: the checker found it gone.

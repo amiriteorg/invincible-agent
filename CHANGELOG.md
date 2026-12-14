@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The system prompt says to fit the model a task's words describe when it names parameters to report: every term they
+  name, even one not reported, and none they don't. On TB2 development trials, fits that added a slope or a
+  polynomial background moved the named offset out of the checker's range (exactly-named fits passed 7 of 8, extra
+  terms 5 of 12). New traps: `named-model` and `regression-covariate`. Doesn't merge before its pre-registered A/B holds
+  (bench/plans/README.md, `named-model`).
+
 ## 0.4.0
 
 The first release on npm since 0.2.0: 0.3.0's tag never published (npm refused its upload with a 404 on 9 December),
