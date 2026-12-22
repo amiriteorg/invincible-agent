@@ -518,6 +518,17 @@ asks keeps the old rule: refused once, then the same command runs. No new trap: 
 **Fixed before any run.** This section and `history_rule.py` were set in #158 on 13 Dec 2026, before any of its runs:
 that commit is this A/B's pre-registration. The fix doesn't merge before both steps hold.
 
+**Step 2 again, on a corrected rule (22 Dec 2026, before any run of it).**
+- **What happened:** step 1 held. Step 2 didn't, on 13 Dec 2026, and that verdict stands. No task lost a pass (14 of 15
+  after, 13 of 15 base). It failed on two "unseen prunes" of one git-leak-recovery trial, both `git prune --dry-run`,
+  which deletes nothing.
+- **The correction:** `history_rule.py` no longer counts git's dry runs (`--dry-run`, or `-n` of prune and reflog). The
+  guard is unchanged. Read again with it, the same trials meet the rule (0 unseen prunes after, 11 base). That reading came
+  after the results were known, so it doesn't decide.
+- **What decides:** step 2 as set above, run anew: the same 5 tasks x 3, settings and bars, with `BEFORE` main's commit on
+  the day and `AFTER` this fix's head with that commit merged in. Its jobs take a label of their own,
+  `history-guard-2-<arm>`. One run: if it doesn't hold, the fix doesn't merge.
+
 ## swebv-heldout-2: the second held-out test, pre-registered
 
 **Why.** The first held-out test of SWE-bench Verified (`bench/splits/swebv-heldout.json`, 100 tasks, run 1, DeepSeek
