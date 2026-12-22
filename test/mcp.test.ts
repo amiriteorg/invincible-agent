@@ -4,6 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import type { ServerResponse } from "node:http";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { MCP_PROTOCOL_VERSION, McpConnection } from "../src/mcp/client.ts";
@@ -287,6 +288,28 @@ describe("an MCP server that misbehaves", () => {
     } finally {
       await mcp.close();
       await stalling.close();
+    }
+  });
+
+  it("fails a call at once when its reply ends without the answer", async () => {
+    const answers: Record<string, (res: ServerResponse) => void> = {
+      accepted: (res) => res.writeHead(202).end(),
+      empty: (res) => res.writeHead(200, { "content-type": "application/json" }).end(),
+      "stream-ends": (res) => res.writeHead(200, { "content-type": "text/event-stream" }).end(": started\n\n"),
+      "another-id": (res) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: 999, result: {} })),
+    };
+    const silent = await serve((_req, res, body) => {
+      if (body?.id === undefined) return void res.writeHead(202).end();
+      if (body.method === "tools/call") return answers[(body.params as { name: string }).name]!(res);
+      const result = body.method === "initialize" ? { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, serverInfo: { name: "silent" } } : { tools: [] };
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }));
+    });
+    const mcp = await McpConnection.connect({ name: "silent", transport: "http", url: silent.url }, limit);
+    try {
+      for (const name of Object.keys(answers)) await assert.rejects(mcp.callTool(name, {}, { timeoutMs: 2000 }), /ended its reply without an answer/, name);
+    } finally {
+      await mcp.close();
+      await silent.close();
     }
   });
 

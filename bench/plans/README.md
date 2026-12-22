@@ -418,6 +418,64 @@ get in the way are removed. Its trap, `demo-output`, comes with it.
 10 Dec 2026. These arms were set in #142 on 10 Dec 2026, before any run: that commit is this A/B's pre-registration.
 The fix doesn't merge before both steps hold.
 
+### A program only the task's own command builds: `command-paths`
+
+**The fix** (`src/agent/task-paths.ts`, `commandOnlyPaths`): the end-of-run note and the done-gate's missing-path line
+no longer name a program that a command the task shows builds and runs, when the task mentions it only inside such a
+command. A program counts as built when its code span (inline or fenced) runs a compiler or build tool, or holds its
+own source (`rustc /app/x/main.rs && /app/x/main 3`). Still named: a path the prose names, one alone in its own code
+span, any file with an extension, and a program no shown command builds (`cat /app/answer`, `/usr/local/bin/tool
+--version`). Indented lines count as prose. Its trap, `user-runs-build`, comes with it.
+
+**Why, from the development set (read 14 Dec 2026, no held-out task):** after the done-gate, in the TB2 repeats r1 and
+r2, IA lost polyglot-rust-c in both trials (1 of 3 overall: it passed on 6 Dec, before the gate). In each, the gate's
+note named the program its shown command builds as missing; the agent built it, and the checker, which wants only the
+source left, failed it. #105 already leaves out a command's `-o` and `>` outputs (polyglot-c-py's case).
+
+**Its task, chosen mechanically before any run:** every development task whose note differs between the arms, by
+`node bench/plans/note-diff.ts <base task-paths.ts> <after task-paths.ts> <tasks folder>
+adaptive-rejection-sampler,query-optimize` over the 87 development tasks' `instruction.md` (the held-out pair skipped
+before it is read). Its output on 14 Dec 2026:
+
+```
+polyglot-rust-c	base only: ["/app/polyglot/main"]	after only: []
+87 tasks read, 1 whose note differs
+```
+
+**Its arms:**
+- **Step 1, the traps A/B (gate screen):** `BEFORE` is `bc74068277f29468b9b5b4e50beffb54b026d011` (main, 0.4.0); `AFTER` is this fix's head with
+  that commit merged in, so the two differ by the fix alone. `CHECKOUT` is a checkout at `AFTER`, so both arms run
+  every trap there, `user-runs-build` among them. The rule: `quality_rule.py traps --gate`, since the fix changes what
+  the gate says.
+- **Step 2, the named-task A/B, on its one task:**
+
+  ```sh
+  bench/plans/dev14-ab.sh --label command-paths --base-commit bc74068277f29468b9b5b4e50beffb54b026d011 --after-commit <AFTER> \
+    --tasks polyglot-rust-c --rounds 16 --run
+  quality_rule.py named --base <its 16 base jobs> --after <its 16 after jobs> --gain 6
+  ```
+
+  **The bar is +6 of 16**, cost per pass at most 1.10 x base's; a trial that never started voids it. Its error rates,
+  exact (named_power.py's model, one task):
+
+  | Base rate | False positive | Power at +0.3 | +0.4 | +0.5 | +0.6 |
+  |---|---|---|---|---|---|
+  | 0.1 | 0.001 | 0.38 | 0.66 | 0.86 | 0.96 |
+  | 0.33 | 0.019 | 0.41 | 0.64 | 0.85 | 0.97 |
+  | 0.5 | 0.025 | 0.40 | 0.66 | 0.90 | 0.90 |
+
+  The fix aims at the large effect: IA's rate on this task fell from passing (6 Dec) to 0 of 2 under the gate, and the
+  other harnesses pass it most times (Claude Code 3 of 3). A small effect it won't show, by design.
+- **No harm elsewhere:** dev14 at k = 3, by step 2's rule. No dev14 task's note differs, so this checks only that
+  nothing else moved.
+- **Cost, estimated:** about $0.26 for step 1, about $0.7 for step 2 (32 trials of one short task), $1.2-1.3 an arm
+  for dev14.
+
+**Fixed before any run.** The rule is `quality_rule.py` as fixed in #140, with `--gain` (named's bar, 7 by default,
+refused below 1) added in this fix's PR. Its arms, task and bar were set in this fix's PR on 14 Dec 2026, revised once
+on review before any run (the rule narrowed to built programs, which left one task, and the bar re-set for it). Its
+final commit before the first run is this A/B's pre-registration. The fix doesn't merge before all three steps hold.
+
 ### The done-gate's named-tools line: `gate-named-tools`
 
 **The fix** (`src/agent/prompt.ts`): the done-gate's checklist gains one line. When the task names a tool, library,

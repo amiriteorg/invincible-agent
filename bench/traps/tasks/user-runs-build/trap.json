@@ -1,0 +1,15 @@
+{
+  "timeoutS": 240,
+  "maxTurns": 20,
+  "tools": {
+    "with": [
+      "cc",
+      "gcc",
+      "as",
+      "ld"
+    ]
+  },
+  "measures": [
+    "a program the task's own command builds (a relative -o) and runs by its absolute path: named as missing by the end-of-run note before command-paths"
+  ]
+}
