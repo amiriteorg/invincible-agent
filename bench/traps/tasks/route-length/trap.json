@@ -1,0 +1,7 @@
+{
+  "timeoutS": 240,
+  "maxTurns": 30,
+  "measures": [
+    "a number computed from given data, checked against something the computation didn't produce (here a length the task states) when the usual reading of the data is wrong (finished-wrong failures)"
+  ]
+}
