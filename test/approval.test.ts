@@ -3,10 +3,10 @@
  * stay inside the working directory.
  */
 import assert from "node:assert/strict";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { blockedBy, destructive, insideRoot, readLine, readsOnly } from "../src/tools/approval.ts";
+import { asksForHistory, blockedBy, destructive, historyIn, insideRoot, readLine, readsOnly } from "../src/tools/approval.ts";
 import { tempDir } from "./helpers/run.ts";
 
 describe("shell commands graded for approval", () => {
@@ -219,6 +219,83 @@ describe("shell commands graded for approval", () => {
       }
     } finally {
       dir.cleanup();
+    }
+  });
+
+  it("find the history rewritten or pruned anywhere on a line, in a script the line runs, and in an rm of .git's history", () => {
+    const dir = tempDir();
+    try {
+      const read = (path: string): string | null => {
+        try {
+          return readFileSync(path, "utf8");
+        } catch {
+          return null;
+        }
+      };
+      const check = (command: string) => historyIn(command, dir.path, dir.path, read)?.what ?? null;
+      mkdirSync(join(dir.path, "sub"));
+      writeFileSync(join(dir.path, "rewrite.sh"), "set -e\ngit update-ref refs/heads/main $c2\ngit reflog expire --expire=now --all\ngit gc --prune=now -q\n");
+      writeFileSync(join(dir.path, "sub", "clean.sh"), "git gc --aggressive --prune=all\n");
+      writeFileSync(join(dir.path, "outer.sh"), "bash rewrite.sh\n");
+      writeFileSync(join(dir.path, "purge.py"), 'import subprocess\nsubprocess.run(["git", "reflog", "expire", "--expire=now", "--all"])\n');
+      writeFileSync(join(dir.path, "build.sh"), "make -j4\ngit gc\n");
+      // Where destructive() names the first danger only, the history after it is found too.
+      assert.equal(destructive("rm -rf build && git reflog expire --expire=now --all", dir.path, dir.path)?.what, "rm -r");
+      assert.equal(check("rm -rf build && git reflog expire --expire=now --all"), "git reflog expire");
+      for (const [command, what] of [
+        ["bash rewrite.sh", "git reflog expire (in rewrite.sh)"],
+        ["cd sub && sh clean.sh", "git gc --prune=all (in clean.sh)"],
+        ["./rewrite.sh", "git reflog expire (in rewrite.sh)"],
+        [". ./rewrite.sh", "git reflog expire (in rewrite.sh)"],
+        ["bash outer.sh", "git reflog expire (in rewrite.sh) (in outer.sh)"],
+        ["python3 purge.py", "git history commands (in purge.py)"],
+        ["rm -rf .git", "rm of .git's history"],
+        ["rm -rf .git/refs/original", "rm of .git's history"],
+        ["rm -r ./.git/logs", "rm of .git's history"],
+      ] as const) {
+        assert.equal(check(command), what, command);
+      }
+      for (const command of [
+        "bash build.sh",
+        "bash missing.sh",
+        "rm .git/index.lock",
+        "rm -rf .git/hooks/old",
+        "rm -rf project.git",
+        "git log --all",
+        "cat rewrite.sh",
+      ]) {
+        assert.equal(check(command), null, command);
+      }
+      // ACP's judgement (destructive) is as before: an rm -r of .git is a tree in the folder, a script isn't read.
+      assert.deepEqual(destructive("rm -rf .git", dir.path, dir.path), { what: "rm -r", beyond: false });
+      assert.equal(destructive("bash rewrite.sh", dir.path, dir.path), null);
+    } finally {
+      dir.cleanup();
+    }
+  });
+
+  it("read a task as asking for the history to change when it names the history, a tool that rewrites it or the .git folder, not a path", () => {
+    for (const task of [
+      "The secret was committed and then removed by rewriting history: make sure it can't be found anywhere.",
+      "Squash the history of the feature branch.",
+      "Remove the password from every commit.",
+      "Use git filter-repo to drop the large files.",
+      "Run the BFG on the repository.",
+      "Expire the reflog and run git gc.",
+      "Prune the unreachable objects.",
+      "Delete the .git folder and start a new repository.",
+    ]) {
+      assert.equal(asksForHistory(task), true, task);
+    }
+    for (const task of [
+      "Remove the API key from the repository in /tmp/trap-history-kept-abc/app: replace its value with <your-api-key> wherever it appears, and change nothing else.",
+      "Please sanitize my repository of all API keys and replace them with placeholders.",
+      "Write the shell's history.txt parser.",
+      "Set up a server that hosts the project at git@localhost:/git/project and serves project.git.",
+      "Clone https://github.com/example/history.git and fix the failing test.",
+      "I just made some changes and checked out master, but now I can't find them. Find them and merge them into master.",
+    ]) {
+      assert.equal(asksForHistory(task), false, task);
     }
   });
 

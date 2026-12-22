@@ -23,6 +23,7 @@ import {
   type ImageBlock,
 } from "../providers/types.ts";
 import { costOf, type Price } from "../providers/models.ts";
+import { asksForHistory } from "../tools/approval.ts";
 import { openItems } from "../tools/plan.ts";
 import type { PreparedCall, ToolRegistry, ToolSpec } from "../tools/registry.ts";
 import type { ShellSession } from "../tools/shell.ts";
@@ -306,6 +307,8 @@ export class AgentSession {
     const deadline = options.timeoutMs ? started + options.timeoutMs : undefined;
     const { maxTurns } = this.options;
     const maxNudges = this.options.maxNudges ?? 2;
+    // Whether this task asks for the repository's history to change: the headless history guard reads it (bash.ts).
+    this.state.historyAsked = asksForHistory(request);
     this.counters = newCounters();
     this.errorKinds = {};
     this.usage = emptyUsage();
