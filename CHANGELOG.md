@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A call to an HTTP MCP server whose reply ends without the answer (a 202, an empty body, an event stream that closes
+  early) fails at once and says so. It had waited out the call's five minutes.
+
 ## 0.5.0
 
 One fix, measured before it merged (bench/plans/README.md, `command-paths`; 14 Dec 2026, DeepSeek Flash, against
