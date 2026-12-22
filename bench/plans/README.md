@@ -476,6 +476,39 @@ refused below 1) added in this fix's PR. Its arms, task and bar were set in this
 on review before any run (the rule narrowed to built programs, which left one task, and the bar re-set for it). Its
 final commit before the first run is this A/B's pre-registration. The fix doesn't merge before all three steps hold.
 
+### The done-gate's named-tools line: `gate-named-tools`
+
+**The fix** (`src/agent/prompt.ts`): the done-gate's checklist gains one line. When the task names a tool, library,
+model or method for its result, the result comes from that one, with the settings it applies itself, not from an
+equivalent rebuilt by hand. If it can't be used, the final summary says why.
+
+**Its A/B, set 13 Dec 2026 before any run: a named-task A/B decides.**
+- **Why named tasks:** the line changes anything only where a task names its tool. On 12 Dec, a scan of all the
+  development trials for a substitute found no general signal: trials with one passed no less often (93% against 83%).
+  So dev14 can't see it, and the traps hold no task that names a library for its result.
+- **The tasks:** mteb-retrieve, mteb-leaderboard, pytorch-model-cli and pytorch-model-recovery, TB2 development tasks
+  that name a library or model wrapper for the result. 12 interleaved rounds an arm (48 trials), DeepSeek Flash, the
+  rig's TB2 overlays: `dev14-ab.sh --label gate-named-tools --base-commit <BEFORE> --after-commit <AFTER> --tasks
+  mteb-retrieve,mteb-leaderboard,pytorch-model-cli,pytorch-model-recovery --rounds 12` (#165). `BEFORE` is main's
+  commit on the day; `AFTER` is this fix's head with that commit merged in.
+- **#142 in both arms:** the cleanup rule's new wording (#142) merged into main on 13 Dec 2026 (772b174f50), after
+  both its steps held. `BEFORE`, main on the day, has it, and so does `AFTER`, this fix merged with that commit, so
+  the arms still differ by this fix alone.
+- **The rule:** `quality_rule.py named` (#165): after less base at least +7 passes of 48, no task worse by more than 2,
+  and the cost per pass at most 1.10 × the base's. A trial that never started voids it.
+- **No harm elsewhere:** dev14 at k = 3 on the same commits, by step 2's rule (D's lower bound −2 or more of 42); and the
+  traps A/B, as AGENTS.md asks of a prompt change, by step 1's rule with `--gate`, where it can show harm, not gain.
+- **Expected:** IA passed 9 of 12 on these four (0.75) in the 6 Dec run and the two repeats. Realistically +0.1 to
+  +0.2, if one or two of the four are affected. At 48 an arm the rule's power is 0.78–0.87 for +0.2 and 0.30–0.34 for
+  +0.1, and a fix that changes nothing passes it 2–7% of the time (`named_power.py`, #165, at these tasks' rates read
+  three ways).
+- **The evidence is weaker than gate-numbers':** one clear development trial (an answer rebuilt by hand around the
+  library the task named, which its own check didn't catch) and one case in the 12 Dec dossiers. A null result here is
+  likely, and wouldn't show the line is harmless where it fires.
+- **Cost, estimated:** about $3–3.9 for the 96 trials, and $1.2–1.3 an arm for dev14.
+- **When:** after the head-to-head, when the orchestrator schedules it. The fix doesn't merge before the rule and both
+  screens hold.
+
 ## swebv-heldout-2: the second held-out test, pre-registered
 
 **Why.** The first held-out test of SWE-bench Verified (`bench/splits/swebv-heldout.json`, 100 tasks, run 1, DeepSeek

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The done-gate's checklist gains one line, for a tool, library, model or method the task names for its result: the
+  result comes from that one, with the settings it applies itself, not from an equivalent rebuilt by hand. If it can't
+  be used, the final summary says why.
+
 ## 0.5.1
 
 A security fix in how shell commands are judged before they run, and one MCP fix. No prompt or tool description changed,
@@ -35,7 +39,6 @@ traps unchanged at 50/54. Development tasks only: it says nothing yet about task
 
 The first release on npm since 0.2.0: 0.3.0's tag never published (npm refused its upload with a 404 on 9 December),
 so 0.4.0 carries 0.3.0's changes below as well as these.
-
 - MCP servers the client offers over the ACP connection itself (the ACP RFD "MCP-over-ACP": `"type": "acp"` in
   `session/new`'s `mcpServers`): their tools join the session like any MCP server's, each call an `mcp/message` request
   to the client, with no MCP handshake. A client with tools of its own (an app that isn't on the agent's computer, such
