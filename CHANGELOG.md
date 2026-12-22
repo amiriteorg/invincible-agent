@@ -5,6 +5,40 @@
 - The done-gate's checklist gains one line, for numbers computed from data the task gives: one check must compare
   them with something the computation didn't produce (a value or range the task states, a property any correct answer
   has, or a second method that reads the data its own way). Computing them the same way again checks nothing.
+
+## 0.5.1
+
+A security fix in how shell commands are judged before they run, and one MCP fix. No prompt or tool description changed,
+so no benchmark was run.
+
+- Security: commands that only seemed to read ran without asking in ACP's `accept-edits` and `plan` modes. Some wrote a
+  file, some ran a program from the folder, and some read outside it. They now ask, or in `plan` are refused:
+  `printf -v` and `%n`, options cut short (`sort --outp=`) or in a cluster (`tree -ao`), what a glob or a brace could
+  turn into an option (`rg TODO *`, with a file named `--pre=sh`), a filter in a file (`jq -f`), and links that lead
+  outside when a glob matches them or the command follows them.
+- Security: after a shift in arithmetic (`n=$((1 << 20))`), the lines that followed weren't looked at, as if they were
+  a heredoc's. A destructive command there ran without the question every ACP mode owes it, and without its notice in
+  a headless run, and `INVINCIBLE_AGENT_BLOCK` missed it. The same went for a `<<` in `${…}`, `$[…]` or
+  `a[…]=`, an escaped quote in `$'…'`, and a heredoc whose delimiter has an escape in quotes.
+- A call to an HTTP MCP server whose reply ends without the answer (a 202, an empty body, an event stream that closes
+  early) fails at once and says so. It had waited out the call's five minutes.
+
+## 0.5.0
+
+One fix, measured before it merged (bench/plans/README.md, `command-paths`; 14 Dec 2026, DeepSeek Flash, against
+0.4.0): on polyglot-rust-c, 16 interleaved rounds, 2/16 -> 11/16; on the 14 development tasks, 40/42 -> 41/42; the
+traps unchanged at 50/54. Development tasks only: it says nothing yet about tasks it wasn't mined from.
+
+- The end-of-run note and the done-gate's missing-path line no longer name a program that a command the task shows
+  builds and runs (`rustc /app/x/main.rs && /app/x/main 3`), when the task mentions it only there: an agent told it
+  was missing built it, and a checker that wants only the source failed the task. A path the prose names, one alone
+  in its own code span, any file with an extension, and a program no shown command builds are still named. New trap:
+  `user-runs-build`.
+
+## 0.4.0
+
+The first release on npm since 0.2.0: 0.3.0's tag never published (npm refused its upload with a 404 on 9 December),
+so 0.4.0 carries 0.3.0's changes below as well as these.
 - MCP servers the client offers over the ACP connection itself (the ACP RFD "MCP-over-ACP": `"type": "acp"` in
   `session/new`'s `mcpServers`): their tools join the session like any MCP server's, each call an `mcp/message` request
   to the client, with no MCP handshake. A client with tools of its own (an app that isn't on the agent's computer, such

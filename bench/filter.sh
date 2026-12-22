@@ -379,6 +379,33 @@ upstream_check() {   # <pass-list>; the checks' output on stdin. Returns 1 if an
   return "$fail"
 }
 
+# The self-test's GitHub API probes are unauthenticated: 60 calls an hour for the host. A plan of many short batches
+# (14 Dec 2026: 32, one self-test each) uses them up, and its later self-tests fail ("want 200 got 403") though the
+# filter is fine. So the self-test waits until GitHub's /rate_limit (which costs no call) shows room, at most an hour;
+# if the limit can't be read, the probes decide as before.
+github_quota() {   # "<remaining> <reset, epoch seconds>" for this host's unauthenticated core API calls
+  curl -s --max-time 15 https://api.github.com/rate_limit \
+    | "$VENV/bin/python" -I -c 'import json, sys; c = json.load(sys.stdin)["resources"]["core"]; print(c["remaining"], c["reset"])' 2>/dev/null
+}
+now() { date +%s; }
+nap() { sleep "$1"; }
+github_quota_wait() {   # [<calls the self-test needs>, 6]
+  local want=${1:-6} out rem reset t waited=0
+  while :; do
+    out=$(github_quota) && [[ -n $out ]] || { log "GitHub's API limit couldn't be read: the self-test goes on"; return 0; }
+    read -r rem reset <<< "$out"
+    [[ $rem =~ ^[0-9]+$ && $reset =~ ^[0-9]+$ ]] || { log "GitHub's API limit couldn't be read ($out): the self-test goes on"; return 0; }
+    (( rem >= want )) && return 0
+    (( waited < 3600 )) || { log "GitHub's API limit still has $rem calls after an hour's wait: the self-test goes on"; return 0; }
+    t=$(( reset > $(now) ? reset - $(now) + 15 : 60 ))
+    (( t <= 3600 - waited )) || t=$(( 3600 - waited ))   # never past the hour, whatever the clocks say
+    (( t >= 1 )) || t=1
+    log "GitHub's API limit has $rem calls for this host, fewer than the self-test's $want: waiting ${t} s for its reset"
+    nap "$t"
+    waited=$(( waited + t ))
+  done
+}
+
 test_filter() {
   docker inspect "$NAME" >/dev/null 2>&1 || die "not running: bench/filter.sh up"
   local hosts=() checks
@@ -413,6 +440,7 @@ test_filter() {
     || die "compose/$overlay_file and filter.sh list different hosts"
   local out rc=0
   out=$(mktemp)
+  github_quota_wait 6
   docker run --rm --network "$NET" "${hosts[@]}" "${mirrors[@]}" "${mounts[@]}" --label "$LABEL" --cpu-shares 64 \
     -v "$STATE/ca.crt:/usr/local/share/ca-certificates/egress-proxy.crt:ro" \
     -v "$STATE/roots.pem:/etc/ssl/egress-roots.pem:ro" \

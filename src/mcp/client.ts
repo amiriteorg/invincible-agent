@@ -150,6 +150,8 @@ interface Transport {
   close(): Promise<void>;
   /** Why the transport ended, once it has. */
   readonly closedReason: string | null;
+  /** Whether a request's reply comes in before its send settles (HTTP): one that hasn't by then never will. */
+  readonly repliesInSend?: boolean;
 }
 
 interface Pending {
@@ -300,9 +302,14 @@ export class McpConnection {
         return;
       }
       options.signal?.addEventListener("abort", onAbort, { once: true });
-      this.transport.send({ jsonrpc: "2.0", id, method, params }, abandon.signal).catch((error: Error) => {
-        this.pending.get(id)?.reject(error instanceof McpError ? error : new McpError(error.message));
-      });
+      this.transport.send({ jsonrpc: "2.0", id, method, params }, abandon.signal).then(
+        () => {
+          if (this.transport.repliesInSend) this.pending.get(id)?.reject(new McpError("the server ended its reply without an answer"));
+        },
+        (error: Error) => {
+          this.pending.get(id)?.reject(error instanceof McpError ? error : new McpError(error.message));
+        },
+      );
     });
   }
 
@@ -518,6 +525,7 @@ export class McpConnection {
       };
     };
     return {
+      repliesInSend: true,
       get closedReason() {
         return closedReason;
       },

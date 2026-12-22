@@ -172,7 +172,7 @@ def task_d(runs: Runs, before: str, after: str) -> dict[str, int]:
     return {n: effort_rule.statistics({n: runs[n]}, before, after)[0] for n in sorted(runs)}
 
 
-def decide(runs: Runs, step: str, before: str, after: str, resamples: int = RESAMPLES, seed: int = SEED) -> dict[str, Any]:
+def decide(runs: Runs, step: str, before: str, after: str, resamples: int = RESAMPLES, seed: int = SEED, gain: int = NAMED_GAIN) -> dict[str, Any]:
     """The step's numbers and verdict."""
     names = sorted(runs)
     if not names:
@@ -200,7 +200,7 @@ def decide(runs: Runs, step: str, before: str, after: str, resamples: int = RESA
         cost_ok, succ_ok = cpp <= TB2_COST_PER_PASS, d_lower >= -TB2_MARGIN
     elif step == "named":
         cost_ok = cpp <= TB2_COST_PER_PASS
-        succ_ok = d >= NAMED_GAIN and all(task_d >= -NAMED_TASK_LOSS for task_d in task_d(runs, before, after).values())
+        succ_ok = d >= gain and all(task_d >= -NAMED_TASK_LOSS for task_d in task_d(runs, before, after).values())
     else:
         raise ValueError(f"no such step: {step}")
     return {
@@ -220,7 +220,7 @@ def decide(runs: Runs, step: str, before: str, after: str, resamples: int = RESA
         "cost_ok": cost_ok,
         "successes_ok": succ_ok,
         "holds": cost_ok and succ_ok,
-        **({"task_D": task_d(runs, before, after)} if step == "named" else {}),
+        **({"task_D": task_d(runs, before, after), "gain": gain} if step == "named" else {}),
     }
 
 
@@ -240,6 +240,8 @@ def main(argv: list[str]) -> int:
     named = sub.add_parser("named", parents=[common], help="a named-task A/B: each arm's job folders, one a round, in round order")
     named.add_argument("--base", type=Path, nargs="+", required=True)
     named.add_argument("--after", type=Path, nargs="+", required=True)
+    named.add_argument("--gain", type=int, default=NAMED_GAIN,
+                       help="the bar for D, when the plan's own section in bench/plans/README.md fixes one (named_power.py) before any run")
     args = parser.parse_args(argv)
     screen: dict[str, Any] | None = None
     try:
@@ -258,7 +260,9 @@ def main(argv: list[str]) -> int:
                     raise ValueError(f"{job} is not a folder")
             check_tb2_started({f"{arm} {job.name}": job for arm, jobs in (("base", args.base), ("after", args.after)) for job in jobs})
             runs, unpriced = named_runs(args.base, args.after)
-            verdict = decide(runs, "named", "base", "after")
+            if args.gain < 1:
+                raise ValueError(f"--gain {args.gain}: the bar for D is at least 1")
+            verdict = decide(runs, "named", "base", "after", gain=args.gain)
         else:
             for job in (args.base, args.after):
                 if not job.is_dir():
@@ -291,7 +295,7 @@ def main(argv: list[str]) -> int:
             print(f"step 1: no fewer successes ({'yes' if v['successes_ok'] else 'no'}), R at most {TRAPS_COST} ({'yes' if v['cost_ok'] else 'no'})")
         elif v["step"] == "named":
             print("per task D: " + ", ".join(f"{t} {d:+d}" for t, d in v["task_D"].items()))
-            print(f"named: D at least +{NAMED_GAIN} ({'yes' if v['D'] >= NAMED_GAIN else 'no'}), no task below -{NAMED_TASK_LOSS} "
+            print(f"named: D at least +{v['gain']} ({'yes' if v['D'] >= v['gain'] else 'no'}), no task below -{NAMED_TASK_LOSS} "
                   f"({'yes' if min(v['task_D'].values()) >= -NAMED_TASK_LOSS else 'no'}), cost per pass at most {TB2_COST_PER_PASS}x ({'yes' if v['cost_ok'] else 'no'})")
         else:
             print(f"step 2: D's lower bound at least -{TB2_MARGIN} ({'yes' if v['successes_ok'] else 'no'}), cost per pass at most {TB2_COST_PER_PASS}x ({'yes' if v['cost_ok'] else 'no'})")

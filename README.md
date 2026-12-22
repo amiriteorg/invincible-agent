@@ -353,8 +353,11 @@ and commands, through `session/request_permission` (Allow, Allow all of that kin
 only reads when each of its programs is a known reader (`ls`, `cat`, `head`, `grep`, `rg`, `find`, `wc`, `diff`, `jq`
 and the like) with no option that writes or runs something (`find -exec`, `sort -o`, `rg --pre`), and the line has no
 substitution, variable, redirection to a file or background job; every path it names, links followed and from every
-folder a `cd` along the line may leave it in, must be inside the folder. Anything it can't judge asks. Git asks too: a
-repository's own config can make even `git status` run a command.
+folder a `cd` along the line may leave it in, must be inside the folder. A command that would read through a link that
+leads outside asks too: one a glob matches (`cat *`), or, when it follows links (`grep -R`, `diff -r`), any in the
+session's folder. Anything it can't judge asks. That includes a glob some file name could turn into an option or an
+output (`sort *`, `rg TODO *`; `./*` doesn't ask). Git asks too: a repository's own config can make even `git status`
+run a command.
 
 Destructive commands ask each time, with Allow or Reject but no option to allow all of them, and don't run if the
 client can't be asked. `auto` asks only before those that reach past the session's folder:
