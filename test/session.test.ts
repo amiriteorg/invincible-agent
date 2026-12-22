@@ -164,6 +164,26 @@ describe("the system prompt", () => {
     );
   });
 
+  it("says to remove only what it made to test with, never what the task asked for or its stated commands produce", () => {
+    // On a TB2 development trial (10 Dec), "temporary files that would get in the way are removed" was read as leave to
+    // undo what the task's own commands had made: the checker found it gone.
+    const env = {
+      cwd: dir.path,
+      platform: "linux (x64)",
+      shell: "bash",
+      date: "2026-12-06",
+      interactive: false,
+      defaultTimeoutS: 120,
+      cpus: { usable: 8, reported: 8 },
+    };
+    const prompt = systemPrompt(env);
+    assert.match(
+      prompt,
+      /^- Leave the environment the way the task expects: a service that must be running at the end is started with run_in_background and left running\. Remove only what you made to test with, never what the task asked for or what its stated commands produce\.$/m,
+    );
+    assert.doesNotMatch(prompt, /temporary files that would get in the way/);
+  });
+
   it("reads a container's CPU limit from its cgroup", () => {
     const files = (map: Record<string, string>) => (path: string) => map[path] ?? null;
     assert.equal(cgroupCpuLimit(files({ "/sys/fs/cgroup/cpu.max": "100000 100000\n" })), 1);
@@ -281,6 +301,31 @@ describe("paths a task names", () => {
       "Also `cc -o/app/x/prog2 /app/x/main.c`, `tool --output=/app/x/report.json`, `tool --output /app/x/r2.json`, `cmd > /app/x/out.txt`, `cmd >>/app/x/all.txt`.";
     assert.deepEqual(missingPaths(task, exists), ["/app/x/main.c", "/app/x/notes.txt"]);
     assert.deepEqual(missingPaths("Write the result to /app/out.txt.", exists), ["/app/out.txt"], "an output the task asks for is still named");
+  });
+
+  it("leave out, as missing, a program only a command the task shows builds and runs: the build makes it", () => {
+    const exists = (p: string) => p === "/app" || p === "/usr";
+    // Built and run in one shown command: a compiler or build tool in the span, or the program's own source beside it.
+    assert.deepEqual(missingPaths("Write /app/src/tool.rs so that I can run `rustc /app/src/tool.rs && /app/src/tool 5`.", exists), ["/app/src/tool.rs"]);
+    assert.deepEqual(
+      missingPaths("Put your program in /app/src/prog.c. I will test it with:\n\n```\ncc -std=c11 /app/src/prog.c && /app/src/prog 3\n```\n", exists),
+      ["/app/src/prog.c"],
+    );
+    assert.deepEqual(missingPaths("Write /app/x/main.go; I'll use `cd /app/x && go build && /app/x/main`.", exists), ["/app/x/main.go"]);
+    // Still named: a path alone in its own span, one the prose names, a file with an extension, and a program no
+    // shown command builds (it is the deliverable, or something already there).
+    assert.deepEqual(missingPaths("Save the answer to `/app/answer.txt`.", exists), ["/app/answer.txt"]);
+    assert.deepEqual(missingPaths("Produce /app/report.json. Check it with `jq . /app/report.json`.", exists), ["/app/report.json"]);
+    assert.deepEqual(missingPaths("It must run as `python /app/solve.py --fast`.", exists), ["/app/solve.py"]);
+    assert.deepEqual(missingPaths("Install the CLI so that `/usr/local/bin/mytool --version` prints 1.0.", exists), ["/usr/local/bin/mytool"]);
+    assert.deepEqual(missingPaths("Make sure `/app/solution/run --input x` prints the total.", exists), ["/app/solution/run"]);
+    assert.deepEqual(missingPaths("`cat /app/answer` should print 42.", exists), ["/app/answer"]);
+    assert.deepEqual(missingPaths("Put them in a folder, where `ls /app/results/` shows them.", exists), ["/app/results"]);
+    // Prose indented in a list is prose, not a command.
+    assert.deepEqual(missingPaths("- Build the server:\n    - the compiled binary must be at /app/build/server, built with `make`\n", exists), [
+      "/app/build/server",
+    ]);
+    assert.deepEqual(missingPaths("1. Build it.\n    The tool goes to /app/bin/tool.\n", exists), ["/app/bin/tool"]);
   });
 });
 

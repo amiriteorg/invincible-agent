@@ -5,9 +5,9 @@
  * variable, a redirection to a file, an expansion that may leave the folder, a program it doesn't know) makes a
  * command ask.
  */
-import { existsSync, realpathSync } from "node:fs";
+import { type Dirent, existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 
 /** A word as the shell reads it: its text (quotes removed), and the same with each quoted character as "_". */
 export interface ShellWord {
@@ -38,7 +38,7 @@ export interface ShellLine {
   expands: boolean;
   /** A command sent to the background with a lone `&`. */
   background: boolean;
-  /** A quote left open. */
+  /** A quote left open, or a heredoc whose end isn't there: what follows it may not be what it seems. */
   unclosed: boolean;
 }
 
@@ -51,13 +51,17 @@ function delimiter(command: string, i: number): { tag: string; quoted: boolean; 
   for (; j < command.length && !/[\s;&|<>()]/.test(command[j]!); j++) {
     const c = command[j]!;
     if (c === "'" || c === '"') {
-      const close = command.indexOf(c, j + 1);
-      if (close < 0) break;
-      tag += command.slice(j + 1, close);
+      let close = j + 1;
+      while (close < command.length && command[close] !== c) close += c === '"' && command[close] === "\\" ? 2 : 1;
+      if (close >= command.length) break;
+      const inside = command.slice(j + 1, close);
+      tag += c === '"' ? inside.replace(/\\(["\\$`])/g, "$1") : inside;
       quoted = true;
       j = close;
-    } else if (c === "\\") quoted = true;
-    else tag += c;
+    } else if (c === "\\") {
+      quoted = true;
+      if (j + 1 < command.length) tag += command[++j];
+    } else tag += c;
   }
   return { tag, quoted, end: j - 1 };
 }
@@ -74,6 +78,49 @@ function closing(command: string, open: number): number {
       i = end;
     } else if (c === "(") depth++;
     else if (c === ")" && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/**
+ * The end of the arithmetic whose "((" is at `open`: the index of its last ")", or -1 when it isn't arithmetic but a
+ * subshell in a subshell, as bash tells them apart (the inner parenthesis closed right before the outer one).
+ */
+function arithmetic(command: string, open: number): number {
+  if (command[open + 1] !== "(") return -1;
+  const inner = closing(command, open + 1);
+  return inner >= 0 && command[inner + 1] === ")" ? inner + 1 : -1;
+}
+
+/** The index of the quote that ends the string whose opening quote (" or, for $'…', ') is at `open`; -1 if none. */
+function endOfString(command: string, open: number): number {
+  for (let i = open + 1; i < command.length; i++) {
+    if (command[i] === "\\") i++;
+    else if (command[i] === command[open]) return i;
+  }
+  return -1;
+}
+
+/**
+ * The index of the "}" or "]" that closes the "{" or "[" at `open`, nested ones, substitutions and quoted text skipped
+ * over; -1 if none. Between double quotes (`quoted`), a single quote is a character like another.
+ */
+function closingBracket(command: string, open: number, quoted = false): number {
+  const up = command[open];
+  const down = up === "{" ? "}" : "]";
+  let depth = 0;
+  for (let i = open; i < command.length; i++) {
+    const c = command[i]!;
+    if (c === "\\") i++;
+    else if (c === '"' || (c === "'" && !quoted)) {
+      const end = c === '"' ? endOfString(command, i) : command.indexOf(c, i + 1);
+      if (end < 0) return -1;
+      i = end;
+    } else if (c === "$" && command[i + 1] === "(") {
+      i = closing(command, i + 1);
+      if (i < 0) return -1;
+    } else if (c === up) depth++;
+    else if (c === down && --depth === 0) return i;
   }
   return -1;
 }
@@ -131,15 +178,34 @@ export function readLine(command: string): ShellLine {
     if (words.length || word !== null) cut = true;
     endCommand();
   };
+  /** Skips `inside`, an expansion's own text, up to `end`: a << in it is no heredoc. What it substitutes still runs. */
+  const skip = (inside: string, end: number): number => {
+    line.expands = true;
+    if (/`|\$\(/.test(inside)) {
+      line.substitutes = true;
+      line.scripts.push(`: "${inside.replace(/"/g, "")}"`);
+    }
+    return end;
+  };
   /** Past the newline at `i`: the bodies of the heredocs started on that line, to their delimiters. */
   const skipHeredocs = (i: number): number => {
     for (const { tag, quoted, strip } of heredocs) {
       const body: string[] = [];
       for (;;) {
-        const end = command.indexOf("\n", i + 1);
-        const text = command.slice(i + 1, end < 0 ? command.length : end);
+        let end = command.indexOf("\n", i + 1);
+        let text = command.slice(i + 1, end < 0 ? command.length : end);
+        // An unquoted delimiter: a line that ends with a backslash goes on in the next, before it is compared.
+        while (!quoted && end >= 0 && /(^|[^\\])(\\\\)*\\$/.test(text)) {
+          const from = end + 1;
+          end = command.indexOf("\n", from);
+          text = text.slice(0, -1) + command.slice(from, end < 0 ? command.length : end);
+        }
         i = end < 0 ? command.length : end;
-        if ((strip ? text.replace(/^\t+/, "") : text) === tag || end < 0) break;
+        if ((strip ? text.replace(/^\t+/, "") : text) === tag) break;
+        if (end < 0) {
+          line.unclosed = true;
+          break;
+        }
         body.push(text);
         // An unquoted delimiter: the body is expanded, substitutions run.
         if (!quoted && /`|\$\(/.test(text)) line.substitutes = true;
@@ -170,7 +236,9 @@ export function readLine(command: string): ShellLine {
       for (; j < command.length && command[j] !== '"'; j++) {
         const d = command[j]!;
         if (d === "\\" && j + 1 < command.length && '"\\$`\n'.includes(command[j + 1]!)) {
-          text += command[++j];
+          // Before a newline, the shell drops both: the line goes on.
+          if (command[++j] === "\n") continue;
+          text += command[j];
           bare += "_";
           continue;
         }
@@ -190,6 +258,13 @@ export function readLine(command: string): ShellLine {
           j = end;
           continue;
         }
+        const shut = d === "$" && command[j + 1] === "{" ? closingBracket(command, j + 1, true) : -1;
+        if (shut >= 0) {
+          text += command.slice(j, shut + 1);
+          bare += `$${"_".repeat(shut - j)}`;
+          j = skip(command.slice(j + 2, shut), shut);
+          continue;
+        }
         if (d === "$") line.expands = true;
         text += d;
         bare += d === "$" || d === "`" ? d : "_";
@@ -206,6 +281,26 @@ export function readLine(command: string): ShellLine {
       // A comment, to the end of the line.
       const end = command.indexOf("\n", i);
       i = (end < 0 ? command.length : end) - 1;
+    } else if (c === "$" && next === "(" && arithmetic(command, i + 1) >= 0) {
+      const end = arithmetic(command, i + 1);
+      add(command.slice(i, end + 1), false);
+      i = skip(command.slice(i + 3, end - 1), end);
+    } else if (c === "$" && next === "'" && endOfString(command, i + 1) >= 0) {
+      // $'…': a string where a backslash escapes, its quote too.
+      const end = endOfString(command, i + 1);
+      line.expands = true;
+      add(c, false);
+      add(command.slice(i + 2, end).replace(/\\(.)/gs, "$1"), true);
+      i = end;
+    } else if (c === "$" && (next === "{" || next === "[") && closingBracket(command, i + 1) >= 0) {
+      const end = closingBracket(command, i + 1);
+      add(command.slice(i, end + 1), false);
+      i = skip(command.slice(i + 2, end), end);
+    } else if (c === "[" && !words.length && /^[A-Za-z_]\w*$/.test(word?.bare ?? "") && closingBracket(command, i) >= 0) {
+      // An array's element: a[1 << 2]=x.
+      const end = closingBracket(command, i);
+      add(command.slice(i, end + 1), false);
+      i = skip(command.slice(i + 1, end), end);
     } else if (c === "$" && next === "(") {
       substitution();
       i++;
@@ -217,6 +312,10 @@ export function readLine(command: string): ShellLine {
     } else if ((c === "<" || c === ">") && next === "(") {
       substitution();
       i++;
+    } else if (c === "(" && arithmetic(command, i) >= 0) {
+      endCommand();
+      const end = arithmetic(command, i);
+      i = skip(command.slice(i + 2, end - 1), end);
     } else if (c === "(" || c === ")" || c === ";") {
       endCommand();
     } else if (c === "\n") {
@@ -272,8 +371,25 @@ export function readLine(command: string): ShellLine {
   return line;
 }
 
+/** A short option cluster (-xdf) or a long option (--force) among `args`. */
+const hasFlag = (args: readonly string[], short: string, long?: string): boolean =>
+  args.some((a) => (a.startsWith("-") && !a.startsWith("--") && a.slice(1).includes(short)) || (long !== undefined && a === long));
+
+/** Whether an argument is the long option `name`, or what getopt takes for it: any start of it (--outp=x for --output). */
+const hasLong = (args: readonly string[], name: string): boolean =>
+  args.some((a) => {
+    const given = a.split("=", 1)[0]!;
+    return given.length > 2 && name.startsWith(given);
+  });
+
+/** Whether at most one file is named, last: what follows the first is a second, even "-x" (uniq on macOS, xxd). */
+const oneFile = (args: readonly string[]): boolean => {
+  const first = args.findIndex((a) => !a.startsWith("-") || a === "-");
+  return first < 0 ? !args.includes("--") : first === args.length - 1;
+};
+
 /** Programs that only read and print, and what in their arguments would make them write, run or reveal more. */
-const READERS: Record<string, ((args: string[]) => boolean) | true> = {
+const READERS: Record<string, ((args: readonly string[]) => boolean) | true> = {
   ls: true,
   cat: true,
   head: true,
@@ -285,9 +401,10 @@ const READERS: Record<string, ((args: string[]) => boolean) | true> = {
   // --pre and --hostname-bin run a program.
   rg: (args) => !args.some((a) => a.startsWith("--pre") || a.startsWith("--hostname-bin")),
   find: (args) => !args.some((a) => /^-(exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)$/.test(a)),
-  // -o writes the listing to a file; -R writes one into each folder.
-  tree: (args) => !args.some((a) => a === "-o" || a === "-R"),
-  file: (args) => !args.some((a) => /^-[a-zA-Z]*C/.test(a) || a === "--compile"),
+  // -o writes the listing to a file; -R writes one into each folder. Either may be in a cluster (-ao).
+  tree: (args) => !hasFlag(args, "o") && !hasFlag(args, "R"),
+  // -C writes a compiled magic file.
+  file: (args) => !hasFlag(args, "C") && !hasLong(args, "--compile"),
   stat: true,
   which: true,
   type: true,
@@ -296,16 +413,18 @@ const READERS: Record<string, ((args: string[]) => boolean) | true> = {
   df: true,
   pwd: true,
   echo: true,
-  printf: true,
+  // -v sets a variable (PATH, say, for the commands after it), as %n does; either can run what a subscript holds.
+  printf: ([format, ...rest]) => format === undefined || ((!format.startsWith("-") || format === "--") && ![format, ...rest].some(countsInto)),
   true: true,
-  date: (args) => !args.some((a) => /^-[a-zA-Z]*s/.test(a) || a.startsWith("--set")),
+  date: (args) => !args.some((a) => /^-[a-zA-Z]*s/.test(a)) && !hasLong(args, "--set"),
   id: true,
   whoami: true,
   uname: true,
-  sort: (args) => !args.some((a) => /^-[a-zA-Z]*o/.test(a) || a.startsWith("--output") || a.startsWith("--compress-program")),
+  // -o writes the output to a file; --compress-program runs a program.
+  sort: (args) => !hasFlag(args, "o") && !hasLong(args, "--output") && !hasLong(args, "--compress-program"),
   // A second file named is the output.
-  uniq: (args) => args.filter((a) => !a.startsWith("-")).length <= 1,
-  xxd: (args) => args.filter((a) => !a.startsWith("-")).length <= 1,
+  uniq: oneFile,
+  xxd: oneFile,
   cut: true,
   tr: true,
   nl: true,
@@ -313,8 +432,9 @@ const READERS: Record<string, ((args: string[]) => boolean) | true> = {
   cmp: true,
   od: true,
   hexdump: true,
-  // env and $ENV give the environment, as printenv would; import and include read other files.
-  jq: (args) => !args.some((a) => /\benv\b|\$ENV|\bimport\b|\binclude\b/.test(a)),
+  // env and $ENV give the environment, as printenv would; import and include read other files, and -f a filter that
+  // isn't seen here.
+  jq: (args) => !args.some((a) => /\benv\b|\$ENV|\bimport\b|\binclude\b/.test(a)) && !hasFlag(args, "f") && !hasLong(args, "--from-file"),
   basename: true,
   dirname: true,
   realpath: true,
@@ -322,6 +442,24 @@ const READERS: Record<string, ((args: string[]) => boolean) | true> = {
   column: true,
   cd: true,
 };
+
+/** A printf format with %n, which stores a count in the variable named. */
+const countsInto = (text: string): boolean => /%[^a-zA-Z%]*[hlLjzt]*n/.test(text.replaceAll("%%", ""));
+
+/** Whether the shell may expand an option into another than it seems (sort -{o,u}): a value after "=" can't change it. */
+const optionExpands = ({ text, bare }: ShellWord): boolean => text.startsWith("-") && /^[^=]*[*?[{]/.test(bare);
+
+/** Whether the shell may expand a word into an option: `rg x *`, where a file is named "--pre=sh". */
+const mayBeOption = ({ bare }: ShellWord): boolean => /^[*?[{]/.test(bare);
+
+/** Whether the shell may expand a word into something that makes `program`, a reader with a rule, do more than read. */
+function mayExpandInto(word: ShellWord, program: string): boolean {
+  // A second file is their output, so any glob may name one.
+  if (program === "uniq" || program === "xxd") return /[*?[{]/.test(word.bare);
+  // No option of theirs that matters can end as `*.ts` does.
+  if ((program === "rg" || program === "find") && /^\*\.\w+$/.test(word.bare)) return false;
+  return mayBeOption(word);
+}
 
 /** Programs that read no file: their arguments aren't paths. */
 const NO_FILES = new Set(["echo", "printf", "true", "pwd", "id", "whoami", "uname", "basename", "dirname", "which", "type", "whereis"]);
@@ -333,9 +471,13 @@ const NO_FILES = new Set(["echo", "printf", "true", "pwd", "id", "whoami", "unam
 export function readsOnly(command: string): boolean {
   const line = readLine(command);
   if (!line.commands.length || line.writes || line.substitutes || line.expands || line.background || line.unclosed) return false;
-  return line.commands.every(([program, ...args]) => {
+  return line.commands.every(([program, ...args], k) => {
     const rule = Object.hasOwn(READERS, program!) ? READERS[program!] : undefined;
-    return rule === true || (rule !== undefined && rule(args));
+    const words = args.map((text, n) => ({ text, bare: line.bare[k]![n + 1]! }));
+    if (rule === undefined || words.some(optionExpands)) return false;
+    if (rule === true) return true;
+    // printf reads options before its format only: `printf '%s\n' *` lists files.
+    return rule(args) && !(program === "printf" ? words.slice(0, 1) : words).some((word) => mayExpandInto(word, program!));
   });
 }
 
@@ -375,6 +517,125 @@ function placeOf({ text, bare }: ShellWord, cwd: string, root: string): "inside"
 /** Whether a path, from `cwd`, resolves inside `root` (real) or to it, links followed as far as it exists. */
 const pathInside = (word: ShellWord, cwd: string, root: string): boolean => placeOf(word, cwd, root) !== "outside";
 
+/** How many files and folders are looked at for a link that leads outside; past it, the answer is that one may. */
+const MAX_ENTRIES = 20_000;
+
+/**
+ * Whether a link in the folder `from` leads outside `root` (both real): among what `levels` match, one folder level
+ * each, or with none given, anywhere below. With `foldersOnly`, a link to a file outside doesn't count.
+ */
+function leadsOut(from: string, root: string, levels: readonly RegExp[] | null, foldersOnly = false): boolean {
+  const seen = new Set<string>();
+  let looked = 0;
+  const visit = (folder: string, level: number): boolean => {
+    if (!levels) {
+      if (seen.has(folder)) return false;
+      seen.add(folder);
+    }
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(folder, { withFileTypes: true });
+    } catch {
+      return false; // not a folder, or one the command can't read either
+    }
+    const deeper = !levels || level + 1 < levels.length;
+    for (const entry of entries) {
+      if (++looked > MAX_ENTRIES) return true;
+      if (levels && !levels[level]!.test(entry.name)) continue;
+      let path = join(folder, entry.name);
+      let isFolder = entry.isDirectory();
+      if (entry.isSymbolicLink()) {
+        try {
+          path = realpathSync(path);
+          isFolder = statSync(path).isDirectory();
+        } catch {
+          continue; // it leads nowhere
+        }
+        if (path !== root && !path.startsWith(root + sep)) {
+          if (isFolder || !(foldersOnly || (levels && deeper))) return true;
+          continue;
+        }
+      }
+      if (isFolder && deeper && visit(path, level + 1)) return true;
+    }
+    return false;
+  };
+  return visit(from, 0);
+}
+
+/** A path's segments from its first glob on, as patterns: `*` and `?` as the shell has them, all after a "[" as `*`. */
+function globLevels({ text, bare }: ShellWord, start: number): RegExp[] {
+  const levels: RegExp[] = [];
+  for (let from = start; from <= text.length; ) {
+    const slash = text.indexOf("/", from);
+    const end = slash < 0 ? text.length : slash;
+    let pattern = "";
+    for (let i = from; i < end; i++) {
+      if (bare[i] === "[") {
+        pattern += ".*";
+        break;
+      }
+      pattern += bare[i] === "*" ? ".*" : bare[i] === "?" ? "." : text[i]!.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&");
+    }
+    // A glob doesn't match a name that starts with a dot.
+    if (end > from) levels.push(new RegExp(`^${/^[*?[]/.test(bare.slice(from)) ? "(?!\\.)" : ""}${pattern}$`, "s"));
+    from = end + 1;
+  }
+  return levels;
+}
+
+/** Whether a glob may match a link that leads outside `root`: `cat *` reads what a link among the files points to. */
+function globLeadsOut(word: ShellWord, cwd: string, root: string, foldersOnly: boolean): boolean {
+  const glob = word.bare.search(/[*?[]/);
+  if (glob < 0) return false;
+  const start = word.text.lastIndexOf("/", glob) + 1;
+  const folder = word.text.slice(0, start) || ".";
+  const path = resolve(cwd, word.bare.startsWith("~") ? homedir() + folder.slice(1) : folder);
+  try {
+    return leadsOut(realpathSync(path), root, globLevels(word, start), foldersOnly);
+  } catch {
+    return false; // no such folder: nothing to match
+  }
+}
+
+/** Programs that follow the links below a folder they are given, and with which arguments. */
+const FOLLOWS: Record<string, (args: readonly string[]) => boolean> = {
+  grep: (args) => hasFlag(args, "R") || hasFlag(args, "S") || hasLong(args, "--dereference-recursive"),
+  rg: (args) => hasFlag(args, "L", "--follow"),
+  find: (args) => hasFlag(args, "L") || args.includes("-follow"),
+  tree: (args) => hasFlag(args, "l"),
+  du: (args) => hasFlag(args, "L") || hasLong(args, "--dereference"),
+  ls: (args) => hasFlag(args, "L") && (hasFlag(args, "R") || hasLong(args, "--recursive")),
+  diff: (args) => hasFlag(args, "r") || hasLong(args, "--recursive"),
+};
+FOLLOWS.egrep = FOLLOWS.fgrep = FOLLOWS.grep!;
+
+/** Whether a command reads the files a list names (sort --files0-from=list): which they are isn't seen here. */
+function readsAList(program: string, args: readonly string[]): boolean {
+  if (program === "file") return hasFlag(args, "f") || hasLong(args, "--files-from");
+  if (program === "find") return args.includes("-files0-from");
+  return (program === "sort" || program === "wc" || program === "du") && hasLong(args, "--files0-from");
+}
+
+/** Whether a glob matches a file in `dir` named like an option ("-R"), which the program would take as one. */
+function globNamesOption(word: ShellWord, dir: string): boolean {
+  if (!mayBeOption(word) || word.text.includes("/")) return false;
+  const [pattern] = globLevels(word, 0);
+  try {
+    return readdirSync(dir).some((name) => name.startsWith("-") && pattern!.test(name));
+  } catch {
+    return false; // no such folder: nothing to match
+  }
+}
+
+function isFolder(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /** Whether an argument names only paths inside `root` from `cwd`: itself, or an option's value (--file=…, -f/…). */
 function argInside(word: ShellWord, cwd: string, root: string): boolean {
   const { text } = word;
@@ -390,6 +651,8 @@ function argInside(word: ShellWord, cwd: string, root: string): boolean {
  * the files it reads with `<`, and the values of its options (--file=…, -f/…). A `cd` along the line is followed, and
  * a path must be inside from every folder the line may be in by then (a `cd` may fail, or be in a subshell): `cwd`,
  * and each one a `cd` before it names. A `cd` with no folder, to the last one, or to one it can't judge, isn't inside.
+ * Nor is a command that would read through a link that leads outside without naming it: one a glob matches (`cat *`), or
+ * one below a folder when the command follows links (`grep -R`, `diff -r`); nor one that reads the files a list names.
  */
 export function insideRoot(command: string, cwd: string, rootPath: string): boolean {
   let root: string;
@@ -414,7 +677,15 @@ export function insideRoot(command: string, cwd: string, rootPath: string): bool
       return dirs.length <= 64;
     }
     if (NO_FILES.has(program!)) return true;
-    return words.every((word) => dirs.every((dir) => argInside(word, dir, root)));
+    if (readsAList(program!, args) || !words.every((word) => dirs.every((dir) => argInside(word, dir, root)))) return false;
+    // ls shows a link to a file as the link it is; what a link to a folder holds, it lists.
+    if (words.some((word) => dirs.some((dir) => globLeadsOut(word, dir, root, program === "ls")))) return false;
+    // Links below a folder: looked for in all of `root`, as which argument is the folder depends on the options.
+    const follows =
+      (Object.hasOwn(FOLLOWS, program!) && (FOLLOWS[program!]!(args) || words.some((word) => dirs.some((dir) => globNamesOption(word, dir))))) ||
+      // diff compares the files in two folders without being asked to go deeper.
+      (program === "diff" && words.some((word) => dirs.some((dir) => isFolder(resolve(dir, word.text)))));
+    return !follows || !leadsOut(root, root, null);
   });
 }
 
@@ -618,10 +889,6 @@ export function blockedBy(command: string, rules: readonly (readonly string[])[]
   }
   return null;
 }
-
-/** A short option cluster (-xdf) or a long option (--force) among `args`. */
-const hasFlag = (args: readonly string[], short: string, long?: string): boolean =>
-  args.some((a) => (a.startsWith("-") && !a.startsWith("--") && a.slice(1).includes(short)) || (long !== undefined && a === long));
 
 /** What a destructive command destroys, and whether it reaches past the session's own tree. */
 export interface Destruction {

@@ -4,6 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import type { ServerResponse } from "node:http";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { MCP_PROTOCOL_VERSION, McpConnection } from "../src/mcp/client.ts";
@@ -290,6 +291,28 @@ describe("an MCP server that misbehaves", () => {
     }
   });
 
+  it("fails a call at once when its reply ends without the answer", async () => {
+    const answers: Record<string, (res: ServerResponse) => void> = {
+      accepted: (res) => res.writeHead(202).end(),
+      empty: (res) => res.writeHead(200, { "content-type": "application/json" }).end(),
+      "stream-ends": (res) => res.writeHead(200, { "content-type": "text/event-stream" }).end(": started\n\n"),
+      "another-id": (res) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: 999, result: {} })),
+    };
+    const silent = await serve((_req, res, body) => {
+      if (body?.id === undefined) return void res.writeHead(202).end();
+      if (body.method === "tools/call") return answers[(body.params as { name: string }).name]!(res);
+      const result = body.method === "initialize" ? { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, serverInfo: { name: "silent" } } : { tools: [] };
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }));
+    });
+    const mcp = await McpConnection.connect({ name: "silent", transport: "http", url: silent.url }, limit);
+    try {
+      for (const name of Object.keys(answers)) await assert.rejects(mcp.callTool(name, {}, { timeoutMs: 2000 }), /ended its reply without an answer/, name);
+    } finally {
+      await mcp.close();
+      await silent.close();
+    }
+  });
+
   it("stops what a stdio server started when it closes", async () => {
     const { mcp, child } = await withChild("closes");
     try {
@@ -311,6 +334,58 @@ describe("an MCP server that misbehaves", () => {
       await mcp.close();
       if (alive(child)) process.kill(child, "SIGKILL");
     }
+  });
+
+  describe("a server the ACP client offers over the connection (MCP-over-ACP)", () => {
+    const TOOLS = { tools: [{ name: "execute", inputSchema: { type: "object" } }] };
+    type Call = NonNullable<Parameters<typeof McpConnection.connect>[0]["acp"]>;
+    const offered = (onCall: Call) =>
+      McpConnection.connect(
+        {
+          name: "cad",
+          transport: "acp",
+          acp: (method, params, signal) => (method === "tools/list" ? Promise.resolve({ result: TOOLS }) : onCall(method, params, signal)),
+        },
+        { timeoutMs: 5000, maxMessageBytes: 64 * 1024 },
+      );
+
+    it("gives the call an MCP error outcome as its error, with the server's code", async () => {
+      const cad = await offered(async () => ({ error: { code: -32000, message: "no such body" } }));
+      await assert.rejects(cad.callTool("execute", {}), /no such body \(code -32000\)/);
+      await cad.close();
+    });
+
+    it("gives a failed ACP request as an internal error (-32603), keeping its message", async () => {
+      const cad = await offered(() => Promise.reject(new Error("the client went away")));
+      await assert.rejects(cad.callTool("execute", {}), /the client went away \(code -32603\)/);
+      await cad.close();
+    });
+
+    it("cancels a call through its ACP request", async () => {
+      let aborted = false;
+      const cad = await offered(
+        (_method, _params, signal) =>
+          new Promise((_resolve, reject) => {
+            signal?.addEventListener("abort", () => {
+              aborted = true;
+              reject(new Error("cancelled by the agent"));
+            });
+          }),
+      );
+      const stop = new AbortController();
+      const call = cad.callTool("execute", {}, { signal: stop.signal });
+      stop.abort();
+      await assert.rejects(call, /cancelled/);
+      assert.equal(aborted, true, "the ACP request was cancelled");
+      await cad.close();
+    });
+
+    it("fails the connection when a reply runs past the limit, as a stdio or HTTP server's does", async () => {
+      const cad = await offered(async () => ({ result: { content: [{ type: "text", text: "x".repeat(100 * 1024) }] } }));
+      await assert.rejects(cad.callTool("execute", {}), /the server sent a message over 64 KB, so the connection was closed/);
+      await assert.rejects(cad.callTool("execute", {}), /the server sent a message over 64 KB, so the connection was closed/);
+      await cad.close();
+    });
   });
 });
 

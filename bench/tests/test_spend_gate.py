@@ -105,6 +105,20 @@ class SpendGateTest(unittest.TestCase):
         events = [json.loads(l)["event"] for l in (job.job_dir / "spend-gate.jsonl").read_text().splitlines()]
         self.assertEqual([e for e in events if e in ("paused", "resumed")], ["paused", "resumed"])
 
+    def test_an_unreadable_cap_file_keeps_the_last_cap_and_says_so_once(self):
+        gate, job = self.gate(total_cap_usd=60.0)
+        self.cap_file.write_text(json.dumps({"total_cap_usd": 5}))
+        self.assertEqual(gate.total_cap(), 5.0)
+        for text in ("", '{"total_cap_usd": 3', '{"total_cap": 3}', '{"total_cap_usd": NaN}', "3"):
+            self.cap_file.write_text(text)
+            self.assertEqual(gate.total_cap(), 5.0, text)
+        events = [json.loads(l) for l in (job.job_dir / "spend-gate.jsonl").read_text().splitlines()]
+        self.assertEqual([e["cap"] for e in events if e["event"] == "cap_file_unreadable"], [5.0])
+        self.cap_file.write_text(json.dumps({"total_cap_usd": 3}))
+        self.assertEqual(gate.total_cap(), 3.0)
+        self.cap_file.unlink()
+        self.assertEqual(gate.total_cap(), 60.0, "no file: the cap the job started with")
+
     DRY = {"status": 200, "is_available": False, "usd": -0.01,
            "infos": [{"currency": "USD", "total_balance": "-0.01", "granted_balance": "0.00", "topped_up_balance": "-0.01"}]}
     FUNDED = {"status": 200, "is_available": True, "usd": 99.0,

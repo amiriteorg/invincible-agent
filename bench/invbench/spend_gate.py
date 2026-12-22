@@ -7,7 +7,8 @@ its agent ran) and appended to a ledger shared by all jobs of one comparison. Th
   Harbor process SIGTERM, which cancels the running trials (``spend-gate.jsonl`` says why);
 - if the ledger's total passes the comparison cap, new trials are held, like the CI gate holds
   them, until the cap is raised. The cap is read from ``cap_file`` (JSON ``{"total_cap_usd": N}``)
-  on every check, so raising it there resumes the comparison without a restart.
+  on every check, so raising it there resumes the comparison without a restart. While the file
+  can't be read, the last cap read from it stays, and the gate says so.
 
 A trial without token counts, or with only zeros (an agent cut off before it reported usage), is
 charged at the job's own cost per agent-second so far, or ``fallback_usd_per_agent_sec``, and
@@ -28,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import signal
 import sys
@@ -111,6 +113,8 @@ class SpendGate(BaseJobPlugin):
         self.ledger = Path(ledger)
         self.job_cap = float(job_cap_usd)
         self.total_cap_default = float(total_cap_usd)
+        self._cap = self.total_cap_default
+        self._cap_unreadable = False
         self.cap_file = Path(cap_file) if cap_file else None
         self.prices = PriceBook.load(Path(prices) if prices else DEFAULT_PRICES)
         self.poll_sec = float(poll_sec)
@@ -131,12 +135,23 @@ class SpendGate(BaseJobPlugin):
     # ----------------------------------------------------------------------------------- helpers
 
     def total_cap(self) -> float:
-        if self.cap_file and self.cap_file.is_file():
-            try:
-                return float(json.loads(self.cap_file.read_text())["total_cap_usd"])
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
-        return self.total_cap_default
+        if not self.cap_file or not self.cap_file.is_file():
+            self._cap = self.total_cap_default
+            return self._cap
+        try:
+            cap = float(json.loads(self.cap_file.read_text())["total_cap_usd"])
+            if not math.isfinite(cap):
+                raise ValueError("not a finite number")
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            if not self._cap_unreadable:
+                self._cap_unreadable = True
+                self._log({"event": "cap_file_unreadable", "error": repr(error), "cap": self._cap})
+                self._say(f'{self.cap_file} can\'t be read, so the cap stays ${self._cap:.2f}; '
+                          'write {"total_cap_usd": N} there')
+            return self._cap
+        self._cap_unreadable = False
+        self._cap = cap
+        return cap
 
     def _log(self, record: dict[str, Any]) -> None:
         if self._log_path is not None:

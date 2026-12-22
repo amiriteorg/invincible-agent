@@ -45,6 +45,14 @@ describe("shell commands graded for approval", () => {
       "cat <<'EOF'\n$(rm -rf x) $HOME\nEOF",
       "tail -n 20 log.txt\n",
       "wc -l < notes.txt",
+      "rg -n TODO *.ts",
+      "grep -rn TODO --include=*.{ts,tsx} src",
+      "printf '%s\\n' *",
+      "printf '100%%\\n'",
+      "sort -t, -k2 --reverse names.csv",
+      "tree -L 2 --dirsfirst",
+      "uniq -c names.txt",
+      "ls && cat <<-EOF\n\tx\n\tEOF\nls",
     ]) {
       assert.equal(readsOnly(command), true, command);
     }
@@ -87,6 +95,40 @@ describe("shell commands graded for approval", () => {
       "jq -n env",
       "jq -n '$ENV.HOME'",
       "jq 'include \"x\"; .'",
+      "jq -nf prog.jq",
+      "jq -n --from-file prog.jq",
+      // printf sets a variable: with PATH, the ls after it is the folder's own.
+      "printf -v PATH bin; ls",
+      "printf '12345%n' PATH; ls",
+      "printf -v 'a[$(rm x)]' 1",
+      // A long option cut short is still that option; a short one may be in a cluster.
+      "sort --outp=out in",
+      "sort --o out in",
+      "sort --comp=./x in",
+      "file --comp -m magic",
+      "file -0C -m magic",
+      "tree -ao out",
+      // A file named after the first is the output, whatever it starts with.
+      "uniq -- in -out",
+      "xxd in -out",
+      // What the shell may expand into an option, or into a second file.
+      "sort -{o,u} out in",
+      "sort --{output=out,reverse} in",
+      "sort *",
+      "rg TODO *",
+      "find *",
+      `rg TODO ""*`,
+      "uniq in*",
+      "xxd in*",
+      // A line continued inside double quotes.
+      `sort "--out\\\nput=out" in`,
+      // Commands after a heredoc, where the shell ends it.
+      'cat <<"a\\$b"\nx\na$b\nrm x',
+      "cat <<EOF\nEO\\\nF\nrm x\nEOF",
+      "cat <<EOF\nrm x",
+      // A shift, not a heredoc.
+      "(( ls << 2 ))\nrm x\n2",
+      "ls $((1 << 2))\nrm x\n2",
     ]) {
       assert.equal(readsOnly(command), false, command);
     }
@@ -110,6 +152,19 @@ describe("shell commands graded for approval", () => {
       [`echo "pushed: $(git push)"`, "git push"],
       ['echo "`npm publish`"', "npm publish"],
       [`echo "$(echo "$(git push)")"`, "git push"],
+      // The << of arithmetic is a shift: the lines after it are commands.
+      ["n=$((1 << 20))\ngit push", "git push"],
+      ["for ((i = 1 << 2; i < 9; i++)); do ls; done\ngit push", "git push"],
+      ["echo $(( $(git push) << 1 ))", "git push"],
+      ["((ls); (git push))", "git push"],
+      ["echo $[1 << 2]\ngit push", "git push"],
+      ["a[1 << 2]=3\ngit push", "git push"],
+      ["echo ${n//<</x}\ngit push", "git push"],
+      ["echo ${n:-$(git push)}", "git push"],
+      [`echo "\${n:-"<<x"}"\ngit push`, "git push"],
+      ["echo $'it\\'s'; git push", "git push"],
+      ['cat <<"a\\$b"\nx\na$b\ngit push', "git push"],
+      ['"gi\\\nt" push', "git push"],
     ] as const) {
       assert.equal(blockedBy(command, rules), rule, command);
     }
@@ -312,6 +367,8 @@ describe("shell commands graded for approval", () => {
         ["shred -u notes.txt", "shred"],
         ["shutdown -h now", "shutdown"],
         ["rm -rf build && git push -f", "git push --force"],
+        ["size=$((1 << 20))\nrm -rf ~/x", "rm -r"],
+        ["size=$((1 << 20))\ngit push --force", "git push --force"],
         // A file outside the folder, removed or written: past it, though not a tree.
         ["rm ~/.ssh/id_ed25519", "rm"],
         ["rm /etc/x", "rm"],
@@ -361,6 +418,48 @@ describe("shell commands graded for approval", () => {
       ]) {
         assert.equal(check(command), null, command);
       }
+    } finally {
+      dir.cleanup();
+    }
+  });
+
+  it("don't stay inside when they would read through a link that leads outside, or files a list names", () => {
+    const dir = tempDir();
+    try {
+      const root = join(dir.path, "root");
+      const outside = join(dir.path, "outside");
+      mkdirSync(join(root, "src", "deep"), { recursive: true });
+      mkdirSync(join(root, "docs"));
+      mkdirSync(outside);
+      writeFileSync(join(outside, "secret.txt"), "FAKE-SECRET");
+      writeFileSync(join(root, "a.txt"), "a");
+      writeFileSync(join(root, "docs", "b.txt"), "b");
+      symlinkSync(join(root, "a.txt"), join(root, "docs", "again.txt"));
+      const inside = (command: string) => insideRoot(command, root, root);
+      const following = ["grep -R x src", "rg -L x", "find -L . -name x", "diff -r src docs", "diff src docs", "tree -l", "du -aL", "ls -LR"];
+      for (const command of [...following, "cat *", "cat docs/*", "grep x */*"]) assert.equal(inside(command), true, `no link leads outside: ${command}`);
+
+      symlinkSync(join(outside, "secret.txt"), join(root, "src", "leak.txt"));
+      symlinkSync(outside, join(root, "src", "deep", "out"));
+      for (const command of [
+        ...following,
+        "cat src/*",
+        "cat */*",
+        "cat src/l*.txt",
+        "head src/[k-m]*",
+        "cat s*/leak.txt",
+        "cat src/deep/*/secret.txt",
+        "ls src/deep/*",
+      ])
+        assert.equal(inside(command), false, command);
+      for (const command of ["cat *", "cat docs/*", "cat src/a*", "ls src/*", "grep -rn x src", "find . -name x", "diff a.txt docs/b.txt", "grep x *"])
+        assert.equal(inside(command), true, command);
+      // A file named like an option is one, once a glob names it.
+      writeFileSync(join(root, "-R"), "");
+      assert.equal(inside("grep x *"), false, "grep x * with a file named -R");
+
+      for (const command of ["sort --files0-from=list", "wc --files0=list", "du --files0-from=list", "file -f list", "find -files0-from list"])
+        assert.equal(inside(command), false, command);
     } finally {
       dir.cleanup();
     }

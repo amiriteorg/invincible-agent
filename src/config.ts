@@ -59,6 +59,8 @@ export interface AgentConfig {
   instructions: boolean;
   /** Mask credentials in what tools return (INVINCIBLE_AGENT_MASK_SECRETS); null: the mode's default, on in ACP, off headless. */
   maskSecrets: boolean | null;
+  /** ACP: take MCP servers a client offers over the connection itself (--mcp-over-acp, INVINCIBLE_AGENT_MCP_OVER_ACP). */
+  mcpOverAcp: boolean;
   /** The read tool shows the model images: on for models known to take them in tool results, or as INVINCIBLE_AGENT_IMAGES says. */
   images: boolean;
   retry: RetryPolicy;
@@ -98,6 +100,7 @@ export interface CliValues {
   timeout?: string | undefined;
   "max-budget-usd"?: string | undefined;
   "allow-outside"?: boolean | undefined;
+  "mcp-over-acp"?: boolean | undefined;
   "context-window"?: string | undefined;
   "max-output-tokens"?: string | undefined;
   models?: string | undefined;
@@ -315,6 +318,8 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
   const instructions = env.INVINCIBLE_AGENT_INSTRUCTIONS?.trim();
   if (instructions && instructions !== "on" && instructions !== "off")
     throw new UsageError(`INVINCIBLE_AGENT_INSTRUCTIONS must be on or off, not "${instructions}".`);
+  const mcpOverAcp = env.INVINCIBLE_AGENT_MCP_OVER_ACP?.trim();
+  if (mcpOverAcp && mcpOverAcp !== "on" && mcpOverAcp !== "off") throw new UsageError(`INVINCIBLE_AGENT_MCP_OVER_ACP must be on or off, not "${mcpOverAcp}".`);
   const maskSecrets = env.INVINCIBLE_AGENT_MASK_SECRETS?.trim();
   if (maskSecrets && maskSecrets !== "on" && maskSecrets !== "off")
     throw new UsageError(`INVINCIBLE_AGENT_MASK_SECRETS must be on or off, not "${maskSecrets}".`);
@@ -402,6 +407,7 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     syntaxCheck: syntaxCheck !== "off",
     instructions: instructions !== "off",
     maskSecrets: maskSecrets ? maskSecrets === "on" : null,
+    mcpOverAcp: values["mcp-over-acp"] === true || mcpOverAcp === "on",
     images,
     retry,
     idleTimeoutMs: (seconds("INVINCIBLE_AGENT_STREAM_IDLE_TIMEOUT") ?? 300) * 1000,

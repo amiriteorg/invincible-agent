@@ -9,7 +9,17 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, st
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { after, before, describe, it } from "node:test";
-import { client as acpClient, ndJsonStream, type ClientContext, type RequestPermissionRequest, type SessionNotification } from "@agentclientprotocol/sdk";
+// The unstable entry, as the agent uses: the same protocol, with MCP servers a client offers over ACP (mcp/message).
+import {
+  client as acpClient,
+  McpOverAcpProvider,
+  methods,
+  ndJsonStream,
+  type ClientContext,
+  type McpRequestHandler,
+  type RequestPermissionRequest,
+  type SessionNotification,
+} from "@agentclientprotocol/sdk/unstable";
 import { lastToolResult, openAIMessages, startFakeModel, type FakeModel, type RecordedRequest, type Script } from "./helpers/fake-model.ts";
 import { png } from "./helpers/images.ts";
 import { startHttpMcp, STDIO_FIXTURE } from "./helpers/mcp.ts";
@@ -28,6 +38,8 @@ interface Harness {
   stderr: () => string;
   /** The agent's process, to signal it. */
   child: ChildProcess;
+  /** The MCP servers the client offers over ACP (`options.mcp`), to name in session/new. */
+  mcpServers: unknown[];
 }
 
 type Decide = (request: RequestPermissionRequest) => string;
@@ -39,7 +51,18 @@ after(() => keptSessions.cleanup());
 
 async function withAgent(
   model: FakeModel,
-  options: { args?: string[]; decide?: Decide; clientFs?: boolean; buffers?: Map<string, string>; env?: Record<string, string>; key?: string[] },
+  options: {
+    args?: string[];
+    decide?: Decide;
+    clientFs?: boolean;
+    buffers?: Map<string, string>;
+    env?: Record<string, string>;
+    key?: string[];
+    /** An MCP server the client offers over the ACP connection ("cad"): its declaration is in `h.mcpServers`. */
+    mcp?: McpRequestHandler;
+    /** Answers the agent's mcp/message requests in place of the SDK's provider, as a client on another draft would. */
+    mcpMessage?: (params: Record<string, unknown>) => unknown;
+  },
   op: (agent: ClientContext, h: Harness) => Promise<void>,
 ): Promise<void> {
   const env = testEnv({ INVINCIBLE_AGENT_SESSIONS: keptSessions.path, ...options.env });
@@ -51,7 +74,8 @@ async function withAgent(
   let stderr = "";
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (d: string) => (stderr += d));
-  const h: Harness = { init: {}, updates: [], permissions: [], writes: new Map(), stderr: () => stderr, child };
+  const h: Harness = { init: {}, updates: [], permissions: [], writes: new Map(), stderr: () => stderr, child, mcpServers: [] };
+  const provider = new McpOverAcpProvider();
   const stream = ndJsonStream(Writable.toWeb(child.stdin) as WritableStream<Uint8Array>, Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>);
   const app = acpClient({ name: "test-client" })
     .onNotification("session/update", ({ params }) => {
@@ -65,7 +89,11 @@ async function withAgent(
     .onRequest("fs/write_text_file", ({ params }) => {
       h.writes.set(params.path, params.content);
       return {};
-    });
+    })
+    .onRequest(
+      methods.client.mcp.message,
+      options.mcpMessage ? ({ params }) => options.mcpMessage!(params as unknown as Record<string, unknown>) as never : provider.handleRequest,
+    );
   const exited = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
   try {
     await app.connectWith(stream, async (agent) => {
@@ -76,6 +104,7 @@ async function withAgent(
       assert.equal(init.protocolVersion, 1);
       assert.equal(init.agentInfo?.name, "invincible-agent");
       h.init = init as unknown as Record<string, unknown>;
+      if (options.mcp) h.mcpServers.push(provider.registerServer(agent, { name: "cad", handler: options.mcp }).declaration);
       await op(agent, h);
     });
   } finally {
@@ -574,7 +603,7 @@ describe("ACP", () => {
     ]);
     try {
       await withAgent(model, {}, async (agent, h) => {
-        assert.deepEqual((h.init.agentCapabilities as { mcpCapabilities?: unknown }).mcpCapabilities, { http: true, sse: false });
+        assert.deepEqual((h.init.agentCapabilities as { mcpCapabilities?: unknown }).mcpCapabilities, { http: true, sse: false, acp: false });
         const session = await agent.request("session/new", {
           cwd: dir.path,
           mcpServers: [
@@ -603,6 +632,140 @@ describe("ACP", () => {
     } finally {
       await model.close();
       await http.close();
+    }
+  });
+
+  it("in T3 Code, its server still reaches the agent: MCP-over-ACP isn't advertised unless asked for, so T3 sends its stdio server", async () => {
+    // T3 Code offers its own server over ACP to an agent that advertises mcpCapabilities.acp
+    // (packages/provider-acp AcpSessionRuntime's sessionMcpServers), and its mcp/message needs the connectionId of an
+    // mcp/connect (effect-acp's MessageMcpRequest): a draft this agent's connect-less binding doesn't speak.
+    const model = await startFakeModel("openai", [
+      (req) => {
+        const tools = (req.body.tools as { function: { name: string } }[]).map((t) => t.function.name);
+        assert.ok(tools.includes("mcp__t3-code__add"), tools.join(", "));
+        return { toolCalls: [{ name: "mcp__t3-code__add", arguments: { a: 2, b: 3 } }] };
+      },
+      (req) => {
+        assert.match(toolResults(req).join(" "), /5/);
+        return { text: "2 + 3 is 5." };
+      },
+    ]);
+    const asked: Record<string, unknown>[] = [];
+    const t3 = (params: Record<string, unknown>) => {
+      asked.push(params);
+      if (typeof params.connectionId !== "string") throw new Error("Invalid params: connectionId is required");
+      return { result: {} };
+    };
+    try {
+      await withAgent(model, { mcpMessage: t3 }, async (agent, h) => {
+        const acp = (h.init.agentCapabilities as { mcpCapabilities?: { acp?: boolean } }).mcpCapabilities?.acp === true;
+        const mcpServers = acp
+          ? [{ type: "acp", name: "t3-code", serverId: "t3-code" }]
+          : [{ name: "t3-code", command: process.execPath, args: [STDIO_FIXTURE], env: [] }];
+        const session = await agent.request("session/new", { cwd: dir.path, mcpServers: mcpServers as never });
+        const result = await agent.request("session/prompt", { sessionId: session.sessionId, prompt: [{ type: "text", text: "What is 2 + 3?" }] });
+        assert.equal(result.stopReason, "end_turn", h.stderr());
+        if (model.errors.length) throw model.errors[0];
+        assert.deepEqual(asked, [], "nothing went over MCP-over-ACP");
+      });
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("leaves out a server offered over ACP unless asked to take them, and says so", async () => {
+    const model = await startFakeModel("openai", []);
+    const seen: unknown[] = [];
+    try {
+      await withAgent(model, { mcp: (op) => (seen.push(op.method), { result: { tools: [] } }) }, async (agent, h) => {
+        await agent.request("session/new", { cwd: dir.path, mcpServers: h.mcpServers as never });
+        assert.deepEqual(seen, [], "nothing was sent to it");
+        assert.match(h.stderr(), /MCP server "cad" is offered over the ACP connection, which this agent takes only with --mcp-over-acp/);
+      });
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("asks a client's server over ACP with the asking session's own id, so the client can refuse another session", async () => {
+    const model = await startFakeModel("openai", []);
+    const seen: { method: string; sessionId: string | undefined }[] = [];
+    let owner: string | undefined;
+    try {
+      await withAgent(
+        model,
+        {
+          args: ["--mcp-over-acp"],
+          mcp: (op) => {
+            seen.push({ method: op.method, sessionId: op.sessionId });
+            // A client binds its server to the first session that uses it, and refuses any other.
+            owner ??= op.sessionId;
+            if (op.sessionId !== owner) return { error: { code: -32600, message: "not this session's server" } };
+            return { result: { tools: [{ name: "execute", inputSchema: { type: "object" } }] } };
+          },
+        },
+        async (agent, h) => {
+          const mine = await agent.request("session/new", { cwd: dir.path, mcpServers: h.mcpServers as never });
+          assert.doesNotMatch(h.stderr(), /MCP server "cad" didn't start/, "the session it was offered to has it");
+          const other = await agent.request("session/new", { cwd: dir.path, mcpServers: h.mcpServers as never });
+          assert.equal(owner, mine.sessionId);
+          assert.deepEqual(
+            seen.map((s) => s.sessionId),
+            [mine.sessionId, other.sessionId],
+            "each session asked with its own id, never the other's",
+          );
+          assert.match(h.stderr(), /MCP server "cad" didn't start: not this session's server/, "the other session left it out");
+        },
+      );
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("uses an MCP server the client offers over the ACP connection (MCP-over-ACP): no handshake, its tools, its results", async () => {
+    const seen: Record<string, unknown>[] = [];
+    const model = await startFakeModel("openai", [
+      (req) => {
+        const tools = (req.body.tools as { function: { name: string } }[]).map((t) => t.function.name);
+        assert.ok(tools.includes("mcp__cad__execute"), tools.join(", "));
+        return { toolCalls: [{ name: "mcp__cad__execute", arguments: { command: "solid.box", params: { length: 10 } } }] };
+      },
+      (req) => {
+        assert.deepEqual(
+          toolResults(req).map((r) => r.replace(/\n\n\[turn.*\]$/, "")),
+          ["Body1 made"],
+        );
+        return { text: "Made a box." };
+      },
+    ]);
+    const mcp: McpRequestHandler = (op) => {
+      seen.push({ method: op.method, serverId: op.serverId, requestId: op.requestId, sessionId: op.sessionId, params: op.params, version: op.protocolVersion });
+      if (op.method === "tools/list") return { result: { tools: [{ name: "execute", description: "Run a CAD command", inputSchema: { type: "object" } }] } };
+      if (op.method === "tools/call") return { result: { content: [{ type: "text", text: "Body1 made" }] } };
+      return { error: { code: -32601, message: `no ${op.method}` } };
+    };
+    try {
+      await withAgent(model, { mcp, args: ["--mcp-over-acp"] }, async (agent, h) => {
+        const caps = (h.init.agentCapabilities as { mcpCapabilities?: Record<string, unknown> }).mcpCapabilities;
+        assert.equal(caps?.acp, true, "the agent says it takes MCP over ACP");
+        const session = await agent.request("session/new", { cwd: dir.path, mcpServers: h.mcpServers as never });
+        const result = await agent.request("session/prompt", { sessionId: session.sessionId, prompt: [{ type: "text", text: "A box" }] });
+        assert.equal(result.stopReason, "end_turn", h.stderr());
+        if (model.errors.length) throw model.errors[0];
+        assert.deepEqual(
+          seen.map((p) => p.method),
+          ["tools/list", "tools/call"],
+          "no initialize: the binding has no handshake",
+        );
+        for (const p of seen) {
+          assert.equal(p.serverId, (h.mcpServers[0] as { serverId: string }).serverId);
+          assert.equal(p.sessionId, session.sessionId);
+          assert.equal(typeof p.requestId, "string");
+        }
+        assert.deepEqual((seen[1]!.params as { arguments: unknown }).arguments, { command: "solid.box", params: { length: 10 } });
+      });
+    } finally {
+      await model.close();
     }
   });
 

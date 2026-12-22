@@ -353,8 +353,11 @@ and commands, through `session/request_permission` (Allow, Allow all of that kin
 only reads when each of its programs is a known reader (`ls`, `cat`, `head`, `grep`, `rg`, `find`, `wc`, `diff`, `jq`
 and the like) with no option that writes or runs something (`find -exec`, `sort -o`, `rg --pre`), and the line has no
 substitution, variable, redirection to a file or background job; every path it names, links followed and from every
-folder a `cd` along the line may leave it in, must be inside the folder. Anything it can't judge asks. Git asks too: a
-repository's own config can make even `git status` run a command.
+folder a `cd` along the line may leave it in, must be inside the folder. A command that would read through a link that
+leads outside asks too: one a glob matches (`cat *`), or, when it follows links (`grep -R`, `diff -r`), any in the
+session's folder. Anything it can't judge asks. That includes a glob some file name could turn into an option or an
+output (`sort *`, `rg TODO *`; `./*` doesn't ask). Git asks too: a repository's own config can make even `git status`
+run a command.
 
 Destructive commands ask each time, with Allow or Reject but no option to allow all of them, and don't run if the
 client can't be asked. `auto` asks only before those that reach past the session's folder:
@@ -391,9 +394,12 @@ side); one it can't be shown is a note in the text saying why. When the client o
 jobs, terminals and MCP servers, and what those started), then exits 0. A second signal, or a stop that takes more
 than 5 s, exits at once.
 
-The MCP servers `session/new` names are started with the session (all at once) and stopped with it: stdio servers
-and HTTP ones (Streamable HTTP; `initialize` advertises `mcpCapabilities: {http: true, sse: false}`, so the older SSE
-transport is left out). Their tools join the session's own as `mcp__<server>__<tool>`, and a server's
+The MCP servers `session/new` names are started with the session (all at once) and stopped with it: stdio servers,
+HTTP ones (Streamable HTTP), and, with `--mcp-over-acp`, the client's own over the ACP connection (`"type": "acp"`,
+the ACP RFD "MCP-over-ACP": each request an `mcp/message` to the client, with no MCP handshake). `initialize`
+advertises `mcpCapabilities: {http: true, sse: false, acp: false}`, or `acp: true` with that option, so the older SSE
+transport is left out. MCP-over-ACP is off by default because T3 Code speaks another draft of it (`mcp/connect`, then
+`mcp/message` by `connectionId`) and would lose its own server to an agent that advertised it. Their tools join the session's own as `mcp__<server>__<tool>`, and a server's
 `instructions` join the system prompt. A tool the server doesn't mark read-only asks permission in the modes that
 ask before commands. A stdio server gets the agent's environment without the keys the shell doesn't see, plus the
 variables the client gives it. A server that can't start (or uses SSE) is left out, and the client hears so at the

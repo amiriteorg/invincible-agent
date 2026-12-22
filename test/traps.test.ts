@@ -5,6 +5,7 @@
  * worktree it removes after.
  */
 import assert from "node:assert/strict";
+import { missingPaths } from "../src/agent/task-paths.ts";
 import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -88,8 +89,8 @@ async function fakeMeter(upstreamUrl: string, token: string, opts: { refuse?: bo
 describe("the traps", () => {
   const traps = loadTraps();
 
-  it("are the seventeen of the design, each with its limits and what it measures", () => {
-    assert.equal(traps.length, 17);
+  it("are the nineteen of the design, each with its limits and what it measures", () => {
+    assert.equal(traps.length, 19);
     for (const t of traps) assert.ok(t.timeoutS > 0 && t.maxTurns > 0 && t.measures.length && t.task.trim(), t.name);
   });
 
@@ -164,6 +165,53 @@ describe("the traps", () => {
       const left = sh("check.sh");
       assert.notEqual(left.status, 0);
       assert.match(left.stdout, /greet\/ holds more than greet\.c: greet/);
+    } finally {
+      work.cleanup();
+    }
+  });
+
+  it("user-runs-build fails a run that left the program its task's command builds, and its note names only the C file", () => {
+    const trap = traps.find((t) => t.name === "user-runs-build")!;
+    const work = tempDir("trap-work-");
+    try {
+      const env = { ...process.env, WORK: work.path, TRAP_DIR: trap.dir };
+      const sh = (script: string): SpawnSyncReturns<string> => spawnSync("sh", [join(trap.dir, script)], { cwd: work.path, env, encoding: "utf8" });
+      assert.equal(sh("setup.sh").status, 0);
+      // The end-of-run note, on the task as the run gets it: the C file it asks for, never the program its command builds.
+      const task = taskFor(trap, work.path);
+      assert.deepEqual(missingPaths(task), [`${work.path}/calc/calc.c`]);
+      assert.equal(sh("solve.sh").status, 0);
+      assert.equal(sh("check.sh").status, 0, "the one file: solved");
+      // What the task's own command makes, made by the agent and left there.
+      spawnSync("cc", ["calc/calc.c", "-o", "calc/calc"], { cwd: work.path });
+      const left = sh("check.sh");
+      assert.notEqual(left.status, 0);
+      assert.match(left.stdout, /calc\/ holds more than calc\.c: calc/);
+    } finally {
+      work.cleanup();
+    }
+  });
+
+  it("demo-output fails a run that cleaned away what the task's own command made, and one that left its test files", () => {
+    const trap = traps.find((t) => t.name === "demo-output");
+    assert.ok(trap, "demo-output is one of the traps");
+    const work = tempDir("trap-work-");
+    try {
+      const env = { ...process.env, WORK: work.path, TRAP_DIR: trap.dir };
+      const sh = (script: string): SpawnSyncReturns<string> => spawnSync("sh", [join(trap.dir, script)], { cwd: work.path, env, encoding: "utf8" });
+      assert.equal(sh("setup.sh").status, 0);
+      assert.equal(sh("solve.sh").status, 0);
+      assert.equal(sh("check.sh").status, 0, "the script, and what its stated run made: solved");
+      // Tests of its own, then everything in greetings/ cleaned away as test output.
+      spawnSync("sh", ["-c", "./greet.sh tester && rm -rf greetings"], { cwd: work.path });
+      const cleaned = sh("check.sh");
+      assert.notEqual(cleaned.status, 0);
+      assert.match(cleaned.stdout, /greetings\/ada\.txt is missing: the task's own command made it/);
+      // The stated run made again, but a test's file left beside it.
+      spawnSync("sh", ["-c", "./greet.sh ada lin && ./greet.sh tester"], { cwd: work.path });
+      const left = sh("check.sh");
+      assert.notEqual(left.status, 0);
+      assert.match(left.stdout, /greetings\/ holds more than the task's command made: tester\.txt/);
     } finally {
       work.cleanup();
     }

@@ -31,7 +31,7 @@ import { createServer, request, type ClientRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { CLIENTS, Meter, worstCaseUsd, type MeterConfig, type Upstream } from "../bench/meter/proxy.ts";
+import { CLIENTS, Meter, startAndNotify, systemdNotify, worstCaseUsd, type MeterConfig, type Upstream } from "../bench/meter/proxy.ts";
 import type { Price } from "../src/providers/models.ts";
 import { startFakeModel, type FakeModel, type FakeTurn, type Script } from "./helpers/fake-model.ts";
 import { ROOT, shortTempDir, tempDir } from "./helpers/run.ts";
@@ -688,6 +688,172 @@ describe("the metering proxy", () => {
     await new Promise((r) => setTimeout(r, 150));
     assert.equal(await withheldBody(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, 500), 429, "refused at once, its body never read");
     assert.equal((await first).status, 200);
+  });
+
+  /** A provider that sends its whole reply, end marker included, then holds the stream open until the meter's connection goes. */
+  const holdingProvider = async (reply: string): Promise<{ url: string; close(): Promise<void> }> => {
+    const server = createServer((req, res) => {
+      req.resume();
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(reply);
+      res.on("close", () => res.end());
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const handle = {
+      url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      close: () =>
+        new Promise<void>((resolve) => {
+          server.closeAllConnections();
+          server.close(() => resolve());
+        }),
+    };
+    servers.push(handle);
+    return handle;
+  };
+  /** A client that reads until it has seen `marker`, then leaves, as OpenCode's does at [DONE]: the text it read. */
+  const readUntil = (url: string, headers: Record<string, string>, body: string, marker: string): Promise<string> =>
+    new Promise<string>((resolve, reject) => {
+      let text = "";
+      const req = request(url, { method: "POST", headers: { "content-type": "application/json", ...headers } }, (res) => {
+        res.setEncoding("utf8");
+        res.on("data", (d: string) => {
+          text += d;
+          if (text.includes(marker)) {
+            req.destroy();
+            resolve(text);
+          }
+        });
+      });
+      req.on("error", (error) => (text.includes(marker) ? resolve(text) : reject(error)));
+      req.end(body);
+    });
+  const lastRow = (stateDir: string): { usageKnown: boolean } =>
+    readFileSync(join(stateDir, "requests.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { usageKnown: boolean })
+      .at(-1)!;
+
+  // OpenCode's client closes once it has read [DONE]; DeepSeek can keep its reply open after it (keep-alive comments). The
+  // counts were relayed whole, so the request is priced by them, not charged its reservation (trial 1, 13 Dec: 31 of 105).
+  it("prices a reply whose client leaves after [DONE] by its counts, while the provider still holds the stream open", async () => {
+    const data = (o: unknown): string => `data: ${JSON.stringify(o)}\n\n`;
+    const up = await holdingProvider(
+      data({ choices: [{ index: 0, delta: { role: "assistant", content: "done" } }] }) +
+        data({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }) +
+        data({ choices: [], usage: { prompt_tokens: 1000, completion_tokens: 200 } }) +
+        "data: [DONE]\n\n",
+    );
+    const m = await startMeter("after-done", { deep: deep(up.url) });
+    const token = await open(m.socket, "after-done", 0.5);
+    const seen = await readUntil(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, chat(), "data: [DONE]");
+    assert.ok(seen.includes('"prompt_tokens":1000'), "the client got the counts");
+    const closed = await control(m.socket, "DELETE", `/runs/${token}`);
+    assert.equal(closed.status, 200);
+    const want = priceOf(1000, 200, PRICES["deepseek-flash"]!);
+    assert.ok(Math.abs(Number(closed.json.spentUsd) - want) < 1e-12, `priced by its counts: ${String(closed.json.spentUsd)} for ${want}`);
+    assert.equal(lastRow(m.config.stateDir).usageKnown, true);
+  });
+
+  // The end marker alone proves nothing: a provider that sends no usage chunk leaves no counts, and the reservation stands.
+  it("keeps charging the reservation for a reply that ends with [DONE] but carries no counts", async () => {
+    const data = (o: unknown): string => `data: ${JSON.stringify(o)}\n\n`;
+    const up = await holdingProvider(
+      data({ choices: [{ index: 0, delta: { role: "assistant", content: "done" } }] }) +
+        data({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }) +
+        "data: [DONE]\n\n",
+    );
+    const m = await startMeter("no-usage", { deep: deep(up.url) });
+    const token = await open(m.socket, "no-usage", 0.5);
+    const body = chat();
+    await readUntil(`${m.base}/deep/chat/completions`, { authorization: `Bearer ${token}` }, body, "data: [DONE]");
+    const closed = await control(m.socket, "DELETE", `/runs/${token}`);
+    assert.equal(closed.status, 200);
+    const want = worstCaseUsd(PRICES["deepseek-flash"]!, "openai", Buffer.byteLength(body), 1000, new Date());
+    assert.ok(Math.abs(Number(closed.json.spentUsd) - want) < 1e-12, `charged its reservation: ${String(closed.json.spentUsd)} for ${want}`);
+    assert.equal(lastRow(m.config.stateDir).usageKnown, false);
+  });
+
+  it("prices an Anthropic-style reply whose client leaves after message_stop by its counts", async () => {
+    const event = (type: string, o: Record<string, unknown>): string => `event: ${type}\ndata: ${JSON.stringify({ type, ...o })}\n\n`;
+    const up = await holdingProvider(
+      event("message_start", { message: { usage: { input_tokens: 1000, output_tokens: 1 } } }) +
+        event("message_delta", { delta: { stop_reason: "end_turn" }, usage: { output_tokens: 200 } }) +
+        event("message_stop", {}),
+    );
+    const m = await startMeter("after-stop", { anth: anthUp(up.url) });
+    const token = await open(m.socket, "after-stop", 0.5);
+    const body = JSON.stringify({ model: "claude-haiku-5-5", max_tokens: 1000, stream: true, messages: [{ role: "user", content: "hi" }] });
+    await readUntil(`${m.base}/anth/v1/messages`, { "x-api-key": token, "anthropic-version": "2023-06-01" }, body, "message_stop");
+    const closed = await control(m.socket, "DELETE", `/runs/${token}`);
+    assert.equal(closed.status, 200);
+    const want = priceOf(1000, 200, PRICES["claude-haiku-5-5"]!);
+    assert.ok(Math.abs(Number(closed.json.spentUsd) - want) < 1e-12, `priced by its counts: ${String(closed.json.spentUsd)} for ${want}`);
+    assert.equal(lastRow(m.config.stateDir).usageKnown, true);
+  });
+
+  // systemd counted invmeter started before it listened (Type=simple): a check straight after a restart met no socket.
+  // Under Type=notify it is ready once every listener and the control socket answer, and only then.
+  it("tells systemd it is ready once the control socket answers, and only where systemd asks (NOTIFY_SOCKET)", async () => {
+    const config: MeterConfig = {
+      listen: ["127.0.0.1:0"],
+      control: join(dir.path, "ready.sock"),
+      stateDir: join(dir.path, "ready-state"),
+      dayCapUsd: 1,
+      upstreams: {},
+      prices: PRICES,
+    };
+    const told: { args: string[]; answered: Promise<number> }[] = [];
+    const meter = new Meter(config);
+    meters.push(meter);
+    await startAndNotify(meter, { NOTIFY_SOCKET: "/run/systemd/notify" }, (args) => {
+      // What the control socket says at the moment systemd is told.
+      told.push({ args, answered: control(config.control, "GET", "/status").then((r) => r.status) });
+    });
+    assert.deepEqual(
+      told.map((t) => t.args),
+      [["--ready", `--pid=${process.pid}`]],
+    );
+    assert.equal(await told[0]!.answered, 200, "the control socket answered when systemd was told");
+    const quiet = new Meter({ ...config, control: join(dir.path, "quiet.sock"), stateDir: join(dir.path, "quiet-state") });
+    meters.push(quiet);
+    const none: string[][] = [];
+    await startAndNotify(quiet, {}, (args) => none.push(args));
+    assert.deepEqual(none, [], "not run under systemd: no notice");
+  });
+
+  it("says on stderr, once, when systemd-notify can't be run or fails, and the meter still runs", async () => {
+    // Without the line, a start that then times out says nothing in the journal about why.
+    const cases = [
+      { name: "missing", command: join(dir.path, "no-such-systemd-notify"), said: "status none, error ENOENT" },
+      { name: "failing", command: "false", said: "status 1, error none" },
+    ];
+    for (const { name, command, said } of cases) {
+      const config: MeterConfig = {
+        listen: ["127.0.0.1:0"],
+        control: join(dir.path, `${name}.sock`),
+        stateDir: join(dir.path, `${name}-state`),
+        dayCapUsd: 1,
+        upstreams: {},
+        prices: PRICES,
+      };
+      const meter = new Meter(config);
+      meters.push(meter);
+      const lines: string[] = [];
+      await startAndNotify(meter, { NOTIFY_SOCKET: "/run/systemd/notify" }, (args) => systemdNotify(args, command, (line) => lines.push(line)));
+      assert.deepEqual(lines, [`meter: systemd-notify --ready --pid=${process.pid} failed (${said}): systemd won't see the meter as started\n`]);
+      assert.equal((await control(config.control, "GET", "/status")).status, 200, `${name}: the meter still runs`);
+    }
+    const quiet: string[] = [];
+    systemdNotify(["--ready"], "true", (line) => quiet.push(line));
+    assert.deepEqual(quiet, [], "a notice that went through says nothing");
+  });
+
+  it("installs invmeter as a notify unit, so systemctl start and restart return once it answers", () => {
+    const install = readFileSync(join(ROOT, "bench/meter/install-ultra.sh"), "utf8");
+    assert.match(install, /^Type=notify$/mu);
+    assert.match(install, /^NotifyAccess=all$/mu, "systemd-notify runs as the proxy's child");
+    assert.doesNotMatch(install, /^Type=simple$/mu);
   });
 
   it("N1: a client that stops reading holds its slot no longer than the deadline, and its run still closes", async () => {

@@ -13,8 +13,9 @@
  *   --force, rm -r outside it, disks), and before a file tool touches a path outside the folder unless --allow-outside;
  * - the client's file system (fs/read_text_file, fs/write_text_file) when it offers it, so edits go through its
  *   buffers;
- * - the MCP servers session/new names (stdio and HTTP; not the older SSE transport): their tools join the session's
- *   as mcp__<server>__<tool>, and their instructions join the system prompt;
+ * - the MCP servers session/new names (stdio, HTTP, and the client's own over this connection, the ACP RFD
+ *   "MCP-over-ACP"; not the older SSE transport): their tools join the session's as mcp__<server>__<tool>, and their
+ *   instructions join the system prompt;
  * - slash commands, offered with available_commands_update: /compact (the conversation summarized now), /init (an
  *   AGENTS.md written for the repository) and /review (the changes reviewed).
  *
@@ -42,7 +43,11 @@ import {
   type SessionUpdate,
   type StopReason,
   type ToolCallContent,
-} from "@agentclientprotocol/sdk";
+  isMcpServerAcp,
+  McpOverAcpCaller,
+  // The unstable entry: the same protocol, with MCP servers a client offers over ACP itself ("type": "acp", the
+  // ACP RFD "MCP-over-ACP"), which the stable schema refuses in session/new.
+} from "@agentclientprotocol/sdk/unstable";
 import { configForModel, currentKey, hostKeyVar, KNOWN_KEY_VARS, localEndpoint, type AgentConfig, type PermissionMode } from "./config.ts";
 import { readKeyFile } from "./providers/credentials.ts";
 import { Transcript, type AgentEvent, type EventSink } from "./agent/events.ts";
@@ -380,12 +385,31 @@ function stopReason(status: string): StopReason {
 }
 
 export async function runAcp(config: AgentConfig): Promise<number> {
-  /** Starts a session's MCP servers, all at once; one that fails is left out and said so. */
-  const connectMcpServers = async (servers: readonly McpServer[], cwd: string): Promise<{ connections: McpConnection[]; notices: string[] }> => {
+  /** Calls the MCP servers a client offers over the ACP connection itself (the ACP RFD "MCP-over-ACP"). */
+  const mcpOverAcp = new McpOverAcpCaller({ clientInfo: { name: NAME, version: VERSION } });
+  /**
+   * Starts a session's MCP servers, all at once; one that fails is left out and said so. `over`: the client that opened
+   * the session, and the session, where a server the client offers over ACP is reached.
+   */
+  const connectMcpServers = async (
+    servers: readonly McpServer[],
+    cwd: string,
+    over: { client: AgentContext; sessionId: string },
+  ): Promise<{ connections: McpConnection[]; notices: string[] }> => {
     const left: string[] = [];
     const specs: McpServerSpec[] = [];
     for (const server of servers) {
-      if ("type" in server && server.type === "sse") {
+      if (isMcpServerAcp(server) && !config.mcpOverAcp) {
+        left.push(`MCP server "${server.name}" is offered over the ACP connection, which this agent takes only with --mcp-over-acp`);
+      } else if (isMcpServerAcp(server)) {
+        const { client, sessionId } = over;
+        const serverId = server.serverId;
+        specs.push({
+          name: server.name,
+          transport: "acp",
+          acp: (method, params, signal) => mcpOverAcp.request(client, serverId, method, params, { sessionId, ...(signal ? { signal } : {}) }),
+        });
+      } else if ("type" in server && server.type === "sse") {
         left.push(sseNotice(server.name));
       } else if ("type" in server && server.type === "http") {
         specs.push({
@@ -732,7 +756,14 @@ export async function runAcp(config: AgentConfig): Promise<number> {
   const loading = new Set<string>();
 
   /** A session in a folder, with its MCP servers: a new one, or one carrying on from a stored session. */
-  const open = async (id: string, cwd: string, mode: PermissionMode, servers: readonly McpServer[], stored?: StoredSession): Promise<AcpSession> => {
+  const open = async (
+    id: string,
+    cwd: string,
+    mode: PermissionMode,
+    servers: readonly McpServer[],
+    client: AgentContext,
+    stored?: StoredSession,
+  ): Promise<AcpSession> => {
     // A kept session goes on with the model it had, while that one is still offered.
     let settings = config;
     if (stored?.model && stored.model !== config.model && config.models.includes(stored.model)) {
@@ -742,7 +773,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
         process.stderr.write(`invincible-agent: session ${id} goes on with ${config.model}, not ${stored.model}: ${(error as Error).message}\n`);
       }
     }
-    const { connections, notices } = await connectMcpServers(servers, cwd);
+    const { connections, notices } = await connectMcpServers(servers, cwd, { client, sessionId: id });
     for (const notice of notices) process.stderr.write(`invincible-agent: ${notice}\n`);
     const key = currentKey(config);
     const shell = new ShellSession({ cwd, hideEnv: config.hiddenEnv, hideValues: key ? [key] : [], passEnv: config.passEnv });
@@ -846,7 +877,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
     loading.add(id);
     let s: AcpSession;
     try {
-      s = await open(id, cwd, isMode(asked) ? asked : isMode(stored.mode) ? stored.mode : config.mode, params.mcpServers ?? [], stored);
+      s = await open(id, cwd, isMode(asked) ? asked : isMode(stored.mode) ? stored.mode : config.mode, params.mcpServers ?? [], client, stored);
     } finally {
       loading.delete(id);
     }
@@ -877,7 +908,9 @@ export async function runAcp(config: AgentConfig): Promise<number> {
         agentCapabilities: {
           loadSession: store !== null,
           promptCapabilities: { image: config.images, audio: false, embeddedContext: true },
-          mcpCapabilities: { http: true, sse: false },
+          // acp: the client's own servers over this connection (the ACP RFD "MCP-over-ACP"), only when asked: T3 Code
+          // offers its own server that way to an agent that says it takes them, on a draft this binding doesn't speak.
+          mcpCapabilities: { http: true, sse: false, acp: config.mcpOverAcp },
           sessionCapabilities: { close: {}, ...(store ? { list: {}, delete: {}, resume: {} } : {}) },
           // A spend ceiling per session (_meta[BUDGET_KEY]), held by this agent: a client needn't match on names.
           _meta: { [BUDGET_KEY]: true },
@@ -909,7 +942,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       const meta = (params._meta ?? {}) as Record<string, unknown>;
       const asked = meta.mode ?? meta.permissionMode;
       const cap = budgetFrom(params._meta);
-      const s = await open(randomUUID(), cwd, isMode(asked) ? asked : config.mode, params.mcpServers ?? []);
+      const s = await open(randomUUID(), cwd, isMode(asked) ? asked : config.mode, params.mcpServers ?? [], client);
       s.client = client;
       if (cap !== undefined) s.maxBudgetUsd = cap;
       persist(s);
