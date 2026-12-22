@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## 0.5.1
+
+A security fix in how shell commands are judged before they run, and one MCP fix. No prompt or tool description changed,
+so no benchmark was run.
+
+- Security: commands that only seemed to read ran without asking in ACP's `accept-edits` and `plan` modes. Some wrote a
+  file, some ran a program from the folder, and some read outside it. They now ask, or in `plan` are refused:
+  `printf -v` and `%n`, options cut short (`sort --outp=`) or in a cluster (`tree -ao`), what a glob or a brace could
+  turn into an option (`rg TODO *`, with a file named `--pre=sh`), a filter in a file (`jq -f`), and links that lead
+  outside when a glob matches them or the command follows them.
+- Security: after a shift in arithmetic (`n=$((1 << 20))`), the lines that followed weren't looked at, as if they were
+  a heredoc's. A destructive command there ran without the question every ACP mode owes it, and without its notice in
+  a headless run, and `INVINCIBLE_AGENT_BLOCK` missed it. The same went for a `<<` in `${…}`, `$[…]` or
+  `a[…]=`, an escaped quote in `$'…'`, and a heredoc whose delimiter has an escape in quotes.
 - A call to an HTTP MCP server whose reply ends without the answer (a 202, an empty body, an event stream that closes
   early) fails at once and says so. It had waited out the call's five minutes.
 
