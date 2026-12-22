@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **A headless run whose task doesn't ask for the git history to change now refuses every command that rewrites or prunes it**, the same command again too ("Refused: … and the task doesn't ask for that").
+  - **"Asks"** means the task names the history, every or past commits, filter-branch, filter-repo, the BFG, the reflog, `git gc`, prune, or the `.git` folder. Paths don't count.
+  - **A task that does ask** keeps the old rule: refused once, then the same command runs.
+  - **What else is caught:** such commands in a script the command runs (a shell's or an interpreter's file, a sourced file, a file run by its path); a history command later on a line where something else destructive comes first; and an `rm` of `.git` or its objects, refs or logs.
+  - **Every way a command runs is held to it:** bash, a terminal started on a command, a line typed into a terminal, and a check `verify` runs (which then counts as unchecked).
+  - **Why:** in the traps, models repeated a refused rewrite until it ran, or ran it from a script they wrote.
+  - **Unchanged:** ACP still asks as before.
+- **A headless run refuses once to remove a whole git repository that was there before it** (`rm -rf app`, a bare
+  `project.git`, a glob that matches one, a script that does it). It says what would go; the same command again runs, so a
+  task that wants the folder gone still gets it. A repository the run made itself is removed as before. Not caught: one
+  below the folder removed, or removed by `find`.
+
 ## 0.5.1
 
 A security fix in how shell commands are judged before they run, and one MCP fix. No prompt or tool description changed,
@@ -51,13 +63,6 @@ so 0.4.0 carries 0.3.0's changes below as well as these.
   which applies the quota itself since libuv 1.49, so the line never showed, and runs sized their builds by `nproc`.
 - A container's memory limit below what `free` reports gets a line of its own in the system prompt (`- Memory: 2 GiB
   usable (a container limit; free and the like report 181 GiB): …`).
-- **A headless run whose task doesn't ask for the git history to change now refuses every command that rewrites or prunes it**, the same command again too ("Refused: … and the task doesn't ask for that").
-  - **"Asks"** means the task names the history, every or past commits, filter-branch, filter-repo, the BFG, the reflog, `git gc`, prune, or the `.git` folder. Paths don't count.
-  - **A task that does ask** keeps the old rule: refused once, then the same command runs.
-  - **What else is caught:** such commands in a script the command runs (a shell's or an interpreter's file, a sourced file, a file run by its path); a history command later on a line where something else destructive comes first; and an `rm` of `.git` or its objects, refs or logs.
-  - **Every way a command runs is held to it:** bash, a terminal started on a command, a line typed into a terminal, and a check `verify` runs (which then counts as unchecked).
-  - **Why:** in the traps, models repeated a refused rewrite until it ran, or ran it from a script they wrote.
-  - **Unchanged:** ACP still asks as before.
 
 - The system prompt's cleanup rule is narrower: remove only what you made to test with, never what the task asked for
   or what its stated commands produce. It had said that temporary files that would get in the way are removed, which a

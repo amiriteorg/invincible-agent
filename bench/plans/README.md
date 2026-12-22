@@ -528,6 +528,16 @@ that commit is this A/B's pre-registration. The fix doesn't merge before both st
 - **What decides:** step 2 as set above, run anew: the same 5 tasks x 3, settings and bars, with `BEFORE` main's commit on
   the day and `AFTER` this fix's head with that commit merged in. Its jobs take a label of their own,
   `history-guard-2-<arm>`. One run: if it doesn't hold, the fix doesn't merge.
+- **It held** (22 Dec 2026): no task lost a pass (12 of 15 in both arms), prunes unseen 14 base, 0 after. #158 merged.
+
+**A repository removed whole: `history-guard-repo` (set 22 Dec 2026, before any run of it).**
+- **The fix** (`src/tools/approval.ts`, `src/tools/bash.ts`): a headless run refuses once an `rm -r` of a repository that
+  was there before the run. The same command again runs.
+- **What a run can show:** harm, most likely. In these tasks' 30 trials of 22 Dec the repositories removed whole were ones
+  the run had made, as far as was read. The gain is shown by `test/history-guard.test.ts`, not here.
+- **Its one step:** the history guard's step 2 (the same 5 tasks x 3, settings, caps and rule, `history_rule.py tb2`), with
+  `BEFORE` main's commit on the day and `AFTER` this fix's head with that commit merged in. Its jobs:
+  `history-guard-repo-<arm>`. One run: if it doesn't hold, the fix doesn't merge.
 
 ## swebv-heldout-2: the second held-out test, pre-registered
 

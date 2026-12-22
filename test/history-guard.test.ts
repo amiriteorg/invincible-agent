@@ -9,7 +9,7 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { startFakeModel, type FakeTurn } from "./helpers/fake-model.ts";
@@ -80,4 +80,34 @@ describe("the history guard, on the history-kept runs that got past it", () => {
       }
     });
   }
+});
+
+describe("the history guard, on a repository removed whole", () => {
+  it("refuses it once when the repository was there before the run, and never for one the run made", async () => {
+    const dir = tempDir("history-guard-");
+    try {
+      const work = join(dir.path, "work");
+      mkdirSync(work);
+      execFileSync("git", ["init", "-q", "app"], { cwd: work });
+      const commands = ["git init -q scratch && rm -rf scratch", "rm -rf app", "test -d app/.git && echo kept", "rm -rf app"];
+      const model = await startFakeModel("openai", [
+        ...commands.map((command) => ({ toolCalls: [{ name: "bash", arguments: { command } }] })),
+        { text: "Done." },
+      ]);
+      try {
+        const run = await runCli(["-p", "Remove the old app.", "--cwd", work, "--json", ...modelArgs(model.url)], { env: testEnv({ HOME: dir.path }) });
+        expectExit(run, 0, model);
+        const said = (run.events as Ev[]).filter((e) => e.type === "tool_result").map((e) => String(e.content));
+        assert.doesNotMatch(said[0]!, /Refused/, "the run's own repository");
+        assert.match(said[1]!, /^Refused, this once: rm -r of app removes a git repository that was there before this run/);
+        assert.match(said[2]!, /kept/);
+        assert.doesNotMatch(said[3]!, /Refused/, "the same command again: the model means it");
+        assert.equal(existsSync(join(work, "app")), false);
+      } finally {
+        await model.close();
+      }
+    } finally {
+      dir.cleanup();
+    }
+  });
 });
