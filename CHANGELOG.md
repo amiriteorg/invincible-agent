@@ -11,6 +11,8 @@
   a heredoc's. A destructive command there ran without the question every ACP mode owes it, and without its notice in
   a headless run, and `INVINCIBLE_AGENT_BLOCK` missed it. The same went for a `<<` in `${…}`, `$[…]` or
   `a[…]=`, an escaped quote in `$'…'`, and a heredoc whose delimiter has an escape in quotes.
+- A call to an HTTP MCP server whose reply ends without the answer (a 202, an empty body, an event stream that closes
+  early) fails at once and says so. It had waited out the call's five minutes.
 
 ## 0.5.0
 
