@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.5.1
+
+A security fix in how shell commands are judged before they run, and one MCP fix. No prompt or tool description changed,
+so no benchmark was run.
+
 - Security: commands that only seemed to read ran without asking in ACP's `accept-edits` and `plan` modes. Some wrote a
   file, some ran a program from the folder, and some read outside it. They now ask, or in `plan` are refused:
   `printf -v` and `%n`, options cut short (`sort --outp=`) or in a cluster (`tree -ao`), what a glob or a brace could
