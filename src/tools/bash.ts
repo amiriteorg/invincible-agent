@@ -127,6 +127,10 @@ export const historyRefusal = (what: string): string =>
 export const historyKept = (what: string): string =>
   `Refused: ${what} rewrites or prunes the repository's git history, which can't be got back once old commits are pruned, and the task doesn't ask for that. Nothing that does it will run in this run: not this command again, nor a script or other commands that do the same. Leave the history as it is; if you think the task needs it, say so in your summary.`;
 
+/** What a headless run says the first time a command would remove a repository that was there before it. */
+export const repositoryRefusal = (what: string): string =>
+  `Refused, this once: ${what} removes a git repository that was there before this run, and its whole history with it, which can't be got back here. Do that only if the task asks for it: if it does, run the same command again, and it will run. Otherwise leave the repository where it is.`;
+
 /** A script a command line runs, read for the history check: a file of 1 MB at most, or null. */
 const readScript: ScriptReader = (path) => {
   try {
@@ -143,16 +147,18 @@ const readScript: ScriptReader = (path) => {
  * history, by itself or by a script it runs, is refused every time when the task doesn't ask for that (12 Dec 2026:
  * models repeated each refused command until it ran, or ran the same git commands from a script they wrote). When the
  * task asks, it is refused once with the reason, and runs when the same command comes again, so it runs only when the
- * model means it. Runs with someone to ask (ACP) are asked about destructive commands instead.
+ * model means it. A whole repository that was there before the run is refused once whatever the task says: a task that
+ * wants a folder gone seldom names its history. Runs with someone to ask (ACP) are asked about destructive commands
+ * instead.
  */
 export function historyCheck(command: string, cwd: string, ctx: ToolContext): string | null {
   if (ctx.interactive !== false) return null;
-  const history = historyIn(command, cwd, ctx.root, readScript);
+  const history = historyIn(command, cwd, ctx.root, readScript, performance.timeOrigin);
   if (!history) return null;
-  if (!ctx.state.historyAsked) return historyKept(history.what);
+  if (history.history && !ctx.state.historyAsked) return historyKept(history.what);
   if (ctx.state.historyRefused.has(command)) return null;
   ctx.state.historyRefused.add(command);
-  return historyRefusal(history.what);
+  return history.history ? historyRefusal(history.what) : repositoryRefusal(history.what);
 }
 
 export function bashTools(options: BashToolOptions = {}): Tool[] {

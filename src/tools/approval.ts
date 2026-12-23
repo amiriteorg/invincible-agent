@@ -5,7 +5,7 @@
  * variable, a redirection to a file, an expansion that may leave the folder, a program it doesn't know) makes a
  * command ask.
  */
-import { type Dirent, existsSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { type Dirent, existsSync, lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 
@@ -901,6 +901,8 @@ export interface Destruction {
    * are pruned they can't be got back. Asked about in every ACP mode; refused once in a run with no one to ask.
    */
   history?: true;
+  /** A whole repository that was there before the run, its history with it: refused once in a run with no one to ask. */
+  repository?: true;
 }
 
 /** What a git command destroys that can't be got back, or null: in the session's own tree, but for a remote's history. */
@@ -1007,9 +1009,52 @@ export type ScriptReader = (path: string) => string | null;
  * deep), read with `read`; and an rm of .git or of its objects, refs, logs or packed refs. Not caught: a command built
  * at run time (eval of a variable, decoded text), a git library writing objects and refs itself, a redirection into
  * .git, a repository moved away and made anew.
+ *
+ * Failing those, the first rm -r of a whole repository made before `since` (ms, the run's start): one the run made is
+ * its own to remove. Not caught: one below the folder removed, or removed by find.
  */
-export function historyIn(command: string, cwd: string, rootPath: string, read: ScriptReader): Destruction | null {
-  return dangersIn(command, cwd, rootPath, read).find((d) => d.history) ?? null;
+export function historyIn(command: string, cwd: string, rootPath: string, read: ScriptReader, since: number): Destruction | null {
+  return historyFirst(dangersIn(command, cwd, rootPath, { read, since }));
+}
+
+/** The history rewritten or pruned, which is refused every time, before a repository removed whole, refused once. */
+const historyFirst = (dangers: readonly Destruction[]): Destruction | null => dangers.find((d) => d.history) ?? dangers.find((d) => d.repository) ?? null;
+
+/** The paths a word names from `dir`, what a glob matches included; none for one the shell must expand otherwise. */
+function pathsNamed(word: ShellWord, dir: string): string[] {
+  if (/[$`{]/.test(word.bare)) return [];
+  const text = word.bare.startsWith("~") ? homedir() + word.text.slice(1) : word.text;
+  const glob = word.bare.search(/[*?[]/);
+  if (glob < 0) return [resolve(dir, text)];
+  const start = word.text.lastIndexOf("/", glob) + 1;
+  let paths = [resolve(dir, text.slice(0, start + text.length - word.text.length) || ".")];
+  for (const level of globLevels(word, start)) {
+    paths = paths.flatMap((path) => {
+      try {
+        return readdirSync(path).flatMap((name) => (level.test(name) ? [join(path, name)] : []));
+      } catch {
+        return []; // not a folder
+      }
+    });
+  }
+  return paths;
+}
+
+/**
+ * Whether `path` is a repository, bare or with its .git folder, that was there before `since`: something in its git
+ * folder was made earlier. By birth times: a container's overlay renews one when git writes the file, so any will do.
+ */
+function repositoryBefore(path: string, since: number): boolean {
+  for (const git of [join(path, ".git"), path]) {
+    try {
+      if (!lstatSync(path).isDirectory() || !lstatSync(git).isDirectory()) continue;
+      const names = readdirSync(git);
+      if (["HEAD", "objects", "refs"].every((name) => names.includes(name))) return names.some((name) => lstatSync(join(git, name)).birthtimeMs < since);
+    } catch {
+      // not there, or not a folder
+    }
+  }
+  return false;
 }
 
 /**
@@ -1045,7 +1090,7 @@ function scriptOf(name: string, program: string, operandWords: readonly ShellWor
 }
 
 /** What a command line destroys, command by command, in order (destructive's rules; with `history`, historyIn's too). */
-function dangersIn(command: string, cwd: string, rootPath: string, history?: ScriptReader, depth = 0): Destruction[] {
+function dangersIn(command: string, cwd: string, rootPath: string, history?: { read: ScriptReader; since: number }, depth = 0): Destruction[] {
   let root: string;
   try {
     root = realpathSync(rootPath);
@@ -1077,8 +1122,12 @@ function dangersIn(command: string, cwd: string, rootPath: string, history?: Scr
       // The repository's history as files, for the history check: .git, its objects, refs, logs or packed refs.
       if (history && operandWords.some((t) => GIT_HISTORY_PATH.test(t.text))) danger = { what: "rm of .git's history", beyond: false, history: true };
       // A tree, in the folder or past it; a file, only past it (one in the folder is any command's to remove).
-      else if (hasFlag(args, "r") || hasFlag(args, "R", "--recursive")) danger = { what: "rm -r", beyond: outside };
-      else if (outside) danger = { what: "rm", beyond: true };
+      else if (hasFlag(args, "r") || hasFlag(args, "R", "--recursive")) {
+        const repository =
+          history &&
+          dirs.flatMap((dir) => (dir === null ? [] : operandWords.flatMap((t) => pathsNamed(t, dir)))).find((path) => repositoryBefore(path, history.since));
+        danger = repository ? { what: `rm -r of ${basename(repository)}`, beyond: outside, repository: true } : { what: "rm -r", beyond: outside };
+      } else if (outside) danger = { what: "rm", beyond: true };
     } else if (name === "find" && args.includes("-delete")) {
       danger = { what: "find -delete", beyond: dynamic || !findStarts(words.slice(1)).every((s) => inTree(s, true)) };
     } else if (name === "dd") {
@@ -1107,10 +1156,10 @@ function dangersIn(command: string, cwd: string, rootPath: string, history?: Scr
       for (const dir of dirs) {
         if (dir === null && !script.path.startsWith("/")) continue;
         const file = resolve(dir ?? "/", script.path);
-        const text = history!(file);
+        const text = history!.read(file);
         if (text === null) continue;
-        const inner = script.shell ? dangersIn(text, dir ?? "/", rootPath, history, depth + 1).find((d) => d.history) : undefined;
-        if (inner) danger = { what: `${inner.what} (in ${basename(file)})`, beyond: false, history: true };
+        const inner = script.shell ? historyFirst(dangersIn(text, dir ?? "/", rootPath, history, depth + 1)) : null;
+        if (inner) danger = { ...inner, what: `${inner.what} (in ${basename(file)})` };
         else if (HISTORY_WORDS.test(text)) danger = { what: `git history commands (in ${basename(file)})`, beyond: false, history: true };
         if (danger) break;
       }

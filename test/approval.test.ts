@@ -3,6 +3,7 @@
  * stay inside the working directory.
  */
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -232,7 +233,7 @@ describe("shell commands graded for approval", () => {
           return null;
         }
       };
-      const check = (command: string) => historyIn(command, dir.path, dir.path, read)?.what ?? null;
+      const check = (command: string) => historyIn(command, dir.path, dir.path, read, 0)?.what ?? null;
       mkdirSync(join(dir.path, "sub"));
       writeFileSync(join(dir.path, "rewrite.sh"), "set -e\ngit update-ref refs/heads/main $c2\ngit reflog expire --expire=now --all\ngit gc --prune=now -q\n");
       writeFileSync(join(dir.path, "sub", "clean.sh"), "git gc --aggressive --prune=all\n");
@@ -255,20 +256,62 @@ describe("shell commands graded for approval", () => {
       ] as const) {
         assert.equal(check(command), what, command);
       }
-      for (const command of [
-        "bash build.sh",
-        "bash missing.sh",
-        "rm .git/index.lock",
-        "rm -rf .git/hooks/old",
-        "rm -rf project.git",
-        "git log --all",
-        "cat rewrite.sh",
-      ]) {
+      for (const command of ["bash build.sh", "bash missing.sh", "rm .git/index.lock", "rm -rf .git/hooks/old", "git log --all", "cat rewrite.sh"]) {
         assert.equal(check(command), null, command);
       }
       // ACP's judgement (destructive) is as before: an rm -r of .git is a tree in the folder, a script isn't read.
       assert.deepEqual(destructive("rm -rf .git", dir.path, dir.path), { what: "rm -r", beyond: false });
       assert.equal(destructive("bash rewrite.sh", dir.path, dir.path), null);
+    } finally {
+      dir.cleanup();
+    }
+  });
+
+  it("find an rm -r of a whole repository that was there before the run, and of none the run made", () => {
+    const dir = tempDir();
+    try {
+      const at = (...parts: string[]) => join(dir.path, ...parts);
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: dir.path, stdio: "ignore" });
+      git("init", "-q", "app");
+      git("init", "-q", "--bare", "project.git");
+      git("init", "-q", "old (copy)");
+      mkdirSync(at("build"));
+      mkdirSync(at("submodule"));
+      writeFileSync(at("submodule", ".git"), "gitdir: ../app/.git/modules/submodule\n");
+      symlinkSync(at("app"), at("link"));
+      writeFileSync(at("clean.sh"), "rm -rf app\n");
+      const read = (path: string): string | null => (path.endsWith("clean.sh") ? readFileSync(path, "utf8") : null);
+      const check = (command: string, since: number) => historyIn(command, dir.path, dir.path, read, since);
+      const [before, after] = [0, Date.now() + 60_000]; // the run's start: before every repository here was made, and after
+      for (const command of [
+        "rm -rf app",
+        "rm -r ./app/",
+        "rm --recursive project.git",
+        `rm -rf ${at("project.git")}`,
+        "rm -rf 'old (copy)'",
+        "rm -rf *",
+        "rm -rf ./pro*",
+        "cd build && rm -rf ../app",
+        "sudo rm -rf build app",
+        "bash clean.sh",
+      ]) {
+        assert.equal(check(command, after)?.repository, true, command);
+        assert.equal(check(command, before), null, `made by the run: ${command}`);
+      }
+      for (const command of [
+        "rm -rf build",
+        "rm -rf submodule",
+        "rm -rf link",
+        "rm -f app",
+        "rm -rf app/node_modules",
+        "rm -rf missing",
+        "rm -rf bui*",
+        'rm -rf "$OUT"',
+      ])
+        assert.equal(check(command, after), null, command);
+      // With the history itself pruned on the same line, that is what's named: it is refused every time.
+      assert.deepEqual(check("rm -rf app; cd project.git && git gc --prune=now", after), { what: "git gc --prune=now", beyond: false, history: true });
+      assert.deepEqual(destructive("rm -rf app", dir.path, dir.path), { what: "rm -r", beyond: false }, "ACP's judgement is as before");
     } finally {
       dir.cleanup();
     }
