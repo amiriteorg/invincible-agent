@@ -58,8 +58,9 @@ What it does do (the README has the details):
 - **Destructive commands** are recognized and recorded, even inside `sudo`, `sh -c`, `eval`, `xargs` and `find -exec`:
   `rm -r` outside the folder, a forced push, writing a disk, rewriting git history.
   - **Headless runs** have no one to ask. They run every destructive command, in the folder or past it, each with a
-    notice. They refuse to rewrite or prune git history unless the task asks for it, and refuse once to remove a
-    repository that was there before the run.
+    notice. They refuse the usual commands that rewrite or prune git history unless the task asks for it, and refuse once
+    to remove a repository that was there before the run. That catches mistakes; it isn't a barrier: a model can still
+    reach the history another way (inline Perl or Node, `find -delete`, `mv`). Keep a copy of a repository that matters.
   - **`INVINCIBLE_AGENT_BLOCK`** refuses named commands in every mode.
 - **Keys:**
   - **Never on the command line.** An API key comes from an environment variable or a file.
