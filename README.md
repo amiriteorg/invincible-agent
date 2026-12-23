@@ -381,9 +381,10 @@ In the folder, `auto` runs destructive commands without asking: `rm -r` and `fin
 `accept-edits` and `ask` ask before all of them. They are found inside `sudo`, `xargs`, `sh -c`, `eval` and
 `find -exec` too. Each one run, asked about or not, leaves a line in the record: a `notice` of kind `destructive`,
 shown in ACP as a thought ("Destructive (rm -r, in the working folder): rm -rf build"). Headless runs have nobody to
-ask, so they run all of them, each with its notice; a block rule (below) can refuse them there. A command that
-rewrites or prunes git history is refused there, though, every time, in a script too, unless the task asks for the
-history to change: then it is refused once, and the same command run again goes through. So is, whatever the task says,
+ask, so they run all of them, each with its notice; a block rule (below) can refuse them there. The commands above that
+rewrite or prune git history are refused there, though, every time, in a script too, unless the task asks for the
+history to change: then they are refused once, and the same command run again goes through. Other ways to the history
+(inline Perl or Node, `find -delete`, `mv`) aren't caught. Refused once is also, whatever the task says,
 an `rm -r` of a whole repository that was there before the run. (Counted in `tool_errors_by` as `bash:history`.) A
 session's mode is
 set by `--mode`, by `_meta.mode` on `session/new`, or by `session/set_mode`. A file tool reaching
