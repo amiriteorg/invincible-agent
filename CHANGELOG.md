@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.6.0
+
+Two guards for headless runs. ACP sessions still ask as before, and no prompt or tool description changed.
+
+Each was measured before it merged (bench/plans/README.md, `history-guard` and `history-guard-repo`; 22 Dec 2026,
+DeepSeek Flash, five git tasks, three trials an arm), and both arms passed 12 of 15 each time. Development tasks only.
+With the history guard, prunes of history that ran without a refusal first went from 14 to 0; that was its second run,
+as the first failed on two dry runs its rule had counted as prunes. The repository guard fired in no trial, so its run
+shows no harm, not a gain.
+
 - **A headless run whose task doesn't ask for the git history to change now refuses every command that rewrites or prunes it**, the same command again too ("Refused: … and the task doesn't ask for that").
   - **"Asks"** means the task names the history, every or past commits, filter-branch, filter-repo, the BFG, the reflog, `git gc`, prune, or the `.git` folder. Paths don't count.
   - **A task that does ask** keeps the old rule: refused once, then the same command runs.
