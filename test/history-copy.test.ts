@@ -1,7 +1,7 @@
 /** The copy of the git history a headless run could lose (src/tools/history-copy.ts), kept only when it lost some. */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -103,6 +103,32 @@ describe("the copy of the git history", () => {
       assert.ok(readFileSync(join(path!, "reflogs.txt"), "utf8").includes(dropped));
       sh(`cp -Rn '${path}/objects' .git/ || true; git cat-file -e ${dropped}^{tree}; git branch back ${dropped}; git fsck --full`, app);
     } finally {
+      cleanup();
+    }
+  });
+
+  it("isn't said to be there when the run removed it too", () => {
+    const { work, app, store, cleanup } = workspace();
+    try {
+      const copy = new HistoryCopy(store, work);
+      sh(`rm -rf .git '${store}'`, app);
+      assert.deepEqual(copy.finish(), [
+        `This run removed or changed object files in ${join(app, ".git")}, and the copy of its history made before the run too.`,
+      ]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("doesn't fail the run when it can't be deleted", { skip: process.getuid?.() === 0 ? "root can delete it" : false }, () => {
+    const { work, store, cleanup } = workspace();
+    const copy = new HistoryCopy(store, work);
+    const run = join(store, readdirSync(store)[0]!);
+    try {
+      chmodSync(run, 0o500);
+      assert.deepEqual(copy.finish(), []);
+    } finally {
+      chmodSync(run, 0o700);
       cleanup();
     }
   });

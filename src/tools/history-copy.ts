@@ -164,6 +164,15 @@ function linked(source: string, target: string): boolean {
   }
 }
 
+/** Removes a copy. One that can't be removed is left for a later run's sweep: it is no reason to fail this one. */
+function remove(path: string): void {
+  try {
+    rmSync(path, { recursive: true, force: true });
+  } catch {
+    // left where it is
+  }
+}
+
 const lines = (text: string): string[] => text.split("\n").filter(Boolean);
 
 export class HistoryCopy {
@@ -185,7 +194,7 @@ export class HistoryCopy {
       const copy = join(this.dir, `${this.copied.length + 1}-${basename(from) === ".git" ? basename(dirname(from)) : basename(from)}`);
       const why = this.tryTwice(from, copy);
       if (why === null) continue;
-      rmSync(copy, { recursive: true, force: true });
+      remove(copy);
       left.set(why, [...(left.get(why) ?? []), from]);
     }
     for (const [why, repos] of left) {
@@ -203,7 +212,7 @@ export class HistoryCopy {
         return null;
       } catch (error) {
         if (error instanceof Past || attempt === 2) return (error as Error).message;
-        rmSync(copy, { recursive: true, force: true });
+        remove(copy);
       }
     }
   }
@@ -259,7 +268,11 @@ export class HistoryCopy {
     for (const one of this.copied) {
       const lost = lostFrom(one);
       if (lost === null) {
-        rmSync(one.copy, { recursive: true, force: true });
+        remove(one.copy);
+        continue;
+      }
+      if (!existsSync(join(one.copy, "objects"))) {
+        said.push(`This run removed or changed object files in ${one.git}, and the copy of its history made before the run too.`);
         continue;
       }
       said.push(
@@ -271,7 +284,7 @@ export class HistoryCopy {
   }
 
   private discard(): void {
-    rmSync(this.dir, { recursive: true, force: true });
+    remove(this.dir);
   }
 }
 
