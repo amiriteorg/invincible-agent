@@ -538,6 +538,8 @@ that commit is this A/B's pre-registration. The fix doesn't merge before both st
 - **Its one step:** the history guard's step 2 (the same 5 tasks x 3, settings, caps and rule, `history_rule.py tb2`), with
   `BEFORE` main's commit on the day and `AFTER` this fix's head with that commit merged in. Its jobs:
   `history-guard-repo-<arm>`. One run: if it doesn't hold, the fix doesn't merge.
+- **It held** (22 Dec 2026): no task lost a pass (12 of 15 in both arms), and no unseen prune after. The new refusal fired
+  in no trial, so this shows no harm, not the gain. #175 merged.
 
 ## swebv-heldout-2: the second held-out test, pre-registered
 
