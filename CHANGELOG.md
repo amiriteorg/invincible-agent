@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **A headless run keeps a copy of the git history it lost.** Before it starts, it copies the history of the repository
+  it works in, and of those up to three folders below. If the run removed commits or other objects that a ref or a reflog
+  named, by any means, the copy stays, and a `history_copy` notice says what went and where the copy is. Otherwise the
+  copy is deleted.
+  - **It holds what was removed,** a leaked secret too: delete it once you don't need it. Only you can read it, and a
+    later run removes it after 30 days.
+  - **Where:** `~/.local/state/invincible-agent/history`, or `INVINCIBLE_AGENT_HISTORY_COPIES` (`off` makes none).
+  - **Limits:** 5 seconds and 500 MB a run (packs are hard-linked where they can be, and take no space). A repository past
+    them, or whose files iCloud keeps elsewhere, isn't copied, and a notice says so. Uncommitted changes aren't history,
+    and aren't copied.
+  - **Unchanged:** what the run refuses, and what the model is told. ACP sessions make no copy: they ask first.
+
 ## 0.6.0
 
 Two guards for headless runs. ACP sessions still ask as before, and no prompt or tool description changed.

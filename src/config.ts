@@ -13,6 +13,7 @@ export { subscriptionCredential };
 import { checkReasoning, EFFORTS, type Effort, type Reasoning } from "./providers/reasoning.ts";
 import { DEFAULT_RETRY, type RetryPolicy } from "./providers/retry.ts";
 import { sessionsDir } from "./sessions.ts";
+import { historyCopiesDir } from "./tools/history-copy.ts";
 
 export class UsageError extends Error {}
 
@@ -87,6 +88,8 @@ export interface AgentConfig {
   sessionsDir: string | null;
   /** Kept sessions not written to in this many days are removed when ACP starts; 0 keeps them all. */
   sessionsKeepDays: number;
+  /** Where a headless run keeps a copy of the git history it could lose (INVINCIBLE_AGENT_HISTORY_COPIES), or null for none. */
+  historyCopiesDir: string | null;
 }
 
 export interface CliValues {
@@ -425,6 +428,7 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
       .filter((rule) => rule.length > 0),
     sessionsDir: sessionsDir(env),
     sessionsKeepDays,
+    historyCopiesDir: historyCopiesDir(env),
   };
 }
 

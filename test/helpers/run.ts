@@ -27,6 +27,8 @@ export function testEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     INVINCIBLE_AGENT_RETRY_BUDGET: "5",
     // Scripted conversations end where their script does; the final check has tests of its own.
     INVINCIBLE_AGENT_FINAL_CHECK: "off",
+    // A copy of the history would go to the real home folder; its tests say where.
+    INVINCIBLE_AGENT_HISTORY_COPIES: "off",
     ...extra,
   };
 }

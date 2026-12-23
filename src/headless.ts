@@ -14,6 +14,7 @@ import { findInstructions } from "./agent/instructions.ts";
 import { knownSecrets, secretFinder, secretMasker } from "./util/secrets.ts";
 import { createProvider } from "./providers/index.ts";
 import { emptyUsage } from "./providers/types.ts";
+import { HistoryCopy } from "./tools/history-copy.ts";
 import { defaultTools } from "./tools/index.ts";
 import { localFiles } from "./tools/paths.ts";
 import { ToolRegistry } from "./tools/registry.ts";
@@ -140,6 +141,8 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     task,
   });
   for (const notice of mcp.notices) sink.emit({ type: "notice", turn: 0, kind: "mcp", message: notice });
+  const history = config.historyCopiesDir ? new HistoryCopy(config.historyCopiesDir, config.cwd) : null;
+  for (const notice of history?.notices ?? []) sink.emit({ type: "notice", turn: 0, kind: "history_copy", message: notice });
 
   let result: RunResult;
   try {
@@ -180,6 +183,7 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     });
   }
   await Promise.all([shell.dispose({ keepBackground: true }), ...mcp.connections.map((c) => c.close())]);
+  for (const notice of history?.finish() ?? []) sink.emit({ type: "notice", turn: result.turns, kind: "history_copy", message: notice });
 
   const exitCode = result.status === "done" ? 0 : 1;
   sink.emit({
