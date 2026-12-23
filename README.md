@@ -126,7 +126,8 @@ know, newer Claude ones included, get the settings as given.
 
 Tuning, by environment only: `INVINCIBLE_AGENT_FINAL_CHECK=off` (see below), `INVINCIBLE_AGENT_SYNTAX_CHECK=off` (no
 syntax check after an edit, see below), `INVINCIBLE_AGENT_INSTRUCTIONS=off` (no
-project instruction files, see below), `INVINCIBLE_AGENT_IMAGES=on|off|auto`
+project instruction files, see below), `INVINCIBLE_AGENT_HISTORY_COPIES` (where a headless run keeps a copy of git
+history it lost, `~/.local/state/invincible-agent/history`; `off` for none), `INVINCIBLE_AGENT_IMAGES=on|off|auto`
 (whether `read` shows the model images, and, in ACP, the images attached to a prompt; `auto`, the default, is on for Claude's models on Anthropic's API and for
 DeepSeek's `deepseek-flash`, which took images in tool results when probed, and off otherwise, since a model that
 refuses images would fail the run), `INVINCIBLE_AGENT_BASH_TIMEOUT` (a command's default timeout, 120 s),
@@ -384,7 +385,11 @@ shown in ACP as a thought ("Destructive (rm -r, in the working folder): rm -rf b
 ask, so they run all of them, each with its notice; a block rule (below) can refuse them there. The commands above that
 rewrite or prune git history are refused there, though, every time, in a script too, unless the task asks for the
 history to change: then they are refused once, and the same command run again goes through. Other ways to the history
-(inline Perl or Node, `find -delete`, `mv`) aren't caught. Refused once is also, whatever the task says,
+(inline Perl or Node, `find -delete`, `mv`) aren't caught, but what goes that way can be got back: a headless run copies
+the history of the repository it works in, and of those up to three folders below, before it starts (within 5 seconds
+and 500 MB), and keeps the copy if any was lost. A `history_copy` notice says what went and where the copy is:
+`cp -Rn <copy>/objects <repository>/.git/` puts every commit back, by the ids in its `reflogs.txt`. It still
+holds what was removed, a secret too, so delete it once you don't need it (a later run does after 30 days). Refused once is also, whatever the task says,
 an `rm -r` of a whole repository that was there before the run. (Counted in `tool_errors_by` as `bash:history`.) A
 session's mode is
 set by `--mode`, by `_meta.mode` on `session/new`, or by `session/set_mode`. A file tool reaching
