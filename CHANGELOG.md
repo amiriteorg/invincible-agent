@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.7.0
+
+History that gets past 0.6.0's guard can now be got back, within the limits below. No prompt, tool description or
+refusal changed, so no benchmark was run. This release also brings npm the README that says what the guard misses.
+
 - **A headless run keeps a copy of the git history it lost.** Before it starts, it copies the history of the repository
   it works in, and of those up to three folders below. If the run removed commits or other objects that a ref or a reflog
   named, by any means, the copy stays, and a `history_copy` notice says what went and where the copy is. Otherwise the
