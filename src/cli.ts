@@ -30,6 +30,10 @@ Model:
                              INVINCIBLE_AGENT_API_KEY)
   --models <a,b,…>           acp only: the other models a client may switch a session to, on the same endpoint (env
                              INVINCIBLE_AGENT_MODELS)
+  INVINCIBLE_AGENT_ROUTES    several models, each with its own endpoint and key, as JSON: [{"model": "…", "baseUrl":
+                             "…", "keyEnv": "<the variable that holds its key>"}], the everyday one first, the
+                             strongest last. --model picks one, or "auto" (the default) routes between them: up when
+                             the work is stuck, to another when a key or an endpoint fails
   --context-window <tokens>  the model's context window (default: known models, else 128000)
   --max-output-tokens <n>    max_tokens of a reply (default: per model; lowered if the endpoint refuses it)
   --temperature <t>          sampling temperature (default: the endpoint's own)

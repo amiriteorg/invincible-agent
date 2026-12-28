@@ -20,6 +20,14 @@ export interface RetryPolicy {
 
 export const DEFAULT_RETRY: RetryPolicy = { maxAttempts: 10, baseDelayMs: 2000, maxDelayMs: 60_000, maxTotalWaitMs: 600_000 };
 
+/** While smart routing has another route to go to: one more try, soon, then that one. */
+export const briefRetry = (policy: RetryPolicy): RetryPolicy => ({
+  maxAttempts: Math.min(policy.maxAttempts, 2),
+  baseDelayMs: Math.min(policy.baseDelayMs, 1000),
+  maxDelayMs: Math.min(policy.maxDelayMs, 3000),
+  maxTotalWaitMs: Math.min(policy.maxTotalWaitMs, 5000),
+});
+
 export class RetriesExhaustedError extends ProviderError {
   readonly last: ProviderError;
 

@@ -16,6 +16,8 @@
  * - the MCP servers session/new names (stdio, HTTP, and the client's own over this connection, the ACP RFD
  *   "MCP-over-ACP"; not the older SSE transport): their tools join the session's as mcp__<server>__<tool>, and their
  *   instructions join the system prompt;
+ * - the models to choose from as the config option "model": --models on the one endpoint, or a list with a key each and
+ *   smart routing over them (INVINCIBLE_AGENT_ROUTES), a change of model being told as a thought;
  * - slash commands, offered with available_commands_update: /compact (the conversation summarized now), /init (an
  *   AGENTS.md written for the repository) and /review (the changes reviewed).
  *
@@ -48,14 +50,16 @@ import {
   // The unstable entry: the same protocol, with MCP servers a client offers over ACP itself ("type": "acp", the
   // ACP RFD "MCP-over-ACP"), which the stable schema refuses in session/new.
 } from "@agentclientprotocol/sdk/unstable";
-import { configForModel, currentKey, hostKeyVar, KNOWN_KEY_VARS, localEndpoint, type AgentConfig, type PermissionMode } from "./config.ts";
+import { choicesOf, configForChoice, hostKeyVar, keptChoice, keysOf, KNOWN_KEY_VARS, localEndpoint, type AgentConfig, type PermissionMode } from "./config.ts";
+import type { Rests } from "./agent/router.ts";
+import { SMART } from "./routes.ts";
 import { readKeyFile } from "./providers/credentials.ts";
 import { Transcript, type AgentEvent, type EventSink } from "./agent/events.ts";
 import { AgentSession } from "./agent/session.ts";
 import { findInstructions } from "./agent/instructions.ts";
 import { knownSecrets, secretFinder, secretMasker } from "./util/secrets.ts";
 import { initRequest, reviewRequest } from "./agent/prompt.ts";
-import { createProvider } from "./providers/index.ts";
+import { createRouter, modelSettings } from "./providers/index.ts";
 import { defaultTools } from "./tools/index.ts";
 import { localFiles } from "./tools/paths.ts";
 import { ToolRegistry } from "./tools/registry.ts";
@@ -242,7 +246,7 @@ interface AcpSession {
   record: SessionUpdate[];
   /** For usage_update, and kept with the session so a loaded one goes on from its total. */
   usage: SessionUsage;
-  /** The session's model, one of --models (session/set_config_option), and its context window. */
+  /** The session's choice of model (choicesOf, session/set_config_option), and the window of the one it is on. */
   model: string;
   contextWindow: number;
   /** The session's model is shown images: those attached to a prompt, and image files the read tool reads. */
@@ -430,6 +434,13 @@ export async function runAcp(config: AgentConfig): Promise<number> {
 
   for (const warning of config.warnings) process.stderr.write(`invincible-agent: ${warning}\n`);
   const sessions = new Map<string, AcpSession>();
+  const choices = choicesOf(config);
+  /** What smart routing found failing, for every session of this process. */
+  const rests: Rests = new Map();
+  const isSmart = (choice: string): boolean => choice === SMART && config.routes.length > 0;
+  /** Whether a choice is shown images: smart routing's is when any of its models is, as it then picks one of those. */
+  const seesImages = (choice: string, settings: AgentConfig): boolean =>
+    isSmart(choice) ? config.routes.some((route) => route.config.images) : settings.images;
   let clientCaps: ClientCapabilities = {};
   const transcript = config.transcript ? new Transcript(config.transcript) : undefined;
 
@@ -532,7 +543,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
     category: "model",
     type: "select",
     currentValue: s.model,
-    options: config.models.map((m) => ({ value: m, name: m })),
+    options: choices,
   });
 
   const commandsUpdate: SessionUpdate = { sessionUpdate: "available_commands_update", availableCommands: COMMANDS };
@@ -631,6 +642,10 @@ export async function runAcp(config: AgentConfig): Promise<number> {
             content: { type: "text", text: `\n[retrying in ${formatDuration(event.wait_ms)}: ${preview(event.reason, 160)}]\n` },
           });
           break;
+        case "route":
+          s.contextWindow = event.context_window;
+          send(s, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: `\n[${event.message}]\n` } });
+          break;
         case "notice":
           send(s, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: `\n[${event.message}]\n` } });
           break;
@@ -642,7 +657,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
           // recomputed from them: the client keeps only the latest usage.
           const cost = s.usage.costUsd;
           const request: RequestUsage = {
-            model: s.model,
+            model: event.model,
             at: new Date().toISOString(),
             input_tokens: event.input_tokens,
             cache_read_tokens: event.cache_read_tokens,
@@ -765,18 +780,20 @@ export async function runAcp(config: AgentConfig): Promise<number> {
     stored?: StoredSession,
   ): Promise<AcpSession> => {
     // A kept session goes on with the model it had, while that one is still offered.
+    let choice = config.choice ?? config.model;
     let settings = config;
-    if (stored?.model && stored.model !== config.model && config.models.includes(stored.model)) {
+    const kept = stored?.model ? keptChoice(config, stored.model) : null;
+    if (kept !== null && kept !== choice) {
       try {
-        settings = configForModel(config, stored.model);
+        settings = configForChoice(config, kept);
+        choice = kept;
       } catch (error) {
-        process.stderr.write(`invincible-agent: session ${id} goes on with ${config.model}, not ${stored.model}: ${(error as Error).message}\n`);
+        process.stderr.write(`invincible-agent: session ${id} goes on with ${choice}, not ${kept}: ${(error as Error).message}\n`);
       }
     }
     const { connections, notices } = await connectMcpServers(servers, cwd, { client, sessionId: id });
     for (const notice of notices) process.stderr.write(`invincible-agent: ${notice}\n`);
-    const key = currentKey(config);
-    const shell = new ShellSession({ cwd, hideEnv: config.hiddenEnv, hideValues: key ? [key] : [], passEnv: config.passEnv });
+    const shell = new ShellSession({ cwd, hideEnv: config.hiddenEnv, hideValues: keysOf(config), passEnv: config.passEnv });
     const builtIn = defaultTools({ defaultTimeoutS: config.bashTimeoutS });
     const tools = connections.length ? new ToolRegistry([...builtIn.tools, ...mcpTools(connections, new Set(builtIn.names))]) : builtIn;
     const s = {
@@ -792,9 +809,9 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       client: null,
       updates: Promise.resolve(),
       record: stored ? [...stored.updates] : [],
-      model: settings.model,
+      model: choice,
       contextWindow: settings.contextWindow,
-      images: settings.images,
+      images: seesImages(choice, settings),
       maxBudgetUsd: config.maxBudgetUsd,
       // A new session has cost nothing yet; a kept one from before usage was kept, an unknown amount.
       usage: stored ? (keptUsage(stored) ?? { used: 0, costUsd: null }) : { used: 0, costUsd: 0 },
@@ -802,9 +819,10 @@ export async function runAcp(config: AgentConfig): Promise<number> {
     } as unknown as AcpSession;
     const serverInstructions = Object.fromEntries(connections.filter((c) => c.instructions).map((c) => [c.name, c.instructions!]));
     // Read at each use: a key file's key can change during the session.
-    const known = (): string[] => knownSecrets(currentKey(config), config.hiddenEnv);
+    const known = (): string[] => [...keysOf(config), ...knownSecrets(undefined, config.hiddenEnv)];
     s.agent = new AgentSession({
-      provider: createProvider(settings),
+      ...modelSettings(settings),
+      ...(isSmart(choice) ? { router: createRouter(config, rests) } : {}),
       tools,
       shell,
       root: cwd,
@@ -812,15 +830,9 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       files: files(s),
       permissions: gate(s),
       maxTurns: config.maxTurns,
-      contextWindow: settings.contextWindow,
-      reserveTokens: Math.min(settings.maxOutputTokens, Math.floor(settings.contextWindow / 4)),
-      maxOutputTokens: settings.maxOutputTokens,
-      price: settings.price,
-      priceSource: settings.priceSource,
       interactive: true,
       defaultTimeoutS: config.bashTimeoutS,
       syntaxCheck: config.syntaxCheck,
-      images: settings.images,
       serverInstructions,
       ...(config.instructions ? { instructions: findInstructions(cwd) } : {}),
       ...(config.blockRules.length ? { blockRules: config.blockRules } : {}),
@@ -907,7 +919,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
         protocolVersion: PROTOCOL_VERSION,
         agentCapabilities: {
           loadSession: store !== null,
-          promptCapabilities: { image: config.images, audio: false, embeddedContext: true },
+          promptCapabilities: { image: config.images || config.routes.some((route) => route.config.images), audio: false, embeddedContext: true },
           // acp: the client's own servers over this connection (the ACP RFD "MCP-over-ACP"), only when asked: T3 Code
           // offers its own server that way to an agent that says it takes them, on a draft this binding doesn't speak.
           mcpCapabilities: { http: true, sse: false, acp: config.mcpOverAcp },
@@ -992,29 +1004,21 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       if (!s) throw RequestError.sessionNotFound(params.sessionId);
       if (params.configId !== "model") throw RequestError.invalidParams({ configId: params.configId }, "unknown config option: this agent has model");
       const value = (params as { value?: unknown }).value;
-      if (typeof value !== "string" || !config.models.includes(value)) {
-        throw RequestError.invalidParams({ value }, `not one of the models this agent offers: ${config.models.join(", ")}`);
+      if (typeof value !== "string" || !choices.some((c) => c.value === value)) {
+        throw RequestError.invalidParams({ value }, `not one of the models this agent offers: ${choices.map((c) => c.value).join(", ")}`);
       }
       if (s.agent.busy) throw RequestError.invalidRequest(undefined, "a prompt is running in this session: change its model after it");
       if (value !== s.model) {
         let next: AgentConfig;
         try {
-          next = configForModel(config, value);
+          next = configForChoice(config, value);
         } catch (error) {
           throw RequestError.invalidParams({ value }, (error as Error).message);
         }
-        s.agent.switchModel({
-          provider: createProvider(next),
-          contextWindow: next.contextWindow,
-          reserveTokens: Math.min(next.maxOutputTokens, Math.floor(next.contextWindow / 4)),
-          maxOutputTokens: next.maxOutputTokens,
-          price: next.price,
-          priceSource: next.priceSource,
-          images: next.images,
-        });
+        s.agent.switchModel(modelSettings(next), isSmart(value) ? createRouter(config, rests) : undefined);
         s.model = value;
         s.contextWindow = next.contextWindow;
-        s.images = next.images;
+        s.images = seesImages(value, next);
         persist(s);
       }
       return { configOptions: [modelOption(s)] };
@@ -1071,6 +1075,7 @@ export async function runAcp(config: AgentConfig): Promise<number> {
           ...(config.timeoutS ? { timeoutMs: config.timeoutS * 1000 } : {}),
           ...(images.length ? { images } : {}),
           ...(left !== undefined ? { maxBudgetUsd: left } : {}),
+          ...(s.mode === "plan" || command?.name === "review" ? { hard: true } : {}),
         });
         transcript?.emit(
           tagged({ type: "notice", turn: result.turns, kind: "prompt_done", message: `${result.status}${result.error ? `: ${result.error}` : ""}` }, s.id),

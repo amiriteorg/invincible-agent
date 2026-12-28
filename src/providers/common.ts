@@ -1,7 +1,7 @@
 import { readKeyFile } from "./credentials.ts";
 import { fittingMaxTokens, lowerMaxTokens } from "./http.ts";
 import type { Reasoning } from "./reasoning.ts";
-import { withRetries, type RetryPolicy } from "./retry.ts";
+import { briefRetry, withRetries, type RetryPolicy } from "./retry.ts";
 import { ProviderError, type FinishReason, type ModelRequest, type StreamHandlers } from "./types.ts";
 
 export interface ProviderConfig {
@@ -81,7 +81,7 @@ export async function adaptiveCall<T>(
   let perRequest: number | null = null;
   for (let adaptations = 0; ; adaptations++) {
     try {
-      return await withRetries(() => once(perRequest ?? state.maxTokens), retry, {
+      return await withRetries(() => once(perRequest ?? state.maxTokens), request.brief ? briefRetry(retry) : retry, {
         ...(request.signal ? { signal: request.signal } : {}),
         ...(request.deadline !== undefined ? { deadline: request.deadline } : {}),
         ...(handlers.onRetry ? { onRetry: (info) => handlers.onRetry!(info) } : {}),

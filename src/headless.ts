@@ -4,7 +4,8 @@
  * started are left running (a server the task asked for must outlive the agent); they are listed before the final
  * event. The MCP servers --mcp-config names start before the run, within its time limit, and stop after it.
  */
-import { currentKey, type AgentConfig } from "./config.ts";
+import { keysOf, type AgentConfig } from "./config.ts";
+import { SMART } from "./routes.ts";
 import type { McpConnection, McpServerSpec } from "./mcp/client.ts";
 import { connectServers, serverEnv, sseNotice } from "./mcp/connect.ts";
 import { mcpTools } from "./mcp/tools.ts";
@@ -12,7 +13,7 @@ import { FanOut, JsonLines, Pretty, Transcript, type EventSink } from "./agent/e
 import { AgentSession, usageTotals, type RunResult } from "./agent/session.ts";
 import { findInstructions } from "./agent/instructions.ts";
 import { knownSecrets, secretFinder, secretMasker } from "./util/secrets.ts";
-import { createProvider } from "./providers/index.ts";
+import { createRouter, modelSettings } from "./providers/index.ts";
 import { emptyUsage } from "./providers/types.ts";
 import { HistoryCopy } from "./tools/history-copy.ts";
 import { defaultTools } from "./tools/index.ts";
@@ -79,22 +80,22 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
 
-  const key = currentKey(config);
   const shell = new ShellSession({
     cwd: config.cwd,
     hideEnv: config.hiddenEnv,
-    hideValues: key ? [key] : [],
+    hideValues: keysOf(config),
     passEnv: config.passEnv,
   });
   // Read at each use: a key file's key can change during the run.
-  const known = (): string[] => knownSecrets(currentKey(config), config.hiddenEnv);
+  const known = (): string[] => [...keysOf(config), ...knownSecrets(undefined, config.hiddenEnv)];
   const builtIn = defaultTools({ defaultTimeoutS: config.bashTimeoutS });
   const mcp = await startMcpServers(config, startedAt);
   const tools = mcp.connections.length ? new ToolRegistry([...builtIn.tools, ...mcpTools(mcp.connections, new Set(builtIn.names))]) : builtIn;
   const serverInstructions = Object.fromEntries(mcp.connections.filter((c) => c.instructions).map((c) => [c.name, c.instructions!]));
   const instructions = config.instructions ? findInstructions(config.cwd) : { files: [], unread: [], nested: [], skipped: [] };
   const session = new AgentSession({
-    provider: createProvider(config),
+    ...modelSettings(config),
+    ...(config.choice === SMART ? { router: createRouter(config, new Map()) } : {}),
     tools,
     shell,
     root: config.cwd,
@@ -102,17 +103,11 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     files: localFiles,
     permissions: headlessPermissions,
     maxTurns: config.maxTurns,
-    contextWindow: config.contextWindow,
-    reserveTokens: Math.min(config.maxOutputTokens, Math.floor(config.contextWindow / 4)),
-    maxOutputTokens: config.maxOutputTokens,
-    price: config.price,
-    priceSource: config.priceSource,
     interactive: false,
     defaultTimeoutS: config.bashTimeoutS,
     ...(config.timeoutS ? { timeLimitS: config.timeoutS } : {}),
     finalCheck: config.finalCheck,
     syntaxCheck: config.syntaxCheck,
-    images: config.images,
     ...(mcp.connections.length ? { serverInstructions } : {}),
     instructions,
     ...(config.blockRules.length ? { blockRules: config.blockRules } : {}),
@@ -129,6 +124,7 @@ export async function runHeadless(config: AgentConfig, task: string): Promise<nu
     provider: config.provider,
     model: config.model,
     base_url: config.baseUrl,
+    ...(config.choice === SMART ? { routes: config.routes.map(({ id }) => id) } : {}),
     family: config.profile.family,
     cwd: config.cwd,
     max_turns: config.maxTurns,

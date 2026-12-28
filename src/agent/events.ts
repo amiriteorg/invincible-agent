@@ -56,6 +56,8 @@ export interface Counters {
   repeated_calls: number;
   compactions: number;
   context_overflows: number;
+  /** Times smart routing moved a run to another model: after a failure, or because the work was stuck. */
+  route_changes: number;
   /** Reasoning sent back to a Chat Completions endpoint (reasoning_content), in characters, summed over requests. */
   reasoning_chars_replayed: number;
 }
@@ -95,6 +97,7 @@ export const newCounters = (): Counters => ({
   repeated_calls: 0,
   compactions: 0,
   context_overflows: 0,
+  route_changes: 0,
   reasoning_chars_replayed: 0,
 });
 
@@ -133,6 +136,8 @@ export type AgentEvent =
       provider: string;
       model: string;
       base_url: string;
+      /** Smart routing's routes by id, in its order (--model auto): `model` is the first one's. */
+      routes?: string[];
       /** The model's family, whose profile the run uses (anthropic, deepseek, gemini or other). */
       family?: string;
       cwd: string;
@@ -152,9 +157,24 @@ export type AgentEvent =
   | { type: "assistant"; turn: number; text: string; reasoning?: string }
   | { type: "tool_call"; turn: number; id: string; name: string; args: unknown; repairs?: string[] }
   | { type: "tool_result"; turn: number; id: string; name: string; is_error: boolean; exit_code?: number; content: string; ms: number }
-  | ({ type: "usage"; turn: number; cost_usd: number | null } & UsageTotals)
+  | ({ type: "usage"; turn: number; model: string; cost_usd: number | null } & UsageTotals)
   | { type: "retry"; turn: number; attempt: number; wait_ms: number; kind: string; status?: number; reason: string }
   | { type: "notice"; turn: number; kind: string; message: string }
+  /**
+   * Smart routing (--model auto) put the run on this route: at its start, after the one before failed, or because the
+   * work wasn't getting there. `message` says it for a person, and why.
+   */
+  | {
+      type: "route";
+      turn: number;
+      route: string;
+      model: string;
+      base_url: string;
+      from: string | null;
+      cause: "start" | "failure" | "trouble";
+      context_window: number;
+      message: string;
+    }
   | { type: "plan"; turn: number; items: PlanItem[] }
   | {
       type: "final";
@@ -310,6 +330,7 @@ export class Pretty implements EventSink {
         this.write(`  … retry ${event.attempt} in ${formatDuration(event.wait_ms)}: ${preview(event.reason, 120)}\n`);
         break;
       case "notice":
+      case "route":
         this.write(`  ! ${event.message}\n`);
         break;
       case "final":

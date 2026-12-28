@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Several models at once, each with its own endpoint and key, and smart routing over them.** `INVINCIBLE_AGENT_ROUTES`
+  lists them, the everyday one first and the strongest last. `--model`, or an ACP client's model menu, picks one, and that
+  one alone is used. `--model auto`, the default with a list, routes between them.
+  - **It changes the model on facts:** to another when a key is refused, out of credit or rate limited or an endpoint is
+    down, and up to a stronger one when a check keeps failing, `verify` fails twice, the same call is repeated, every call
+    fails for four turns, or the replies are empty or garbled. In ACP, plan mode and `/review` start on the strongest.
+  - **Said each time:** a `route` event, a thought in ACP, and `route_changes` in the final counters.
+  - **Not measured:** whether it solves more, or costs less, than one model alone. Nothing changes without a list, and no
+    prompt or tool description did.
+- **Added fields:** `model` in the `usage` event, the model that answered.
+- **A conversation moved to another endpoint** leaves behind what the first one sent for itself (thinking, thought
+  signatures, reasoning); one moved to a model that isn't shown images has a note in place of each.
+
 ## 0.7.0
 
 History that gets past 0.6.0's guard can now be got back, within the limits below. No prompt, tool description or

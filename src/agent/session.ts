@@ -23,7 +23,7 @@ import {
   type ImageBlock,
 } from "../providers/types.ts";
 import { costOf, type Price } from "../providers/models.ts";
-import { asksForHistory } from "../tools/approval.ts";
+import { asksForHistory, readsOnly } from "../tools/approval.ts";
 import { openItems } from "../tools/plan.ts";
 import type { PreparedCall, ToolRegistry, ToolSpec } from "../tools/registry.ts";
 import type { ShellSession } from "../tools/shell.ts";
@@ -41,12 +41,15 @@ import {
   renderTranscript,
   REQUEST_KEPT_CHARS,
   TokenEstimator,
+  UNSEEN_IMAGE,
 } from "./context.ts";
 import { newCounters, type CheckSummary, type Counters, type EventSink, type RunStatus, type UsageTotals } from "./events.ts";
 import { isUnifiedDiff, patchInCommand } from "../tools/patch-apply.ts";
 import { replayedReasoningChars } from "../providers/openai.ts";
+import { endpointOf, handOver } from "../providers/handover.ts";
 import { gateFailed, gateRequest, gateStale, GATE_NO_VERIFY, SUMMARY_SYSTEM, summaryAsk, summaryRequest, systemPrompt } from "./prompt.ts";
 import type { ProjectInstructions } from "./instructions.ts";
+import { TroubleWatch, type Need, type Route, type Router } from "./router.ts";
 
 export interface SessionOptions {
   provider: Provider;
@@ -96,7 +99,12 @@ export interface SessionOptions {
   maskSecrets?: (text: string) => string;
   /** Names the credentials in a text, by kind: for the check before a commit or a push (tools/git-secrets.ts). */
   findSecrets?: (text: string) => string[];
+  /** Smart routing (--model auto): it says which model each run is on, and when to change it. */
+  router?: Router<ModelSettings>;
 }
+
+/** What a session takes from the model it runs on. */
+export type ModelSettings = Pick<SessionOptions, "provider" | "contextWindow" | "reserveTokens" | "maxOutputTokens" | "price" | "priceSource" | "images">;
 
 export interface RunOptions {
   signal?: AbortSignal;
@@ -111,6 +119,8 @@ export interface RunOptions {
    * before the next model request. A request whose cost isn't known stops it too, since the ceiling can't be held.
    */
   maxBudgetUsd?: number;
+  /** The run plans or reviews: smart routing starts it on the strongest model. */
+  hard?: boolean;
 }
 
 /** What a later session needs to carry on from this one (ACP session/load). */
@@ -119,6 +129,8 @@ export interface SessionSnapshot {
   /** Every request the session was given, in order. */
   requests: string[];
   plan: PlanItem[];
+  /** The endpoint it was last on (endpointOf); absent in older ones. */
+  endpoint?: string;
 }
 
 export interface RunResult {
@@ -146,8 +158,13 @@ interface Outcome {
   name: string;
   content: string;
   isError: boolean;
+  /** Not run: the user declined it, or a rule refused it. */
+  refused?: boolean;
   images?: ImageBlock[];
 }
+
+/** What a call that wasn't allowed to run fails with. */
+const REFUSED = new Set(["declined", "blocked", "history", "secret", "masked_secret", "no_time"]);
 
 /** Images kept in the history, and their base64 in all: older ones are dropped, with a note to read the file again. */
 const IMAGES_KEPT = 4;
@@ -231,7 +248,12 @@ export class AgentSession {
     // In the middle of a turn: its calls follow, those done with their results, the rest marked interrupted, so the
     // history is one the next request takes.
     const turn = this.inFlight ? this.inFlight.calls.map((call) => this.inFlight!.done.get(call.id) ?? interrupted(call)) : [];
-    return structuredClone({ messages: [...this.messages, ...turn], requests: this.requests, plan: this.state.plan });
+    return structuredClone({
+      messages: [...this.messages, ...turn],
+      requests: this.requests,
+      plan: this.state.plan,
+      endpoint: endpointOf(this.options.provider),
+    });
   }
 
   /** The tool calls of the turn being run, and the results of those done: for a snapshot taken meanwhile. */
@@ -247,18 +269,104 @@ export class AgentSession {
     this.messages.push(...copy.messages);
     this.requests.push(...copy.requests);
     this.state.plan = copy.plan;
+    if (copy.endpoint !== undefined && copy.endpoint !== endpointOf(this.options.provider)) handOver(this.messages, this.options.provider);
     this.historyEdited();
   }
 
   /**
    * Another model for the runs after this one (an ACP client switching the session's model): its provider, window and
    * price. The history's thinking blocks are treated as after an edited history, as on a restore: dropped where the new
-   * endpoint binds them, since the model reading them now isn't the one that wrote them.
+   * endpoint binds them, since the model reading them now isn't the one that wrote them. With a `router`, smart routing
+   * takes over from there.
    */
-  switchModel(next: Pick<SessionOptions, "provider" | "contextWindow" | "reserveTokens" | "maxOutputTokens" | "price" | "priceSource" | "images">): void {
+  switchModel(next: ModelSettings, router?: Router<ModelSettings>): void {
     if (this.running) throw new Error("A session changes its model only between runs.");
+    this.useModel(next);
+    this.route = null;
+    if (router) this.options.router = router;
+    else delete this.options.router;
+  }
+
+  /** Puts the conversation on another model, at another endpoint maybe, as it can be read there. */
+  private useModel(next: ModelSettings): void {
+    const moved = endpointOf(this.options.provider) !== endpointOf(next.provider);
     Object.assign(this.options, next);
+    if (moved) handOver(this.messages, next.provider);
+    if (!next.images) dropOldImages(this.messages, 0, Infinity, 0, UNSEEN_IMAGE);
     this.historyEdited();
+  }
+
+  /** Smart routing's route in use, by id; null before its first run. */
+  private route: string | null = null;
+  private readonly trouble = new TroubleWatch();
+  /** Why the run is stuck, once a call's result says so (smart routing only). */
+  private stuck: string | null = null;
+  /** Requests that failed for good since one was answered: at most one for each route. */
+  private failedInARow = 0;
+
+  private need(): Need<ModelSettings> {
+    return {
+      images: this.messages.some((m) => m.role !== "assistant" && Boolean(m.images?.length)),
+      fits: ({ settings }) => {
+        if (this.ceiling === undefined) return true;
+        const worst = this.worstCost(this.estimatedTokens(), settings);
+        return worst !== null && this.cost + worst <= this.ceiling;
+      },
+    };
+  }
+
+  private take(next: Route<ModelSettings>, cause: "start" | "failure" | "trouble", message: string): void {
+    if (this.route === next.id) return;
+    this.useModel(next.settings);
+    if (cause !== "start") this.counters.route_changes++;
+    this.options.sink.emit({
+      type: "route",
+      turn: this.turn,
+      route: next.id,
+      model: next.model,
+      base_url: next.endpoint,
+      from: this.route,
+      cause,
+      context_window: next.settings.contextWindow,
+      message: `Smart routing: ${message}`,
+    });
+    this.route = next.id;
+  }
+
+  /** After a request failed for good: true when another route takes it over. */
+  private moveOn(error: unknown): boolean {
+    const router = this.options.router;
+    if (!router || ++this.failedInARow >= router.size) return false;
+    const next = router.afterFailure(error, this.need());
+    if (!next) return false;
+    this.take(next.route, "failure", `${next.why}. Going on with ${next.route.label}.`);
+    return true;
+  }
+
+  /** The work is stuck: true when a stronger route takes it over. */
+  private moveUp(why: string): boolean {
+    this.stuck = null;
+    this.trouble.reset();
+    this.lastSignature = "";
+    const next = this.options.router?.stepUp(this.need());
+    if (!next) return false;
+    this.take(next, "trouble", `${why}. Moving up to ${next.label}.`);
+    return true;
+  }
+
+  /** What a call's result says of how the work goes. A call the user declined, or a rule refused, says nothing of it. */
+  private watch(p: PreparedCall, result: ToolResult): void {
+    if (!p.ok) return;
+    const name = p.tool.name;
+    if (name === "verify") {
+      const v = this.state.lastVerify;
+      if (!result.isError && v) this.stuck ??= this.trouble.check("verify", v.failed.length > 0, true);
+    } else if (name === "bash" && result.exitCode !== undefined) {
+      const command = String(p.args.command ?? "");
+      this.stuck ??= this.trouble.check(command, result.exitCode !== 0);
+      if (result.exitCode === 0 && !readsOnly(command)) this.trouble.changed();
+    } else if (!result.isError && this.state.lastEditSeq === this.state.seq) this.trouble.changed();
+    if (this.repeats >= 3) this.stuck ??= `the same call gave the same result ${this.repeats} times`;
   }
 
   /** The tokens the next request would be, estimated. */
@@ -321,6 +429,13 @@ export class AgentSession {
     this.messages.push({ role: "user", content: request, ...(options.images?.length ? { images: options.images } : {}) });
     if (options.images?.length && dropOldImages(this.messages, IMAGES_KEPT, IMAGE_BYTES_KEPT, IMAGES_HELD) > 0) this.historyEdited();
     this.requests.push(request);
+    this.stuck = null;
+    this.trouble.reset();
+    this.failedInARow = 0;
+    if (this.options.router) {
+      const route = this.options.router.start(this.need(), options.hard);
+      this.take(route, "start", options.hard ? `${route.label} plans and reviews.` : `on ${route.label}.`);
+    }
 
     let emptyStreak = 0;
     let lengthStreak = 0;
@@ -336,6 +451,7 @@ export class AgentSession {
       // Stopped by the time limit, not by the caller.
       const status = asked === "cancelled" && this.timedOut ? "timeout" : asked;
       const extra = status === "timeout" && !given.error ? { error: `The time limit (${formatDuration(options.timeoutMs ?? 0)}) was reached.` } : given;
+      this.options.router?.ended(status === "done");
       return this.result(status, extra, lastText, started);
     };
 
@@ -369,8 +485,13 @@ export class AgentSession {
         }
         if (deadline !== undefined && Date.now() >= deadline)
           return finish("timeout", { error: `The time limit was reached during a model call: ${(error as Error).message}` });
+        if (this.moveOn(error)) {
+          this.turn--;
+          continue;
+        }
         return finish("error", { error: (error as Error).message });
       }
+      this.failedInARow = 0;
       this.recordUsage(response.usage);
 
       if (response.finishReason === "context_overflow" && !response.toolCalls.length) {
@@ -420,6 +541,10 @@ export class AgentSession {
         emptyStreak++;
         if (emptyStreak === 1) {
           this.notice(garbled ? "garbled_reply" : "empty_reply", `The model's reply was ${garbled ? "garbled" : "empty"}: asking again.`);
+          continue;
+        }
+        if (emptyStreak === 2 && this.moveUp(`the model's replies were ${garbled ? "garbled" : "empty"}`)) {
+          emptyStreak = 0;
           continue;
         }
         if (emptyStreak === 2) {
@@ -484,6 +609,11 @@ export class AgentSession {
         });
         // Dropping an older image edits the history before every later thinking block: those can't be sent back.
         if (outcomes.some((o) => o.images?.length) && dropOldImages(this.messages, IMAGES_KEPT, IMAGE_BYTES_KEPT, IMAGES_HELD) > 0) this.historyEdited();
+        if (this.options.router) {
+          const why = this.stuck ?? this.trouble.turn(outcomes.every((o) => o.isError && !o.refused));
+          // The stronger model gets the done-gate's rounds from the start.
+          if (why && this.moveUp(why)) gateRounds = 0;
+        }
         continue;
       }
 
@@ -738,11 +868,11 @@ export class AgentSession {
    * none of it read from a cache (or all of it written to one, where that costs more), and a reply as long as the
    * limit. Null when the price isn't known.
    */
-  private worstCost(promptTokens: number): number | null {
+  private worstCost(promptTokens: number, model: ModelSettings = this.options): number | null {
     const prompt = Math.ceil(promptTokens * 1.2);
-    const reply = this.options.maxOutputTokens ?? this.options.reserveTokens;
-    const uncached = costOf({ inputTokens: prompt, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: reply }, this.options.price);
-    const written = costOf({ inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: prompt, outputTokens: reply }, this.options.price);
+    const reply = model.maxOutputTokens ?? model.reserveTokens;
+    const uncached = costOf({ inputTokens: prompt, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: reply }, model.price);
+    const written = costOf({ inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: prompt, outputTokens: reply }, model.price);
     return uncached === null || written === null ? null : Math.max(uncached, written);
   }
 
@@ -760,7 +890,7 @@ export class AgentSession {
     } else cost = costOf(usage, this.options.price);
     if (cost === null) this.costUnknown = true;
     else this.cost += cost;
-    this.options.sink.emit({ type: "usage", turn: this.turn, ...usageTotals(usage), cost_usd: cost });
+    this.options.sink.emit({ type: "usage", turn: this.turn, model: this.options.provider.model, ...usageTotals(usage), cost_usd: cost });
   }
 
   private async callModel(
@@ -774,8 +904,10 @@ export class AgentSession {
     this.options.sink.emit({ type: "model_request", turn: this.turn, messages: messages.length, estimated_tokens: this.estimator.tokens(chars) });
     // Reasoning sent back with the history (Chat Completions): paid for as input in every request that carries it.
     if (this.options.provider.name === "openai") this.counters.reasoning_chars_replayed += replayedReasoningChars(messages);
+    const { router } = this.options;
+    const brief = router !== undefined && this.failedInARow + 1 < router.size && router.hasOther(this.need());
     const response = await this.options.provider.complete(
-      { system, messages, tools, signal, ...(deadline !== undefined ? { deadline } : {}) },
+      { system, messages, tools, signal, ...(deadline !== undefined ? { deadline } : {}), ...(brief ? { brief } : {}) },
       {
         onText: (d) => this.options.stream?.onText?.(d),
         onReasoning: (d) => this.options.stream?.onReasoning?.(d),
@@ -953,7 +1085,15 @@ export class AgentSession {
       });
       this.options.onCheckpoint?.();
     }
-    return { id: p.id, name, content, isError: result.isError, ...(result.images?.length ? { images: result.images } : {}) };
+    if (this.options.router) this.watch(p, result);
+    return {
+      id: p.id,
+      name,
+      content,
+      isError: result.isError,
+      ...(REFUSED.has(result.errorKind ?? "") ? { refused: true } : {}),
+      ...(result.images?.length ? { images: result.images } : {}),
+    };
   }
 
   private lastSignature = "";
@@ -1021,6 +1161,7 @@ export class AgentSession {
         summary = await this.summarize(content, signal);
       } catch (error) {
         if (signal.aborted) return null;
+        if (this.moveOn(error)) return this.maybeCompact(signal, force);
         this.notice("compaction_failed", `The summary for compaction failed (${preview((error as Error).message, 200)}): dropping older turns instead.`);
       }
     }

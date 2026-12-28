@@ -12,6 +12,7 @@ import { readKeyFile, subscriptionCredential } from "./providers/credentials.ts"
 export { subscriptionCredential };
 import { checkReasoning, EFFORTS, type Effort, type Reasoning } from "./providers/reasoning.ts";
 import { DEFAULT_RETRY, type RetryPolicy } from "./providers/retry.ts";
+import { readRoutes, SMART, type RouteSpec } from "./routes.ts";
 import { sessionsDir } from "./sessions.ts";
 import { historyCopiesDir } from "./tools/history-copy.ts";
 
@@ -44,8 +45,15 @@ export interface AgentConfig {
    * and what the reasoning flags gave, over each model's profile.
    */
   given: { contextWindow: number | null; maxOutputTokens: number | null; reasoning: Reasoning };
-  /** The models an ACP client may switch the session to (--models), the configured one first. */
+  /** The models an ACP client may switch the session to (--models), the configured one first; not with `routes`. */
   models: string[];
+  /**
+   * The person's models, each with its own endpoint and key (INVINCIBLE_AGENT_ROUTES), in smart routing's order: the
+   * everyday one first. Empty without that variable.
+   */
+  routes: ModelRoute[];
+  /** What a run starts with: a route's id, or "auto" for smart routing. Null without routes. */
+  choice: string | null;
   temperature: number | undefined;
   /** Thinking, effort and a thinking budget: the flags' over the profile's (reasoningFor). What's unset isn't sent. */
   reasoning: Reasoning;
@@ -90,6 +98,14 @@ export interface AgentConfig {
   sessionsKeepDays: number;
   /** Where a headless run keeps a copy of the git history it could lose (INVINCIBLE_AGENT_HISTORY_COPIES), or null for none. */
   historyCopiesDir: string | null;
+}
+
+export interface ModelRoute {
+  id: string;
+  /** The endpoint's name for a person. */
+  name: string;
+  /** The configuration on this route: its model, endpoint, key, price and window; the rest is every route's. */
+  config: AgentConfig;
 }
 
 export interface CliValues {
@@ -160,6 +176,10 @@ export function localEndpoint(baseUrl: string): boolean {
   return /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])$/.test(hostOf(baseUrl));
 }
 
+/** Every key the agent has: the one in use, and its other routes'. */
+export const keysOf = (config: Pick<AgentConfig, "apiKey" | "apiKeyFile"> & Partial<Pick<AgentConfig, "routes">>): string[] =>
+  [config, ...(config.routes ?? []).map((route) => route.config)].map(currentKey).filter((key) => key !== undefined);
+
 /** The key now: what the key file holds, when there is one (undefined while it gives no key), else the key. */
 export function currentKey(config: Pick<AgentConfig, "apiKey" | "apiKeyFile">): string | undefined {
   if (!config.apiKeyFile) return config.apiKey;
@@ -212,6 +232,74 @@ export interface ResolveOptions {
 }
 
 export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = process.env, options: ResolveOptions = {}): AgentConfig {
+  const listed = env.INVINCIBLE_AGENT_ROUTES?.trim();
+  // An endpoint or a key given on the command line is the one to use.
+  const given = ONE_ENDPOINT.some((flag) => values[flag] !== undefined);
+  return listed && !given ? routedConfig(values, env, listed) : endpointConfig(values, env, options);
+}
+
+/** The flags that name one endpoint, over any list of routes. */
+const ONE_ENDPOINT = ["base-url", "provider", "api-key-env", "api-key-file", "models"] as const;
+/** The variables that do: a route has its own instead. */
+const ONE_ENDPOINT_ENV = [
+  "INVINCIBLE_AGENT_ROUTES",
+  "INVINCIBLE_AGENT_BASE_URL",
+  "INVINCIBLE_AGENT_PROVIDER",
+  "INVINCIBLE_AGENT_API_KEY_ENV",
+  "INVINCIBLE_AGENT_API_KEY_FILE",
+  "INVINCIBLE_AGENT_API_KEY",
+  "INVINCIBLE_AGENT_MODELS",
+  "INVINCIBLE_AGENT_PRICE",
+];
+
+/**
+ * The configuration of a list of routes: the one `--model` names, or the first when it is "auto" or not given, with
+ * all of them in `routes`. A route that can't be used (its key's variable isn't set, say) is left out, with a warning,
+ * so one missing key doesn't stop the others; none left is a usage error.
+ */
+function routedConfig(values: CliValues, env: NodeJS.ProcessEnv, listed: string): AgentConfig {
+  let specs: RouteSpec[];
+  try {
+    specs = readRoutes(listed);
+  } catch (error) {
+    throw new UsageError((error as Error).message);
+  }
+  const shared = Object.fromEntries(Object.entries(env).filter(([name]) => !ONE_ENDPOINT_ENV.includes(name)));
+  const warnings: string[] = [];
+  const failures: UsageError[] = [];
+  const routes = specs.flatMap(({ id, name, model, baseUrl, api, keyEnv, price }): ModelRoute[] => {
+    try {
+      const config = endpointConfig(
+        { ...values, model, "base-url": baseUrl, ...(api ? { provider: api } : {}), ...(keyEnv ? { "api-key-env": keyEnv } : {}) },
+        { ...shared, ...(keyEnv && env[keyEnv] ? { [keyEnv]: env[keyEnv] } : {}), ...(price ? { INVINCIBLE_AGENT_PRICE: price } : {}) },
+      );
+      warnings.push(...config.warnings.map((warning) => `${id}: ${warning}`));
+      return [{ id, name, config }];
+    } catch (error) {
+      if (!(error instanceof UsageError)) throw error;
+      failures.push(error);
+      warnings.push(`${id} is left out: ${error.message}`);
+      return [];
+    }
+  });
+  if (!routes.length) throw failures[0]!;
+  const flag = values.model?.trim();
+  const asked = flag || env.INVINCIBLE_AGENT_MODEL?.trim() || SMART;
+  const chosen = routes.find(({ id }) => id === asked);
+  if (!chosen && asked !== SMART) {
+    const offered = `${SMART} or one of the routes (${routes.map(({ id }) => id).join(", ")})`;
+    if (flag) throw new UsageError(`--model must be ${offered}, not "${asked}".`);
+    // A setting that outlived its route doesn't stop the agent.
+    warnings.push(`INVINCIBLE_AGENT_MODEL names "${asked}", which isn't ${offered}: starting with ${routes.length > 1 ? SMART : routes[0]!.id}.`);
+  }
+  // Every route's key is kept from commands, whichever is in use.
+  const hiddenEnv = [...new Set(routes.flatMap(({ config }) => config.hiddenEnv))];
+  const all = routes.map((route) => ({ ...route, config: { ...route.config, hiddenEnv } }));
+  const { config } = all.find(({ id }) => id === (chosen ?? routes[0]!).id)!;
+  return { ...config, warnings, routes: all, choice: chosen ? chosen.id : all.length > 1 ? SMART : all[0]!.id };
+}
+
+function endpointConfig(values: CliValues, env: NodeJS.ProcessEnv, options: ResolveOptions = {}): AgentConfig {
   const warnings: string[] = [];
   const unset: string[] = [];
   let model = (values.model ?? env.INVINCIBLE_AGENT_MODEL ?? "").trim();
@@ -401,6 +489,8 @@ export function resolveConfig(values: CliValues, env: NodeJS.ProcessEnv = proces
     maxOutputTokens,
     given: { contextWindow: givenWindow, maxOutputTokens: givenMaxOutput, reasoning: givenReasoning },
     models,
+    routes: [],
+    choice: null,
     temperature,
     reasoning,
     price: info.price,
@@ -480,4 +570,32 @@ export function configForModel(config: AgentConfig, model: string, env: NodeJS.P
     priceSource: info.priceSource,
     images: imagesFor(env, config.baseUrl, model),
   };
+}
+
+/** What an ACP client may choose for a session's model, by the value it sends: smart routing first, then every model. */
+export function choicesOf(config: AgentConfig): { value: string; name: string; description?: string }[] {
+  if (!config.routes.length) return config.models.map((model) => ({ value: model, name: model }));
+  const smart = {
+    value: SMART,
+    name: "Smart routing",
+    description: "Starts on the first of your models, moves up when the work is stuck, and to another when a key or an endpoint fails.",
+  };
+  // Two keys for one model are told apart by the endpoint's name.
+  const twice = (model: string): boolean => config.routes.filter((route) => route.config.model === model).length > 1;
+  return [
+    ...(config.routes.length > 1 ? [smart] : []),
+    ...config.routes.map(({ id, name, config: { model } }) => ({ value: id, name: twice(model) ? `${model} (${name})` : model, description: name })),
+  ];
+}
+
+/** The configuration for one of those choices (smart routing's is its first route's); throws where its settings don't suit it. */
+export function configForChoice(config: AgentConfig, value: string, env: NodeJS.ProcessEnv = process.env): AgentConfig {
+  if (!config.routes.length) return configForModel(config, value, env);
+  return (config.routes.find(({ id }) => id === value) ?? config.routes[0]!).config;
+}
+
+/** The choice a kept session goes on with: its own while it is offered, a route with that model, or null for neither. */
+export function keptChoice(config: AgentConfig, stored: string): string | null {
+  if (choicesOf(config).some(({ value }) => value === stored)) return stored;
+  return config.routes.find((route) => route.config.model === stored)?.id ?? null;
 }

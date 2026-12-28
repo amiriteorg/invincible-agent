@@ -119,6 +119,43 @@ invincible-agent acp --provider openai --base-url https://api.deepseek.com --mod
 | `--thinking-budget <tokens>` | `INVINCIBLE_AGENT_THINKING_BUDGET` | Messages API: think with this budget (`{type: "enabled", budget_tokens}`, at least 1024, below `max_tokens`), on the Claude models that take one: 4.6 (deprecated there) and the older ones, which think only with a budget. DeepSeek ignores a budget. |
 | `--mode auto\|accept-edits\|ask\|plan` | `INVINCIBLE_AGENT_MODE` | ACP only: which actions ask the client's permission (default `auto`: none but destructive commands that reach past the folder; `plan`: only reading runs; see [ACP](#acp)). |
 
+### Several models, and smart routing
+
+`INVINCIBLE_AGENT_ROUTES` lists the models you have keys for, each at its own endpoint, in order: the everyday one
+first, the strongest last. It takes the place of the variables that name one endpoint (the base URL, its key, its
+price); an endpoint given by a flag is used alone.
+
+```sh
+export DEEPSEEK_API_KEY=... ANTHROPIC_API_KEY=...
+export INVINCIBLE_AGENT_ROUTES='[
+  {"model": "deepseek-flash", "baseUrl": "https://api.deepseek.com", "keyEnv": "DEEPSEEK_API_KEY"},
+  {"model": "claude-sonnet-5-5", "baseUrl": "https://api.anthropic.com", "keyEnv": "ANTHROPIC_API_KEY"}
+]'
+invincible-agent -p "Make the failing test pass" --model auto               # smart routing (also without --model)
+invincible-agent -p "Make the failing test pass" --model claude-sonnet-5-5  # that one, and no other
+```
+
+A route has `model` and `baseUrl`, and may have `keyEnv` (the **name** of the variable that holds its key, never the
+key), `api` (`openai` or `anthropic`), `name` (the endpoint's, for a person), `price` (as `INVINCIBLE_AGENT_PRICE`) and
+`id` (what `--model` picks it by; the model's id unless given, so two keys for one model need one). Every route's key is
+hidden from commands. A route whose key isn't set is left out, with a note on stderr.
+
+**Smart routing** (`--model auto`) changes the model for two reasons only, both facts rather than a guess at how hard
+the task is:
+- **A route can't serve:** its key is refused, out of credit or at its rate limit, or its endpoint is failing or can't be
+  reached. After one more try the run goes on with the same model on another key if there is one, else the next stronger
+  model, else a weaker one. What failed rests (1 to 10 minutes), for every session of the process.
+- **The work is stuck:** a command failed three times, or `verify` twice, with other work in between; the same call gave
+  the same result three times; every call failed for four turns; or the replies were empty or garbled twice. The run
+  moves up to the next stronger model, and stays there. The next run starts on the everyday one again if this one
+  finished, and no lower if it didn't.
+
+In ACP, plan mode and `/review` start on the strongest. A run with images prefers a model that takes them, and under a
+spend ceiling no route is taken whose next request could cross it. Each change is a `route` event, and a thought in ACP.
+It costs the conversation's prompt cache, which is why there is none for less. What one endpoint sent for itself alone
+(thinking, thought signatures) isn't sent to another. Not measured yet: whether routing solves more, or costs less, than
+one model alone.
+
 Reasoning settings are checked against the model before any call. A Claude model that would refuse one gets a usage
 error saying what to do instead: a thinking budget on Claude 4.7 and later (they take `--effort`), thinking off on a
 model that always thinks (Claude Opus 5.5, Fable), or an effort level the model doesn't have. Models the agent doesn't
@@ -198,8 +235,9 @@ model call.
 | `assistant` | `turn`, `text`, `reasoning`? |
 | `tool_call` | `turn`, `id`, `name`, `args`, `repairs`? (what was repaired in the call, in words) |
 | `tool_result` | `turn`, `id`, `name`, `is_error`, `exit_code`? (bash), `content` (what the model was told), `ms` |
-| `usage` | `turn`, `input_tokens` (not cached), `cache_read_tokens`, `cache_write_tokens`, `output_tokens`, `reasoning_tokens`, `cost_usd` (null when the price isn't known) |
+| `usage` | `turn`, `model` (the one that answered), `input_tokens` (not cached), `cache_read_tokens`, `cache_write_tokens`, `output_tokens`, `reasoning_tokens`, `cost_usd` (null when the price isn't known) |
 | `retry` | `turn`, `attempt`, `wait_ms`, `kind` (`rate_limit`, `server`, `network`, `stream`, `timeout`), `status`?, `reason` |
+| `route` | smart routing only: `turn`, `route` (its id), `model`, `base_url`, `from` (the route before, `null` at the start), `cause` (`start`, `failure` or `trouble`), `context_window`, `message` |
 | `notice` | `turn`, `kind`, `message`: compaction, a nudge, half the time limit used (`half_time`), each request of the done-gate (`final_check`), tool calls read from text, max_tokens lowered, background jobs left running, an MCP server left out (`mcp`), a destructive command run (`destructive`) … |
 | `plan` | `turn`, `items` (`text`, `status`: `pending`, `in_progress`, `completed`) |
 | `final` | `status` (`done`, `max_turns`, `max_budget`, `timeout`, `cancelled`, `error`, `refusal`), `exit_code`, `summary`, `error`?, `turns`, `usage`, `cost_usd`, `cost_source` (`table`, `env`, `provider` or `unknown`), `counters`, `tool_errors_by` (failed tool calls by tool and kind, most first: `bash:exit`, `bash:timeout`, `bash:shell_syntax`, `bash:command_not_found`, `bash:secret` (a commit or push refused for a credential), `edit:no_match`, `edit:ambiguous`, `read:not_found`, `apply_patch:no_match`, … and `other` for a failure no kind is given to), `checks` (the last `verify`: `passed`, and the requirements `failed` and `unchecked`; `current` when no file changed after it; `null` without one), `files_not_parsing` (the files the run left not parsing, as the syntax check after an edit last found them; `null` with `INVINCIBLE_AGENT_SYNTAX_CHECK=off`), `elapsed_ms`, `reasoning` (as in `start`) |
@@ -322,7 +360,10 @@ models `--models` names, the configured one first; that one alone without `--mod
 switches a session to another of them between prompts: the same endpoint and key, the new model's window, output limit
 and price (as known, unless `--context-window` or `--max-output-tokens` set them for all), and its thinking blocks
 dropped where the new endpoint binds them. A model whose reasoning settings don't suit is refused, saying why. The
-choice is kept with the session, and a loaded one goes on with it while it is still offered.
+choice is kept with the session, and a loaded one goes on with it while it is still offered. With
+`INVINCIBLE_AGENT_ROUTES` the select has every route, by its id, and first, when there are two or more, `auto`: smart
+routing (see [Several models, and smart routing](#several-models-and-smart-routing)). A route the client picks is the
+only one that session uses, whatever fails.
 **Spend ceiling:** a client sets a session's ceiling in USD with `_meta["invincible-agent/maxBudgetUsd"]` on
 `session/new`, `session/load` or `session/resume`; `initialize` says the agent holds one with
 `agentCapabilities._meta["invincible-agent/maxBudgetUsd"]: true`. Without one, the session takes `--max-budget-usd`, if given. Each
