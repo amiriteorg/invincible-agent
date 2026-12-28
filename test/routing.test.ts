@@ -87,8 +87,8 @@ describe("the list of routes", () => {
     assert.match(config.warnings.join("\n"), /claude-sonnet-5-5 is left out: The environment variable KEY_B/);
     assert.deepEqual(
       choicesOf(config).map(({ value }) => value),
-      ["deepseek-flash"],
-      "one model alone has nothing to route between",
+      ["deepseek-flash", "auto"],
+      "a client's session on smart routing goes on when one model is left",
     );
     assert.throws(() => resolveConfig({}, { INVINCIBLE_AGENT_ROUTES: env.INVINCIBLE_AGENT_ROUTES }), UsageError);
   });

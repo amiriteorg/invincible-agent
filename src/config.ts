@@ -572,7 +572,10 @@ export function configForModel(config: AgentConfig, model: string, env: NodeJS.P
   };
 }
 
-/** What an ACP client may choose for a session's model, by the value it sends: smart routing first, then every model. */
+/**
+ * What an ACP client may choose for a session's model, by the value it sends: smart routing, then every model. With one
+ * model left smart routing comes after it, and is still there: a client's sessions may be on it.
+ */
 export function choicesOf(config: AgentConfig): { value: string; name: string; description?: string }[] {
   if (!config.routes.length) return config.models.map((model) => ({ value: model, name: model }));
   const smart = {
@@ -582,10 +585,8 @@ export function choicesOf(config: AgentConfig): { value: string; name: string; d
   };
   // Two keys for one model are told apart by the endpoint's name.
   const twice = (model: string): boolean => config.routes.filter((route) => route.config.model === model).length > 1;
-  return [
-    ...(config.routes.length > 1 ? [smart] : []),
-    ...config.routes.map(({ id, name, config: { model } }) => ({ value: id, name: twice(model) ? `${model} (${name})` : model, description: name })),
-  ];
+  const models = config.routes.map(({ id, name, config: { model } }) => ({ value: id, name: twice(model) ? `${model} (${name})` : model, description: name }));
+  return models.length > 1 ? [smart, ...models] : [...models, smart];
 }
 
 /** The configuration for one of those choices (smart routing's is its first route's); throws where its settings don't suit it. */

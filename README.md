@@ -361,11 +361,11 @@ switches a session to another of them between prompts: the same endpoint and key
 and price (as known, unless `--context-window` or `--max-output-tokens` set them for all), and its thinking blocks
 dropped where the new endpoint binds them. A model whose reasoning settings don't suit is refused, saying why. The
 choice is kept with the session, and a loaded one goes on with it while it is still offered. With
-`INVINCIBLE_AGENT_ROUTES` the select has every route, by its id, and first, when there are two or more, `auto`: smart
-routing (see [Several models, and smart routing](#several-models-and-smart-routing)). A route the client picks is the
-only one that session uses, whatever fails. Under `auto` a prompt's reply says what it cost in USD, in
-`_meta["invincible-agent/costUsd"]`, since a client can't tell which models its tokens went to (left out when a price
-isn't known).
+`INVINCIBLE_AGENT_ROUTES` the select has every route, by its id, and `auto`: smart routing (see [Several models, and
+smart routing](#several-models-and-smart-routing)), the start when there are two or more, and still offered with one. A
+route the client picks is the only one that session uses, whatever fails. Under `auto` a prompt's reply says what it
+cost in USD, in `_meta["invincible-agent/costUsd"]`, since a client can't tell which models its tokens went to (left out
+when a price isn't known).
 **Spend ceiling:** a client sets a session's ceiling in USD with `_meta["invincible-agent/maxBudgetUsd"]` on
 `session/new`, `session/load` or `session/resume`; `initialize` says the agent holds one with
 `agentCapabilities._meta["invincible-agent/maxBudgetUsd"]: true`. Without one, the session takes `--max-budget-usd`, if given. Each
