@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.8.0
+
+Several models at once, each with its own key. Without a list of them, nothing changes. No prompt, tool description or
+refusal changed, so no benchmark was run.
+
 - **Several models at once, each with its own endpoint and key, and smart routing over them.** `INVINCIBLE_AGENT_ROUTES`
   lists them, the everyday one first and the strongest last. `--model`, or an ACP client's model menu, picks one, and that
   one alone is used. `--model auto`, the default with a list, routes between them.
