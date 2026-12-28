@@ -58,6 +58,8 @@ async function withAgent(
     buffers?: Map<string, string>;
     env?: Record<string, string>;
     key?: string[];
+    /** The models come from INVINCIBLE_AGENT_ROUTES in `env`: no flag names the endpoint. */
+    routes?: true;
     /** An MCP server the client offers over the ACP connection ("cad"): its declaration is in `h.mcpServers`. */
     mcp?: McpRequestHandler;
     /** Answers the agent's mcp/message requests in place of the SDK's provider, as a client on another draft would. */
@@ -66,7 +68,7 @@ async function withAgent(
   op: (agent: ClientContext, h: Harness) => Promise<void>,
 ): Promise<void> {
   const env = testEnv({ INVINCIBLE_AGENT_SESSIONS: keptSessions.path, ...options.env });
-  const child = spawn(process.execPath, [CLI, "acp", ...modelArgs(model.url, "openai", options.key), ...(options.args ?? [])], {
+  const child = spawn(process.execPath, [CLI, "acp", ...(options.routes ? [] : modelArgs(model.url, "openai", options.key)), ...(options.args ?? [])], {
     cwd: ROOT,
     env,
     stdio: ["pipe", "pipe", "pipe"],
@@ -1152,6 +1154,83 @@ describe("ACP", () => {
       await second.close();
     }
     assert.equal(seen[2], "kimi-k2-test", "a later agent goes on with it");
+  });
+
+  it("offers a list of models with a key each, and smart routing over them; a model the user picked is the only one used", async () => {
+    const work = join(dir.path, "routes-work");
+    mkdirSync(work);
+    const asked = (req: RecordedRequest): string => String(openAIMessages(req).at(-1)?.content);
+    const first = await startFakeModel("openai", [{ text: "One." }, { status: 401 }, { status: 401 }]);
+    const second = await startFakeModel("openai", [{ text: "A plan." }, { text: "Two." }]);
+    // The windows are the model table's: 256K for kimi-k2, 200K for glm-4.6.
+    const routes = [
+      { model: "kimi-k2-test", baseUrl: first.url, keyEnv: "KEY_A", name: "First", price: "1,2" },
+      { model: "glm-4.6-test", baseUrl: second.url, keyEnv: "KEY_B", name: "Second", price: "10,20" },
+    ];
+    const env = { KEY_A: "placeholder-key-of-the-first", KEY_B: "placeholder-key-of-the-second", INVINCIBLE_AGENT_ROUTES: JSON.stringify(routes) };
+    try {
+      let id = "";
+      await withAgent(first, { env, routes: true }, async (agent, h) => {
+        const created = await agent.request("session/new", { cwd: work, mcpServers: [] });
+        id = created.sessionId;
+        const option = created.configOptions?.[0] as { currentValue: string; options: { value: string; name: string; description?: string }[] };
+        assert.equal(option.currentValue, "auto");
+        assert.deepEqual(
+          option.options.map(({ value, name, description }) => [value, name, value === "auto" ? "" : description]),
+          [
+            ["auto", "Smart routing", ""],
+            ["kimi-k2-test", "kimi-k2-test", "First"],
+            ["glm-4.6-test", "glm-4.6-test", "Second"],
+          ],
+        );
+        const costs: unknown[] = [];
+        const prompt = async (text: string) => {
+          const reply = await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text }] });
+          costs.push(reply._meta?.["invincible-agent/costUsd"]);
+          return reply.stopReason;
+        };
+        const said = (): string =>
+          updatesOf(h, "agent_thought_chunk")
+            .map((u) => (u.content as { text: string }).text)
+            .join("");
+        assert.equal(await prompt("First."), "end_turn", h.stderr());
+        assert.match(said(), /\[Smart routing: on kimi-k2-test \(First\)\.\]/);
+        await agent.request("session/set_mode", { sessionId: id, modeId: "plan" });
+        await prompt("Plan it.");
+        assert.match(asked(second.requests[0]!), /Plan it\.$/, "the strongest plans");
+        await agent.request("session/set_mode", { sessionId: id, modeId: "auto" });
+        await prompt("Second.");
+        assert.match(said(), /kimi-k2-test \(First\) refused its key \(HTTP 401\)\. Going on with glm-4\.6-test \(Second\)\./);
+        assert.deepEqual(
+          updatesOf(h, "usage_update").map((u) => [u.size, (u._meta as Record<string, { model: string }>)["invincible-agent/request"]!.model]),
+          [
+            [256_000, "kimi-k2-test"],
+            [200_000, "glm-4.6-test"],
+            [200_000, "glm-4.6-test"],
+          ],
+          "the window and the model are those of the one that answered",
+        );
+        const spent = updatesOf(h, "usage_update").map((u) => (u.cost as { amount: number }).amount);
+        assert.deepEqual(
+          costs.map((cost) => (cost as number).toFixed(9)),
+          spent.map((total, i) => (total - (spent[i - 1] ?? 0)).toFixed(9)),
+          "each reply says what its prompt cost, at the price of the model that answered",
+        );
+        const chosen = await agent.request("session/set_config_option", { sessionId: id, configId: "model", value: "kimi-k2-test" });
+        assert.equal(chosen.configOptions[0]!.currentValue, "kimi-k2-test");
+        await prompt("Third.");
+        assert.deepEqual([first.requests.length, second.requests.length], [3, 2], "a picked model fails rather than hand over to another");
+        assert.equal(costs.at(-1), undefined, "a client prices a picked model itself");
+        const text = updatesOf(h, "agent_message_chunk").map((u) => (u.content as { text: string }).text);
+        assert.match(text.at(-1)!, /Stopped by an error: HTTP 401/);
+      });
+      await withAgent(first, { env, routes: true }, async (agent) => {
+        const loaded = await agent.request("session/load", { sessionId: id, cwd: work, mcpServers: [] });
+        assert.equal(loaded.configOptions?.[0]?.currentValue, "kimi-k2-test", "the choice is kept with the session");
+      });
+    } finally {
+      await Promise.all([first.close(), second.close()]);
+    }
   });
 
   it("gives each model request's tokens and cost in usage_update's _meta, and keeps them with the session, so its cost can be checked", async () => {

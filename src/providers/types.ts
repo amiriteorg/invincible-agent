@@ -100,6 +100,8 @@ export interface ModelRequest {
   signal?: AbortSignal;
   /** When the run must end (epoch ms): retries don't wait past it. */
   deadline?: number;
+  /** Another model is there to go on with: retried once, soon, and no more. */
+  brief?: boolean;
 }
 
 export interface StreamHandlers {

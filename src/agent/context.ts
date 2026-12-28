@@ -48,6 +48,9 @@ export const imageChars = (image: ImageBlock): number => Math.ceil(imageTokens(i
 
 const DROPPED_IMAGE = "[the image was dropped from the conversation to save context; read the file again to see it]";
 
+/** In place of an image when the conversation goes to a model that isn't shown any. */
+export const UNSEEN_IMAGE = "[an image was here; you can't be shown images]";
+
 /**
  * Drops from the history the images of all but the latest `keep`, and of any past `maxBytes` of base64 in all, newest
  * kept first, with a note in their place: every request resends them, and APIs limit a request's size (128 MB on
@@ -56,7 +59,7 @@ const DROPPED_IMAGE = "[the image was dropped from the conversation to save cont
  * Nothing goes while no more than `holdUpTo` are held, within `maxBytes`: a drop edits the history, and every request
  * after it pays again for all that follows the edit, so images go in batches, down to `keep` at once.
  */
-export function dropOldImages(messages: ChatMessage[], keep: number, maxBytes = Infinity, holdUpTo = keep): number {
+export function dropOldImages(messages: ChatMessage[], keep: number, maxBytes = Infinity, holdUpTo = keep, inPlace = DROPPED_IMAGE): number {
   let held = 0;
   let heldBytes = 0;
   for (const m of messages) {
@@ -79,7 +82,7 @@ export function dropOldImages(messages: ChatMessage[], keep: number, maxBytes = 
     }
     const { images, ...rest } = m;
     dropped += images.length;
-    messages[i] = { ...rest, content: `${m.content}\n${DROPPED_IMAGE}` };
+    messages[i] = { ...rest, content: `${m.content}\n${inPlace}` };
   }
   return dropped;
 }
