@@ -337,6 +337,7 @@ export function promptParts(blocks: readonly ContentBlock[], showImages: boolean
 
 /** Where a client sets a session's spend ceiling in USD: _meta of session/new, load, resume, or a prompt (to raise it). */
 const BUDGET_KEY = "invincible-agent/maxBudgetUsd";
+const COST_KEY = "invincible-agent/costUsd";
 
 /** The spend ceiling a request's _meta sets, or undefined for none; one that isn't a number above 0 is refused. */
 function budgetFrom(meta: unknown): number | undefined {
@@ -1039,10 +1040,17 @@ export async function runAcp(config: AgentConfig): Promise<number> {
       // count short of it.
       const requestsBefore = s.usage.requests?.length ?? 0;
       const uncountedBefore = s.agent.uncountedRequests;
-      const reply = (stop: StopReason): { stopReason: StopReason; usage?: TurnUsage } =>
-        s.agent.uncountedRequests > uncountedBefore
-          ? { stopReason: stop }
-          : { stopReason: stop, usage: turnUsage((s.usage.requests ?? []).slice(requestsBefore)) };
+      const reply = (stop: StopReason): { stopReason: StopReason; usage?: TurnUsage; _meta?: Record<string, number> } => {
+        if (s.agent.uncountedRequests > uncountedBefore) return { stopReason: stop };
+        const requests = (s.usage.requests ?? []).slice(requestsBefore);
+        // Under smart routing a client can't price the tokens itself: several models may have used them.
+        const costs = isSmart(s.model) ? requests.map((r) => r.cost_usd) : [];
+        return {
+          stopReason: stop,
+          usage: turnUsage(requests),
+          ...(costs.length && costs.every((cost) => cost !== null) ? { _meta: { [COST_KEY]: costs.reduce((sum, cost) => sum + cost, 0) } } : {}),
+        };
+      };
       // A prompt may set the session's spend ceiling anew (raise it, say, after a prompt that stopped at it).
       const cap = budgetFrom(params._meta);
       if (cap !== undefined) s.maxBudgetUsd = cap;

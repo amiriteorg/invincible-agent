@@ -11,7 +11,8 @@
   - **Said each time:** a `route` event, a thought in ACP, and `route_changes` in the final counters.
   - **Not measured:** whether it solves more, or costs less, than one model alone. Nothing changes without a list, and no
     prompt or tool description did.
-- **Added fields:** `model` in the `usage` event, the model that answered.
+- **Added fields:** `model` in the `usage` event, the model that answered. In ACP, under smart routing, a prompt's reply
+  gives its cost in `_meta["invincible-agent/costUsd"]`.
 - **A conversation moved to another endpoint** leaves behind what the first one sent for itself (thinking, thought
   signatures, reasoning); one moved to a model that isn't shown images has a note in place of each.
 

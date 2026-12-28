@@ -1164,8 +1164,8 @@ describe("ACP", () => {
     const second = await startFakeModel("openai", [{ text: "A plan." }, { text: "Two." }]);
     // The windows are the model table's: 256K for kimi-k2, 200K for glm-4.6.
     const routes = [
-      { model: "kimi-k2-test", baseUrl: first.url, keyEnv: "KEY_A", name: "First" },
-      { model: "glm-4.6-test", baseUrl: second.url, keyEnv: "KEY_B", name: "Second" },
+      { model: "kimi-k2-test", baseUrl: first.url, keyEnv: "KEY_A", name: "First", price: "1,2" },
+      { model: "glm-4.6-test", baseUrl: second.url, keyEnv: "KEY_B", name: "Second", price: "10,20" },
     ];
     const env = { KEY_A: "placeholder-key-of-the-first", KEY_B: "placeholder-key-of-the-second", INVINCIBLE_AGENT_ROUTES: JSON.stringify(routes) };
     try {
@@ -1183,7 +1183,12 @@ describe("ACP", () => {
             ["glm-4.6-test", "glm-4.6-test", "Second"],
           ],
         );
-        const prompt = async (text: string) => (await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text }] })).stopReason;
+        const costs: unknown[] = [];
+        const prompt = async (text: string) => {
+          const reply = await agent.request("session/prompt", { sessionId: id, prompt: [{ type: "text", text }] });
+          costs.push(reply._meta?.["invincible-agent/costUsd"]);
+          return reply.stopReason;
+        };
         const said = (): string =>
           updatesOf(h, "agent_thought_chunk")
             .map((u) => (u.content as { text: string }).text)
@@ -1205,10 +1210,17 @@ describe("ACP", () => {
           ],
           "the window and the model are those of the one that answered",
         );
+        const spent = updatesOf(h, "usage_update").map((u) => (u.cost as { amount: number }).amount);
+        assert.deepEqual(
+          costs.map((cost) => (cost as number).toFixed(9)),
+          spent.map((total, i) => (total - (spent[i - 1] ?? 0)).toFixed(9)),
+          "each reply says what its prompt cost, at the price of the model that answered",
+        );
         const chosen = await agent.request("session/set_config_option", { sessionId: id, configId: "model", value: "kimi-k2-test" });
         assert.equal(chosen.configOptions[0]!.currentValue, "kimi-k2-test");
         await prompt("Third.");
         assert.deepEqual([first.requests.length, second.requests.length], [3, 2], "a picked model fails rather than hand over to another");
+        assert.equal(costs.at(-1), undefined, "a client prices a picked model itself");
         const text = updatesOf(h, "agent_message_chunk").map((u) => (u.content as { text: string }).text);
         assert.match(text.at(-1)!, /Stopped by an error: HTTP 401/);
       });
